@@ -1,0 +1,42 @@
+name: postgres
+description: Any PostgreSQL dump. Proves that it loads into a real server and that a query of your choice finds enough data.
+vars:
+  dump: {help: "the dump inside the backup, made by pg_dump or pg_dumpall; with * the newest match is used", required: true}
+  query: {help: "SQL that returns one number, such as SELECT count(*) FROM orders", required: true}
+  min: {help: "the number the query must at least return", default: "1"}
+  database: {help: "database to load into; for a pg_dumpall dump, the name of the database to query", default: app}
+  image: {help: "image to load into; its major version must match the live server, never older", default: "docker.io/library/postgres:17.12"}
+  dump_age: {help: "the dump was written at most this long before the backup; empty to skip", default: "2d"}
+services:
+  - name: postgres
+    image: "${image}"
+    env:
+      POSTGRES_PASSWORD: restoredrill
+      POSTGRES_DB: "${database}"
+    ready:
+      # Over TCP: the image's first-start server, which goes away again, has only a socket.
+      exec: [pg_isready, --host=127.0.0.1, --username=postgres]
+      timeout: 3m
+    load:
+      engine: postgres
+      dump: "${dump}"
+      database: "${database}"
+      user: postgres
+checks:
+  - type: files
+    name: The dump was written shortly before the backup
+    path: "${dump}"
+    min_bytes: 1
+    newest: "${dump_age}"
+  - type: sql
+    name: The database has tables in it
+    service: postgres
+    query: >-
+      SELECT count(*) FROM pg_catalog.pg_tables
+      WHERE schemaname NOT IN ('pg_catalog', 'information_schema')
+    min: 1
+  - type: sql
+    name: Your query finds enough data
+    service: postgres
+    query: "${query}"
+    min: "${min}"

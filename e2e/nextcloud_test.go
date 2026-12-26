@@ -1,0 +1,125 @@
+//go:build e2e
+
+package e2e
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/kinryulabs/restoredrill/internal/model"
+)
+
+func TestNextcloud(t *testing.T) {
+	l := newLab(t)
+	version, postgres := recipeDefault(t, "nextcloud", "version"), recipeDefault(t, "nextcloud", "postgres")
+	l.asRoot("mkdir -p nextcloud/html")
+	// The live names and passwords must not matter to the drill.
+	db := l.start("database", "--publish=127.0.0.1::80", "--add-host=live-db.example:127.0.0.1",
+		"--env=POSTGRES_DB=livecloud", "--env=POSTGRES_USER=liveuser", "--env=POSTGRES_PASSWORD="+fakePassword,
+		"docker.io/library/postgres:"+postgres)
+	l.wait("postgres starts", func() error {
+		_, err := l.try("", "podman", "exec", db, "pg_isready", "--host=127.0.0.1")
+		return err
+	})
+	app := l.start("nextcloud", "--network=container:"+db, "--volume="+l.live+"/nextcloud/html:/var/www/html",
+		"--env=POSTGRES_HOST=live-db.example", "--env=POSTGRES_DB=livecloud", "--env=POSTGRES_USER=liveuser", "--env=POSTGRES_PASSWORD="+fakePassword,
+		"--env=NEXTCLOUD_ADMIN_USER=admin", "--env=NEXTCLOUD_ADMIN_PASSWORD="+fakePassword,
+		"docker.io/library/nextcloud:"+version+"-apache")
+	url := l.address(db, "80")
+	l.wait("nextcloud installs", func() error {
+		out, err := request("GET", url+"/status.php", nil, nil)
+		if err == nil && !strings.Contains(out, `"installed":true`) {
+			err = fmt.Errorf("not installed yet: %s", out)
+		}
+		return err
+	})
+	web := func(script string) {
+		l.Helper()
+		l.sh("", "podman", "exec", "--user=www-data", "--env=OC_PASS="+fakePassword, app, "sh", "-ec", script)
+	}
+	dump := func(file, database string) {
+		l.Helper()
+		l.sh("", "sh", "-ec", `podman exec "$1" pg_dump --username=liveuser "$2" > "$3"`, "sh", db, database, "nextcloud/"+file)
+	}
+
+	web("php occ user:add --password-from-env someone")
+	upload := func(path, body string) {
+		l.Helper()
+		to := "http://someone:" + fakePassword + "@" + strings.TrimPrefix(url, "http://") + "/remote.php/dav/files/someone/" + path
+		if body == "" {
+			l.request("MKCOL", to, nil, nil)
+			return
+		}
+		l.request("PUT", to, nil, strings.NewReader(body))
+	}
+	upload("Letters", "")
+	upload("Letters/to%20gran%20%C3%A9.txt", "Dear gran")
+	upload("photo.jpg", strings.Repeat("not really a photo ", 5000))
+	web("php cron.php")
+	l.sh("", "podman", "exec", db, "createdb", "--username=liveuser", "nothing")
+
+	// As the manual says: maintenance mode on, then dump, then copy the files.
+	web(`php occ maintenance:mode --on
+		php -r 'include "config/config.php";
+			$CONFIG["memcache.distributed"] = $CONFIG["memcache.locking"] = "\\OC\\Memcache\\Redis";
+			$CONFIG["redis"] = ["host" => "live-redis.example", "port" => 6379, "password" => "not-a-real-password"];
+			$CONFIG["trusted_domains"] = ["cloud.example.com"];
+			$CONFIG["overwriteprotocol"] = "https";
+			file_put_contents("config/config.php", "<?php\n\$CONFIG = " . var_export($CONFIG, true) . ";\n");'`)
+	dump("dump.sql", "livecloud")
+	dump("empty-database.sql", "nothing")
+	sql := func(text string) {
+		l.Helper()
+		l.sh(text, "podman", "exec", "--interactive", db, "psql", "--quiet", "--set=ON_ERROR_STOP=1", "--username=liveuser", "--dbname=livecloud")
+	}
+	sql("UPDATE oc_jobs SET last_run = last_run - 30 * 86400 WHERE last_run > 0")
+	dump("stale.sql", "livecloud")
+	sql("DELETE FROM oc_users")
+	dump("no-users.sql", "livecloud")
+	l.stop(app)
+	l.stop(db)
+
+	l.asRoot(`cd nextcloud
+		head -c $(($(wc -c < dump.sql) / 2)) dump.sql > cut.sql
+		cp dump.sql old.sql
+		touch -d '30 days ago' old.sql`)
+	l.backup("healthy")
+	// The rest of the drills need no program files. Leaving them out is also a
+	// supported way to back up, and much faster.
+	var small []string
+	for _, d := range []string{"3rdparty", "apps", "core", "dist", "lib", "resources", "version.php"} {
+		small = append(small, "--exclude="+l.live+"/nextcloud/html/"+d)
+	}
+	with := func(more string) []string { return append(small[:len(small):len(small)], "--exclude="+more) }
+	l.backup("small", small...)
+	l.backup("files-left-out", with(l.live+"/nextcloud/html/data/someone/files")...)
+	l.backup("config-left-out", with("config.php")...)
+	broken := func(tag, damage string) {
+		photo := `f=nextcloud/html/data/someone/files/photo.jpg; `
+		l.asRoot(photo + `cp -p "$f" keep; ` + damage)
+		l.backup(tag, with(l.live+"/keep")...)
+		l.asRoot(photo + `mv keep "$f"`)
+	}
+	broken("one-file-lost", `rm "$f"`)
+	broken("one-file-cut-off", `truncate -s 60000 "$f"`)
+
+	run := func(name, tag string, want model.Status, dump string, says ...string) {
+		l.drill(drill{name: name, tag: tag, recipe: "nextcloud", want: want, says: says, vars: map[string]string{
+			"html": "nextcloud/html", "data": "nextcloud/html/data", "dump": "nextcloud/" + dump, "min_users": "2", "min_files": "3"}})
+	}
+	run("healthy", "healthy", model.Pass, "dump.sql")
+	run("healthy-without-program-files", "small", model.Pass, "dump.sql")
+	run("files-left-out", "files-left-out", model.Fail, "dump.sql", "Every file the users stored", "missing")
+	run("one-file-lost", "one-file-lost", model.Fail, "dump.sql", "missing", "someone/files/photo.jpg")
+	run("one-file-cut-off", "one-file-cut-off", model.Fail, "dump.sql", "wrong size", "someone/files/photo.jpg")
+	run("config-left-out", "config-left-out", model.Fail, "dump.sql", "does not contain", "config.php")
+	run("dump-missing", "small", model.Fail, "gone.sql", "does not contain", "gone.sql")
+	run("dump-cut-off", "small", model.Fail, "cut.sql", "stops before its end")
+	run("dump-job-stopped", "small", model.Fail, "old.sql", "shortly before the backup", "30 days")
+	run("old-data-in-a-new-dump", "small", model.Fail, "stale.sql", "database was in use", "30 days")
+	run("no-users", "small", model.Fail, "no-users.sql", "user accounts", "returned 0")
+	run("empty-database", "small", model.Fail, "empty-database.sql", "has Nextcloud's tables in it", "returned 0")
+	l.drill(drill{name: "unreachable-repository", recipe: "nextcloud", want: model.Error, repo: l.dir + "/not-mounted",
+		says: []string{"no restic repository"}, vars: map[string]string{"html": "x", "data": "x/data", "dump": "y"}})
+}

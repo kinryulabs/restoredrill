@@ -1,0 +1,47 @@
+name: vaultwarden
+description: Vaultwarden with its default SQLite database. Proves that the vault, its users and its attachments come back.
+vars:
+  data: {help: "Vaultwarden's data folder inside the backup; the one that holds db.sqlite3", required: true}
+  version: {help: "Vaultwarden version; must match the live server, never older", default: "1.38.0"}
+  min_users: {help: "fewest user accounts you would expect", default: "1"}
+  min_items: {help: "fewest saved logins, notes and cards you would expect, all users together", default: "1"}
+  used_within: {help: "someone used the vault at most this long before the backup; empty to skip", default: "30d"}
+  max_missing: {help: "attachments that may be missing or have the wrong size", default: "0"}
+  web_path: {help: "only if your address has a part after the host name, like /vault", default: ""}
+services:
+  - name: vaultwarden
+    image: "docker.io/vaultwarden/server:${version}"
+    mounts:
+      - {from: "${data}", to: /data}
+    env:
+      ROCKET_PORT: "80"
+      DOMAIN: "http://vaultwarden${web_path}"
+    ready:
+      http: {url: "http://vaultwarden${web_path}/alive"}
+      timeout: 3m
+checks:
+  - type: sqlite
+    name: The database is undamaged and has user accounts
+    path: "${data}/db.sqlite3"
+    query: SELECT count(*) FROM users
+    min: "${min_users}"
+  - type: sqlite
+    name: The vault has saved items
+    path: "${data}/db.sqlite3"
+    query: SELECT count(*) FROM ciphers
+    min: "${min_items}"
+  - type: sqlite
+    name: The vault was in use shortly before the backup
+    path: "${data}/db.sqlite3"
+    query: SELECT max(updated_at) || 'Z' FROM devices # stored in UTC without saying so
+    newest: "${used_within}"
+  - type: files_match
+    name: Every attachment is there in full
+    path: "${data}/db.sqlite3"
+    query: SELECT cipher_uuid || '/' || id, file_size FROM attachments
+    root: "${data}/attachments"
+    min: 0 # a vault without attachments is fine
+    max_missing: "${max_missing}"
+  - type: http
+    name: Vaultwarden runs on the restored data
+    http: {url: "http://vaultwarden${web_path}/alive"} # /alive also opens the database

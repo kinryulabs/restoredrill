@@ -10,7 +10,7 @@ FAIL   cloud would not fully come back: 3 of 1,204 files the database lists are 
 ERROR  wiki could not be tested: the password in password_file does not open this restic repository
 ```
 
-![Status page: which apps would come back, and why not](docs/img/status.png)
+![Status page with example data: which apps would come back, and why not](docs/img/status.png)
 
 ## What it catches
 
@@ -70,7 +70,7 @@ notify:
 | Recipe | Proves |
 |---|---|
 | `vaultwarden` | users and items are there, every attachment is there in full, the server runs on the data |
-| `nextcloud` | the PostgreSQL dump loads, every user file the database lists is there, Nextcloud starts |
+| `nextcloud` | with PostgreSQL: the dump loads, every file users stored is there in full, Nextcloud starts |
 | `postgres`, `mysql` | a dump loads into a real server, and your own query finds enough data |
 | `files` | a folder restores, with enough files and recent ones |
 

@@ -1,0 +1,114 @@
+name: nextcloud
+description: Nextcloud with PostgreSQL. Proves that the app starts, and that its accounts and its users' files come back and belong together.
+vars:
+  html: {help: "Nextcloud's own folder inside the backup; the one that holds config/config.php", required: true}
+  data: {help: "the folder with the users' files inside the backup; often the folder above plus /data", required: true}
+  dump: {help: "the database dump inside the backup, made by pg_dump; with * the newest match is used", required: true}
+  version: {help: "Nextcloud version; must match the live server exactly", default: "34.0.7"}
+  postgres: {help: "PostgreSQL version; its first number must match the live server, never lower", default: "17.12"}
+  table_prefix: {help: "dbtableprefix in config.php", default: oc_}
+  min_users: {help: "fewest accounts you would expect; 0 if they all come from LDAP or a single sign-on", default: "1"}
+  min_files: {help: "fewest files you would expect, all users together", default: "1"}
+  max_missing: {help: "files that may be missing or have another size, for backups made while people were working", default: "0"}
+  dump_age: {help: "the dump was written, and holds data, from at most this long before the backup; empty to skip", default: "2d"}
+services:
+  - name: database
+    image: "docker.io/library/postgres:${postgres}"
+    env:
+      POSTGRES_PASSWORD: restoredrill
+      POSTGRES_DB: nextcloud
+    ready:
+      # Over TCP: the image's first-start server, which goes away again, has only a socket.
+      exec: [pg_isready, --host=127.0.0.1, --username=postgres]
+      timeout: 3m
+    load:
+      engine: postgres
+      dump: "${dump}"
+      database: nextcloud
+      user: postgres
+  - name: nextcloud
+    image: "docker.io/library/nextcloud:${version}-apache"
+    mounts:
+      - {from: "${html}", to: /var/www/html}
+      - {from: "${data}", to: /var/www/html/data}
+    # The restored config.php still points at the live database, cache and domain.
+    # Nextcloud reads every *.config.php after it, in order of name, and the last one
+    # wins. So the drill adds a file to the throwaway copy instead of editing one.
+    # Maintenance mode is switched off because a good backup is made with it on.
+    command:
+      - sh
+      - -ec
+      - |
+        cat > /var/www/html/config/zz-restoredrill.config.php <<'END'
+        <?php
+        $CONFIG = [
+          'dbhost' => 'database',
+          'dbport' => '',
+          'dbname' => 'nextcloud',
+          'dbuser' => 'postgres',
+          'dbpassword' => 'restoredrill',
+          'datadirectory' => '/var/www/html/data',
+          'trusted_domains' => ['nextcloud'],
+          'maintenance' => false,
+          'memcache.local' => '',
+          'memcache.distributed' => '',
+          'memcache.locking' => '',
+        ];
+        END
+        # Restored files belong to whoever ran the restore, not to the web server.
+        chown -R www-data:www-data /var/www/html
+        # The image's own start-up upgrades or refuses other versions. It is only
+        # needed when the backup leaves out Nextcloud's program files.
+        if [ -f /var/www/html/version.php ]; then exec apache2-foreground; fi
+        exec /entrypoint.sh apache2-foreground
+    ready:
+      # Any answer will do. The checks below judge it, and say what is wrong.
+      exec: [curl, --silent, --output, /dev/null, "http://127.0.0.1/status.php"]
+      timeout: 15m # handing over and copying many files takes a while
+checks:
+  - type: files
+    name: Nextcloud's settings are in the backup
+    path: "${html}/config/config.php"
+    min_bytes: 1
+  - type: files
+    name: The dump was written shortly before the backup
+    path: "${dump}"
+    min_bytes: 1
+    newest: "${dump_age}"
+  - type: sql
+    name: The database has Nextcloud's tables in it
+    service: database
+    query: SELECT count(*) FROM pg_catalog.pg_tables WHERE tablename = '${table_prefix}users'
+    min: 1
+  - type: sql
+    name: The user accounts are there
+    service: database
+    query: SELECT count(*) FROM ${table_prefix}users
+    min: "${min_users}"
+  - type: sql
+    name: The database was in use shortly before the backup
+    service: database
+    # Background jobs run on every live server, day and night.
+    query: SELECT max(last_run) FROM ${table_prefix}jobs
+    newest: "${dump_age}"
+  - type: files_match
+    name: Every file the users stored is there in full
+    service: database
+    # On an encrypted server the size on disk is another one, so only the name counts.
+    query: >-
+      SELECT substr(s.id, 7) || '/' || f.path, CASE WHEN f.encrypted = 0 AND f.size >= 0 THEN f.size END
+      FROM ${table_prefix}filecache f
+      JOIN ${table_prefix}storages s ON s.numeric_id = f.storage
+      JOIN ${table_prefix}mimetypes m ON m.id = f.mimetype
+      WHERE s.id LIKE 'home::%' AND f.path LIKE 'files/%' AND m.mimetype <> 'httpd/unix-directory'
+    root: "${data}"
+    min: "${min_files}"
+    max_missing: "${max_missing}"
+  - type: http
+    name: Nextcloud runs, is installed, and is not in maintenance or waiting for an upgrade
+    http:
+      url: "http://nextcloud/status.php"
+      contains: '"installed":true,"maintenance":false,"needsDbUpgrade":false'
+  - type: http
+    name: The login page opens
+    http: {url: "http://nextcloud/index.php/login"}

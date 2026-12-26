@@ -1,0 +1,44 @@
+name: mysql
+description: Any MySQL or MariaDB dump. Proves that it loads into a real server and that a query of your choice finds enough data.
+vars:
+  dump: {help: "the dump inside the backup, made by mysqldump or mariadb-dump; with * the newest match is used", required: true}
+  query: {help: "SQL that returns one number, such as SELECT count(*) FROM orders", required: true}
+  min: {help: "the number the query must at least return", default: "1"}
+  database: {help: "database to load into and query; if the dump creates its own, write that name", default: app}
+  image: {help: "image to load into; the same product and major version as the live server, never older", default: "docker.io/library/mysql:8.4.13"}
+  dump_age: {help: "the dump was written at most this long before the backup; empty to skip", default: "2d"}
+services:
+  - name: mysql
+    image: "${image}"
+    env: # MariaDB's image understands these names too
+      MYSQL_ROOT_PASSWORD: restoredrill
+      MYSQL_DATABASE: "${database}"
+    ready:
+      # Over TCP: the image's first-start server, which goes away again, has only a socket.
+      exec:
+        - sh
+        - -c
+        - c=mariadb-admin; command -v $c >/dev/null 2>&1 || c=mysqladmin; $c --host=127.0.0.1 --protocol=tcp ping
+      timeout: 5m
+    load:
+      engine: mysql
+      dump: "${dump}"
+      database: "${database}"
+      user: root
+      password: restoredrill
+checks:
+  - type: files
+    name: The dump was written shortly before the backup
+    path: "${dump}"
+    min_bytes: 1
+    newest: "${dump_age}"
+  - type: sql
+    name: The database has tables in it
+    service: mysql
+    query: SELECT count(*) FROM information_schema.tables WHERE table_schema = DATABASE()
+    min: 1
+  - type: sql
+    name: Your query finds enough data
+    service: mysql
+    query: "${query}"
+    min: "${min}"

@@ -1,0 +1,232 @@
+# Recipes
+
+A recipe is one YAML file. It says which containers bring an app back, and which checks prove that it is really back.
+
+- [Built-in recipes](#built-in-recipes): what each one needs, and what it cannot see
+- [Write your own](#write-your-own): a worked example
+- [Reference](#reference): every setting
+- [Test it](#test-it): a recipe that passes on a broken backup is worse than none
+
+`restoredrill recipes` lists the built-in ones, `restoredrill recipes NAME` shows the settings of one.
+
+## Built-in recipes
+
+Paths are the ones inside the backup. A folder backed up as `/srv/cloud` is `srv/cloud` in a recipe.
+
+**Versions must match your live server.** The defaults are only a starting point. An older database server may refuse a newer dump, and an app may refuse data from a newer version. Then the drill fails although the backup is fine. When you upgrade the live app, change the drill too.
+
+### vaultwarden
+
+```yaml
+recipe: vaultwarden
+vars:
+  data: srv/vaultwarden/data   # holds db.sqlite3
+  version: 1.38.0
+```
+
+Checks that the database is undamaged, has users and saved items, and was in use shortly before the backup; that every attachment in the database is on disk with the right size; and that Vaultwarden runs on the data.
+
+- For the default SQLite database only.
+- If you copy the folder while Vaultwarden runs, include `db.sqlite3-wal`. The newest changes are in there. Stopping Vaultwarden during the backup is safer.
+- `used_within` looks at the last time any device logged in or synced. Raise it for a vault that is rarely opened.
+- An upload that was broken off can leave an attachment in the database without a file. If the drill reports one that is also missing on the live server, delete it there, or raise `max_missing`.
+- Not checked: files sent with Bitwarden Send, and `rsa_key.pem`. Without that key everybody has to log in again, but nothing is lost.
+
+### nextcloud
+
+```yaml
+recipe: nextcloud
+vars:
+  html: srv/nextcloud/html        # holds config/config.php
+  data: srv/nextcloud/html/data   # holds one folder per user
+  dump: srv/nextcloud/dump-*.sql
+  version: 34.0.7
+  postgres: "17.12"
+```
+
+Checks that the dump loads, is recent and holds accounts; that every file the database lists for a user is on disk with the right size; and that Nextcloud starts, is installed, and needs no upgrade.
+
+- For PostgreSQL only. Make the dump with `pg_dump`, in plain SQL or with `--format=custom`.
+- Best made the way Nextcloud's manual says: maintenance mode on, dump, copy the files, maintenance mode off. For a backup made while people work, raise `max_missing` a little.
+- `html` can be the whole folder, or only `config`, `custom_apps` and `themes`. Program files that are missing come from the image.
+- `config.php` still names your live database, Redis and domain. The drill does not edit it. It adds `config/zz-restoredrill.config.php` to the throwaway copy, which Nextcloud reads last. That file points at the drill's own database, turns caches off, and turns maintenance mode off.
+- The drill gives the restored copy to the web server's user, because restored files belong to whoever ran the restore.
+- `dump_age` is used twice: for the time the dump was written, and for the last background job recorded in it. That second one finds a fresh dump of an old database. If your background jobs only run when somebody opens a page (the AJAX setting), raise it.
+- Not checked: files in the trash, old versions, group folders, external storage, and object storage as the main storage. With server-side encryption, files are checked by name only.
+
+### postgres
+
+```yaml
+recipe: postgres
+vars:
+  dump: srv/shop/dumps/shop-*.sql.gz
+  image: docker.io/library/postgres:17.12
+  query: SELECT count(*) FROM orders WHERE created_at > now() - interval '7 days'
+  min: "20"
+```
+
+Checks that the dump is complete, recent and loads without errors, that the database has tables, and that your query returns at least `min`.
+
+- **The query decides how much is proven.** Count something that grows, and only the recent part of it, as above. `SELECT 1` proves next to nothing.
+- Plain SQL from `pg_dump` or `pg_dumpall` and `pg_dump --format=custom` work; plain SQL may be compressed with gzip or bzip2. The directory and tar formats do not work: `pg_restore` can load half of a cut-off tar file without complaint.
+- For a `pg_dumpall` or `pg_dump --create` dump, set `database` to the name of the database inside it.
+- For extensions such as PostGIS or pgvector, set `image` to one that has them.
+- Missing roles do not matter: ownership and grants are not part of the claim.
+- Use an image at least as new as the `pg_dump` that wrote the dump, down to the last number. Newer dumps can hold commands that an older `psql` does not know.
+
+### mysql
+
+As `postgres`, for MySQL and MariaDB:
+
+```yaml
+recipe: mysql
+vars:
+  dump: srv/shop/shop.sql
+  image: docker.io/library/mariadb:11.8.10
+  query: SELECT count(*) FROM orders WHERE created_at > now() - INTERVAL 7 DAY
+```
+
+- The default image is MySQL. For MariaDB, set `image`: dumps of one are not made for the other.
+- For a dump made with `--databases` or `--all-databases`, set `database` to the name inside it.
+- Do not use `--skip-comments` or `--compact`. They leave out the last line of the dump, by which a cut-off one is recognised.
+
+### files
+
+A folder with enough files, the newest of them recent enough. It starts no app.
+
+## Write your own
+
+Start from the question: what would make you say "it is all back"? Usually:
+
+1. The database is intact and holds what you expect.
+2. The files it mentions are there.
+3. The app starts on both.
+
+This is a shortened version of the built-in `vaultwarden` recipe:
+
+```yaml
+name: vault
+description: My Vaultwarden
+
+vars:                       # settings the drill can give; ${name} fills them in below
+  data: {help: "folder that holds db.sqlite3", required: true}
+  version: {help: "must match the live server", default: "1.38.0"}
+
+services:                   # throwaway containers, started in this order
+  - name: vaultwarden       # also its address on the drill's network
+    image: "docker.io/vaultwarden/server:${version}"
+    mounts:
+      - {from: "${data}", to: /data}     # the restored copy; the app may write to it
+    ready:                  # wait for this before going on
+      http: {url: "http://vaultwarden/alive"}
+      timeout: 3m
+
+checks:                     # each name is a claim, and shows up in the report
+  - type: sqlite
+    name: The database is undamaged and has user accounts
+    path: "${data}/db.sqlite3"
+    query: SELECT count(*) FROM users
+    min: 1
+  - type: files_match
+    name: Every attachment is there in full
+    path: "${data}/db.sqlite3"
+    query: SELECT cipher_uuid || '/' || id, file_size FROM attachments
+    root: "${data}/attachments"
+    min: 0                  # no attachments at all is fine
+  - type: http
+    name: Vaultwarden runs on the restored data
+    http: {url: "http://vaultwarden/alive"}
+```
+
+Use it by its path, relative to the config file:
+
+```yaml
+recipe: ./vault.yaml
+vars:
+  data: srv/vaultwarden/data
+```
+
+Things that often go wrong:
+
+- **The app creates what is missing.** Vaultwarden starts happily on an empty folder and makes a new database. "It starts" proves little without a check on the data.
+- **The restored settings point at the live server.** They cannot reach it, as the network has no way out, so the app hangs or stops. Override them with `env`, or with an extra settings file as the nextcloud recipe does.
+- **Restored files belong to the wrong user.** With rootless podman they belong to root inside the container. Apps that run as another user need a `chown` in `command`.
+- **A database image starts twice.** The official ones first run a private server to set themselves up. Test readiness over TCP, as in `pg_isready --host=127.0.0.1`: that server does not listen there.
+
+## Reference
+
+Unknown settings are refused, so a typing error cannot switch off a check. Times are written like `10m`, `36h` or `7d`.
+
+### Top level
+
+| Setting | Meaning |
+|---|---|
+| `name` | the file's name if left out |
+| `description` | one line for `restoredrill recipes` |
+| `vars` | settings by name, each with `help`, and `default` or `required: true` |
+| `services` | containers, started in order. Leave out to check files only |
+| `checks` | at least one |
+
+`${name}` works in every text and number outside `vars`. Write `$${` for a literal `${`. A drill can only set vars that the recipe declares.
+
+### services
+
+| Setting | Meaning |
+|---|---|
+| `name` | small letters, digits and `-`; the address for other services |
+| `image` | downloaded before the drill's network exists |
+| `command` | list; replaces the image's command, not its entrypoint |
+| `env` | environment |
+| `user` | user inside the container, if not the image's own |
+| `mounts` | list of `from`, a path in the backup, and `to`, a folder in the container. A service may not mount a folder inside, or around, one that another service mounts; the same folder is fine |
+| `ready` | required. Repeated until it works: `exec`, a command that must succeed, or `http`, as in the http check. `timeout` is 3m if left out |
+| `load` | loads a database dump once the service is ready |
+| `setup` | list of commands to run in the container after that; each must succeed |
+
+`load` has `engine` (`postgres`, or `mysql` also for MariaDB), `dump`, `database`, `user` and `password`. An empty or cut-off dump, or one that loads with errors, fails the drill.
+
+Paths in the backup may hold `*`, `?` and `[...]` within one folder level. If several match, the newest is used.
+
+### checks
+
+Every check has a `type` and a `name`. Write the name as a claim that somebody who did not set this up understands.
+
+| Type | Passes when | Settings |
+|---|---|---|
+| `files` | `path` exists and is not an empty folder | `min_files`, `min_bytes`; `newest`: the newest file was changed at most this long before the backup |
+| `sqlite` | the SQLite file at `path` is undamaged and has tables | `query`, `min`, `newest` |
+| `sql` | `query` finds something in the database of `service`, which needs a `load` section | `min`, `newest` |
+| `files_match` | every file the database lists is in the backup | see below |
+| `http` | the app answers | `http` with `url`; `status`, 200 if left out; `contains`, a text the page must hold; `headers` |
+| `exec` | `command`, a list, succeeds inside `service` | |
+
+For `sqlite` and `sql`, the query returns one row with one column. With `min` it must be at least that number. With `newest` it must be a time, at most this long before the backup. Return it in UTC with a time zone, or as seconds since 1970; without a zone, a borderline result is an error.
+
+`files_match` compares database and files:
+
+| Setting | Meaning |
+|---|---|
+| `query` | returns one file per row. An optional second column is its size in bytes, or NULL if not known: then a file that was cut off is found too |
+| `service` or `path` | where the query runs: a database service, or an SQLite file |
+| `root` | the folder in the backup that the files are in |
+| `strip_prefix` | removed from the start of each path first |
+| `min` | fewest files the query must list; 1 if left out |
+| `max_missing` | how many may be missing or have the wrong size; 0 if left out |
+
+### When checks run
+
+As early as possible: `files`, `sqlite` and `files_match` on a `path` before anything starts, `sql` and `files_match` on a `service` as soon as its dump has loaded, `http` and `exec` when everything runs. So an app that writes when it starts cannot make an old backup look fresh.
+
+### pass, fail, error
+
+`fail` says that the backup is not good enough. `error` says that nothing was proven, as when a query names a table that does not exist. An app may have changed its tables since the recipe was written, so check first that the database is not empty: that is what the "has tables in it" check in `postgres` is for.
+
+## Test it
+
+Make a good backup of real data, and see it pass. Then break it, once for each promise the recipe makes, and see it fail for the right reason:
+
+- leave out the folder with uploads; delete one file; cut one short
+- cut the dump in half; empty it; dump an empty database
+- use a dump from last month
+
+For the built-in recipes, [e2e](../e2e/README.md) does this with the real apps.

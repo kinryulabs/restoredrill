@@ -1,0 +1,16 @@
+# End-to-end tests
+
+They start the real apps, fill them with data the way a user would, back them up with restic, and run the compiled `restoredrill` on good backups and on backups broken on purpose. Every drill must give the right verdict for the right reason, leave no container, network, volume or folder behind, and not change a byte in the restic repository.
+
+```
+go test -tags e2e ./e2e -v -timeout 60m                 # all
+go test -tags e2e ./e2e -v -timeout 60m -run Postgres   # one app
+go test -tags e2e ./e2e -v -timeout 60m -run 'Vaultwarden/healthy$'
+```
+
+`-run` takes `Vaultwarden`, `Postgres`, `MySQL`, `MariaDB`, `Nextcloud` or `App`.
+
+- Needs rootless podman and restic (on the PATH, or in `RESTIC_BINARY`), and downloads the apps' images.
+- Tests can run side by side, also in several terminals. The apps are prepared at the same time; the drills take turns, because restoredrill runs only once per user.
+- Nextcloud needs about 5 GB in the temporary folder. If yours is in memory, choose another: `TMPDIR=/var/tmp`.
+- Containers are called `rde2e-...`, publish ports on 127.0.0.1 only, and are removed at the end. If you kill the tests, remove those and the `rde2e-*` folders yourself; `podman unshare rm -r` can delete files that belong to container users.
