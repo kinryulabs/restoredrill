@@ -11,6 +11,6 @@ go test -tags e2e ./e2e -v -timeout 60m -run 'Vaultwarden/healthy$'
 `-run` takes `Vaultwarden`, `Postgres`, `MySQL`, `MariaDB`, `Nextcloud` or `App`.
 
 - Needs rootless podman and restic (on the PATH, or in `RESTIC_BINARY`), and downloads the apps' images.
-- Tests can run side by side, also in several terminals. The apps are prepared at the same time; the drills take turns, because restoredrill runs only once per user.
+- Tests can run side by side, also in several terminals. The apps are prepared at the same time; the drills take turns, to keep the load down.
 - Nextcloud needs about 5 GB in the temporary folder. If yours is in memory, choose another: `TMPDIR=/var/tmp`.
 - Containers are called `rde2e-...`, publish ports on 127.0.0.1 only, and are removed at the end. If you kill the tests, remove those and the `rde2e-*` folders yourself; `podman unshare rm -r` can delete files that belong to container users.
