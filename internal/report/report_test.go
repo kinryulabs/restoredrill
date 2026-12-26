@@ -37,10 +37,10 @@ func TestHistoryRoundTrip(t *testing.T) {
 	}
 	for _, name := range []string{"app", "../../etc/x", "a/b", "a%2fb", "A b é"} {
 		must(t, Append(dir, result(name, model.Fail, time.Hour)))
-		must(t, Append(dir, result(name, model.Pass, 48*time.Hour))) // out of order
+		must(t, Append(dir, result(name, model.Pass, 48*time.Hour))) // an earlier date, but saved later
 		h, err := History(dir, name)
 		must(t, err)
-		if len(h) != 2 || h[0].Status != model.Pass || h[1].Status != model.Fail || h[0].Drill != name {
+		if len(h) != 2 || h[0].Status != model.Fail || h[1].Status != model.Pass || h[0].Drill != name {
 			t.Errorf("%s: %+v", name, h)
 		}
 	}
@@ -140,7 +140,11 @@ func TestStatus(t *testing.T) {
 		{"only fails", 7 * day, []model.Result{result("d", model.Fail, day)}, true, "No"},
 		{"exactly on time", day, []model.Result{result("d", model.Pass, day)}, false, "Yes"},
 		{"no schedule", 0, []model.Result{result("d", model.Pass, 900*day)}, false, "Yes"},
-		{"wrong clock", day, []model.Result{result("d", model.Pass, -900*day)}, true, "Not proven lately"},
+		{"wrong clock", day, []model.Result{result("d", model.Pass, -900*day)}, true, "Not known"},
+		{"wrong clock hides no older proof for long", 7 * day, []model.Result{result("d", model.Pass, day), result("d", model.Pass, -time.Hour), result("d", model.Error, 0)}, false, "Not known"},
+		{"wrong clock after a proof", 7 * day, []model.Result{result("d", model.Pass, day), result("d", model.Pass, -11*time.Minute)}, true, "Not known"},
+		{"clocks differ a little", day, []model.Result{result("d", model.Pass, -9*time.Minute)}, false, "Yes"},
+		{"failure after a pass from the future", 7 * day, []model.Result{result("d", model.Pass, -2*time.Hour), result("d", model.Fail, 0)}, true, "No"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -206,7 +210,8 @@ func TestText(t *testing.T) {
 }
 
 func TestHeadline(t *testing.T) {
-	yes := State{Last: ptr(result("a", model.Pass, 0))}
+	passed := ptr(result("a", model.Pass, 0))
+	yes := State{Last: passed, LastPass: passed}
 	no := State{Last: ptr(result("a", model.Fail, 0))}
 	for want, s := range map[string][]State{
 		"No drills are set up yet.":                       nil,
@@ -302,4 +307,123 @@ func TestWriteSample(t *testing.T) {
 	must(t, HTML(&b, s, now))
 	must(t, os.WriteFile(out, b.Bytes(), 0o644))
 	StatusText(os.Stdout, s, now)
+}
+
+func TestChangedSettings(t *testing.T) {
+	with := func(r model.Result, fp string) model.Result { r.Fingerprint = fp; return r }
+	for _, tc := range []struct {
+		name    string
+		results []model.Result
+		word    string
+		overdue bool
+		changed bool
+	}{
+		{"pass with other settings", []model.Result{with(result("d", model.Pass, time.Hour), "old")}, "Not known", true, true},
+		{"fail with other settings", []model.Result{with(result("d", model.Fail, time.Hour), "old")}, "Not known", true, true},
+		{"result from before fingerprints", []model.Result{result("d", model.Pass, time.Hour)}, "Not known", true, true},
+		{"tested again", []model.Result{with(result("d", model.Pass, 2*time.Hour), "old"), with(result("d", model.Pass, time.Hour), "new")}, "Yes", false, false},
+		{"old pass, new error", []model.Result{with(result("d", model.Pass, 2*time.Hour), "old"), with(result("d", model.Error, time.Hour), "new")}, "Not known", true, false},
+		{"settings put back", []model.Result{with(result("d", model.Pass, 2*time.Hour), "new"), with(result("d", model.Fail, time.Hour), "old")}, "Yes", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			for _, r := range tc.results {
+				must(t, Append(dir, r))
+			}
+			states, err := Status(&model.Config{StateDir: dir, Drills: []model.Drill{{Name: "d", Fingerprint: "new", Every: model.Duration(24 * time.Hour)}}}, now)
+			must(t, err)
+			s := states[0]
+			if answerFor(s).Word != tc.word || s.Overdue != tc.overdue || s.Changed != tc.changed || len(s.History) != len(tc.results) {
+				t.Errorf("%q %+v", answerFor(s).Word, s)
+			}
+			if s.LastPass != nil && s.LastPass.Fingerprint != "new" {
+				t.Error("a pass with other settings counts as proof")
+			}
+			var text, html bytes.Buffer
+			StatusText(&text, states, now)
+			must(t, HTML(&html, states, now))
+			if got := strings.Contains(text.String(), "with earlier settings"); got != tc.changed {
+				t.Error(text.String())
+			}
+			old := 0
+			for _, r := range tc.results {
+				if r.Fingerprint != "new" {
+					old++
+				}
+			}
+			if got := strings.Count(html.String(), "Made with earlier settings"); got != old {
+				t.Errorf("%d results marked, want %d", got, old)
+			}
+			if s.Last == nil && (!strings.Contains(text.String(), "settings of this drill changed") || !strings.Contains(html.String(), "settings of this drill changed")) {
+				t.Error("does not say that the settings changed")
+			}
+		})
+	}
+}
+
+// fill writes n short lines without the cost of n fsyncs.
+func fill(t *testing.T, dir string, n int) string {
+	t.Helper()
+	file, err := historyFile(dir, "app")
+	must(t, err)
+	must(t, os.MkdirAll(filepath.Dir(file), 0o700))
+	var b bytes.Buffer
+	for i := range n {
+		must(t, json.NewEncoder(&b).Encode(model.Result{Drill: "app", RunID: fmt.Sprint(i), Status: model.Pass}))
+	}
+	must(t, os.WriteFile(file, b.Bytes(), 0o600))
+	return file
+}
+
+func TestTrim(t *testing.T) {
+	for _, tc := range []struct{ before, after int }{{1198, 1199}, {1199, 1200}, {1200, 1000}, {5000, 1000}} {
+		dir := t.TempDir()
+		file := fill(t, dir, tc.before)
+		must(t, os.WriteFile(file+".tmp", []byte("left by a crash"), 0o600))
+		must(t, Append(dir, result("app", model.Fail, 0)))
+		h, err := History(dir, "app")
+		must(t, err)
+		if len(h) != tc.after || h[len(h)-1].Status != model.Fail || h[0].RunID != fmt.Sprint(tc.before+1-tc.after) {
+			t.Errorf("%d lines: %d left, first %s", tc.before, len(h), h[0].RunID)
+		}
+		info, err := os.Stat(file)
+		must(t, err)
+		if info.Mode().Perm() != 0o600 {
+			t.Errorf("mode %v", info.Mode())
+		}
+	}
+}
+
+// A process that waited for the lock during a trim must not write to the replaced file.
+func TestTrimWhileOthersAppend(t *testing.T) {
+	dir := t.TempDir()
+	file := fill(t, dir, trimAbove+1)
+	f, err := openLocked(file)
+	must(t, err)
+	var wg sync.WaitGroup
+	for range 40 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := Append(dir, result("app", model.Fail, 0)); err != nil {
+				t.Error(err)
+			}
+		}()
+	}
+	time.Sleep(200 * time.Millisecond) // until they wait for the lock
+	must(t, trim(f, file))
+	must(t, Append(dir, result("app", model.Fail, 0))) // goes to the new file
+	must(t, f.Close())
+	wg.Wait()
+	h, err := History(dir, "app")
+	must(t, err)
+	fails := 0
+	for _, r := range h {
+		if r.Status == model.Fail {
+			fails++
+		}
+	}
+	if fails != 41 {
+		t.Errorf("%d of 41 results survived", fails)
+	}
 }

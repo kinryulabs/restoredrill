@@ -44,8 +44,13 @@ type htmlDrill struct {
 	State
 	Answer answer
 	Proven string
-	Recent []model.Result // newest first
+	Recent []htmlRun // newest first
 	Older  int
+}
+
+type htmlRun struct {
+	model.Result
+	Current bool
 }
 
 // HTML writes one self-contained page: no scripts, nothing fetched.
@@ -64,8 +69,9 @@ func HTML(w io.Writer, states []State, now time.Time) error {
 	for _, s := range states {
 		d := htmlDrill{State: s, Answer: answerFor(s), Proven: proven(s, now)}
 		d.Older = max(len(s.History)-recentDrills, 0)
-		d.Recent = slices.Clone(s.History[d.Older:])
-		slices.Reverse(d.Recent)
+		for _, r := range slices.Backward(s.History[d.Older:]) {
+			d.Recent = append(d.Recent, htmlRun{r, current(s.Drill, r)})
+		}
 		data.Drills = append(data.Drills, d)
 	}
 	return pageTemplate.Execute(w, data)

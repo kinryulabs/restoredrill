@@ -11,7 +11,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 
@@ -51,17 +50,11 @@ func Append(stateDir string, r model.Result) (err error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	f, err := os.OpenFile(file, os.O_CREATE|os.O_RDWR|os.O_APPEND, 0o600)
+	f, err := openLocked(file)
 	if err != nil {
 		return err
 	}
 	defer func() { err = errors.Join(err, f.Close()) }()
-	if err := lock(f); err != nil {
-		return err
-	}
-	if err := f.Chmod(0o600); err != nil {
-		return err
-	}
 	size, err := f.Seek(0, io.SeekEnd)
 	if err != nil {
 		return err
@@ -89,7 +82,75 @@ func Append(stateDir string, r model.Result) (err error) {
 			}
 		}
 	}
+	// r is safe by now. If the trim fails, the history is only longer than it should
+	// be, and the next append tries again.
+	_ = trim(f, file)
 	return nil
+}
+
+const (
+	trimAbove = 1200 // lines
+	trimTo    = 1000
+)
+
+// openLocked opens a history file for appending and takes its lock, which lasts until
+// the file is closed.
+func openLocked(file string) (*os.File, error) {
+	for {
+		f, err := os.OpenFile(file, os.O_CREATE|os.O_RDWR|os.O_APPEND, 0o600)
+		if err != nil {
+			return nil, err
+		}
+		err = lock(f)
+		if err == nil {
+			err = f.Chmod(0o600)
+		}
+		if err != nil {
+			f.Close()
+			return nil, err
+		}
+		// While this waited for the lock, a trim may have put a new file in place.
+		mine, err1 := f.Stat()
+		named, err2 := os.Stat(file)
+		if err1 == nil && err2 == nil && os.SameFile(mine, named) {
+			return f, nil
+		}
+		f.Close()
+		if err := errors.Join(err1, err2); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return nil, err
+		}
+	}
+}
+
+// trim replaces a history that has grown too long with its latest lines. The new file
+// is complete on disk before it takes the old one's name. f holds the lock.
+func trim(f *os.File, file string) error {
+	size, err := f.Seek(0, io.SeekEnd)
+	if err != nil {
+		return err
+	}
+	all, err := io.ReadAll(io.NewSectionReader(f, 0, size))
+	if err != nil {
+		return err
+	}
+	lines := bytes.SplitAfter(all, []byte{'\n'}) // the last one is empty
+	if len(lines)-1 <= trimAbove {
+		return nil
+	}
+	tmp := file + ".tmp" // a leftover from a crash is overwritten
+	defer os.Remove(tmp)
+	out, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = out.Write(bytes.Join(lines[len(lines)-1-trimTo:], nil))
+	if err = errors.Join(err, out.Sync(), out.Close()); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, file); err != nil {
+		return err
+	}
+	return syncDir(filepath.Dir(file))
 }
 
 func syncDir(dir string) error {
@@ -101,8 +162,9 @@ func syncDir(dir string) error {
 	return d.Sync()
 }
 
-// History returns a drill's results, oldest first. Lines that a power loss damaged are
-// skipped: losing one can only make a drill look less proven, never more.
+// History returns a drill's results in the order they were saved, oldest first. That
+// is not always the order of their dates, since clocks can be wrong. Lines that a power
+// loss damaged are skipped.
 func History(stateDir, drill string) ([]model.Result, error) {
 	file, err := historyFile(stateDir, drill)
 	if err != nil {
@@ -131,7 +193,6 @@ func History(stateDir, drill string) ([]model.Result, error) {
 			return nil, err
 		}
 	}
-	slices.SortStableFunc(out, func(a, b model.Result) int { return a.Started.Compare(b.Started) })
 	return out, nil
 }
 
@@ -139,12 +200,21 @@ func known(s model.Status) bool {
 	return s == model.Pass || s == model.Fail || s == model.Error
 }
 
-// State is where one drill stands.
+// clockSlack is how far in the future a result may be dated before its clock was wrong.
+const clockSlack = 10 * time.Minute
+
+// State is where one drill stands. Only results made with the drill's present settings
+// count, except in History.
 type State struct {
-	Drill          model.Drill
-	Last, LastPass *model.Result
-	History        []model.Result // oldest first
-	Overdue        bool           // no pass within Drill.Every, or never one at all
+	Drill model.Drill
+	Last  *model.Result
+	// LastPass is the last proof. It is nil when the latest result is a pass dated in
+	// the future: that clock was wrong, so nobody knows when it happened.
+	LastPass *model.Result
+	History  []model.Result // in the order they were saved, oldest first
+	Overdue  bool           // no pass within Drill.Every, or never one at all
+	// Changed means the latest result was made with other settings.
+	Changed bool
 }
 
 // Status reads the history of every drill in cfg, in the order of the config.
@@ -157,25 +227,25 @@ func Status(cfg *model.Config, now time.Time) ([]State, error) {
 		}
 		s := State{Drill: d, History: h}
 		for i := range h {
-			s.Last = &h[i]
-			if h[i].Status == model.Pass {
-				s.LastPass = &h[i]
+			r := &h[i]
+			if s.Changed = !current(d, *r); s.Changed {
+				continue
+			}
+			s.Last = r
+			if r.Status == model.Pass && !fromFuture(*r, now) {
+				s.LastPass = r
 			}
 		}
-		s.Overdue = overdue(s, now)
+		if s.Last != nil && s.Last.Status == model.Pass && fromFuture(*s.Last, now) {
+			s.LastPass = nil
+		}
+		s.Overdue = s.LastPass == nil || (d.Every > 0 && now.Sub(s.LastPass.Started) > d.Every.D())
 		out = append(out, s)
 	}
 	return out, nil
 }
 
-func overdue(s State, now time.Time) bool {
-	if s.LastPass == nil {
-		return true
-	}
-	age := now.Sub(s.LastPass.Started)
-	// A pass dated in the future comes from a wrong clock and must not count for ever.
-	if age < -24*time.Hour {
-		return true
-	}
-	return s.Drill.Every > 0 && age > s.Drill.Every.D()
-}
+// current tells whether r was made with the drill's present source and recipe.
+func current(d model.Drill, r model.Result) bool { return r.Fingerprint == d.Fingerprint }
+
+func fromFuture(r model.Result, now time.Time) bool { return r.Started.Sub(now) > clockSlack }

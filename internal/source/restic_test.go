@@ -119,11 +119,15 @@ func TestResticPicksNewestMatch(t *testing.T) {
 	r := newRepo(t)
 	put(t, r.data, "f", "x", 0o600, old)
 	day := func(n int) time.Time { return time.Date(2021, 1, n, 12, 0, 0, 0, time.UTC) }
+	other := filepath.Join(filepath.Dir(r.data), "other")
+	must(t, os.Mkdir(other, 0o700))
 	// Out of order, so that the last one made is not the newest.
 	r.backup(day(9), "--host", "other", "--tag", "x")
 	r.backup(day(3), "--host", "box", "--tag", "app,daily")
 	r.backup(day(1), "--host", "box", "--tag", "app")
 	r.backup(day(5), "--host", "box", "--tag", "daily")
+	r.backup(day(7), "--host", "mixed")
+	r.backup(day(8), "--host", "mixed", "--tag", "wide", other)
 
 	type answer struct {
 		snap model.Snapshot
@@ -133,11 +137,14 @@ func TestResticPicksNewestMatch(t *testing.T) {
 		spec model.SourceSpec
 		want int
 	}{
-		"any":           {model.SourceSpec{}, 9},
+		"any":           {model.SourceSpec{}, -1},
+		"two folders":   {model.SourceSpec{Host: "mixed"}, -1},
+		"one of them":   {model.SourceSpec{Host: "mixed", Path: other}, 8},
+		"by its tag":    {model.SourceSpec{Tags: []string{"wide"}}, 8},
 		"host":          {model.SourceSpec{Host: "box"}, 5},
 		"tag":           {model.SourceSpec{Tags: []string{"app"}}, 3},
 		"all tags":      {model.SourceSpec{Tags: []string{"daily", "app"}}, 3},
-		"path":          {model.SourceSpec{Path: r.data}, 9},
+		"path":          {model.SourceSpec{Host: "other", Path: r.data}, 9},
 		"host mismatch": {model.SourceSpec{Host: "nobody"}, 0},
 		"tag mismatch":  {model.SourceSpec{Tags: []string{"app", "x"}}, 0},
 		"path mismatch": {model.SourceSpec{Path: "/elsewhere"}, 0},
@@ -163,6 +170,13 @@ func TestResticPicksNewestMatch(t *testing.T) {
 					t.Fatalf("got %+v, %v", snap, err)
 				}
 				wantErr(t, err, "no snapshot in it matches")
+				return
+			}
+			if tc.want < 0 {
+				wantErr(t, err, "more than one kind of backup")
+				if BackupAtFault(err) {
+					t.Error("counted against the backup")
+				}
 				return
 			}
 			must(t, err)
@@ -334,16 +348,115 @@ func TestShorten(t *testing.T) {
 	}
 }
 
-// The texts are what restic prints for damage that is slow or fiddly to stage.
-func TestDamageIsRecognised(t *testing.T) {
-	for text, want := range map[string]bool{
-		"ignoring error for /d: decrypting blob <tree/65f880bf> from pack be90 failed: ciphertext verification failed": true,
-		"Load(<index/be90c08135>, 252, 334) failed: open /r/index/be90: no such file or directory":                     true,
-		"Fatal: unable to open repository: dial tcp: connection refused":                                               false,
-		"ignoring error for /dev/x: mknod: operation not permitted":                                                    false,
+// The texts are what restic prints for failures that are slow or fiddly to stage.
+func TestDamageNeedsClearEvidence(t *testing.T) {
+	for _, tc := range []struct {
+		text            string
+		remote, settled bool // counts as damage
+	}{
+		{"ignoring error for /d: decrypting blob <tree/65f880bf> from pack be90 failed: ciphertext verification failed", true, true},
+		{"Load(<data/be90c08135>, 252, 334) failed: open /r/data/be/be90: no such file or directory", false, true},
+		{"ignoring error for /d/f: ReadFull(<data/9fb549ff17>): file is too short", false, true},
+		{"ignoring error for /: id 3618 not found in repository", false, true},
+		{"ignoring error for /d/f: ReadFull(<data/9fb549ff17>): unexpected EOF", false, true},
+		{"Fatal: failed to find snapshot: no matching ID found for prefix \"3618\"", false, false},
+		{"Fatal: unable to open repository: dial tcp: connection refused", false, false},
+		{"Load(<data/9fb549ff17>, 300050, 0) failed: write /w/f: no space left on device", false, false},
 	} {
-		if got := errors.Is(explainRestic(errors.New("exit status 1"), text), ErrDamaged); got != want {
-			t.Errorf("%q: damaged = %v", text, got)
+		for settled, want := range map[bool]bool{false: tc.remote, true: tc.settled} {
+			if got := errors.Is(explainRestic(errors.New("exit status 1"), tc.text, settled), ErrDamaged); got != want {
+				t.Errorf("%q, settled %v: damaged = %v", tc.text, settled, got)
+			}
 		}
+	}
+}
+
+func TestResticPruneAlongsideIsNotDamage(t *testing.T) {
+	r := fakeRestic(t, `rm -f "$RESTIC_REPOSITORY"/index/$GONE
+echo 'ignoring error for /f: ReadFull(<data/9fb549ff17>): open x: no such file or directory' >&2; exit 1`)
+	r.spec.Repo = t.TempDir()
+	put(t, r.spec.Repo, "index/aa", "", 0o600, old)
+	put(t, r.spec.Repo, "index/bb", "", 0o600, old)
+	if _, err := r.run(t.Context(), "restore"); !errors.Is(err, ErrDamaged) {
+		t.Errorf("nothing else going on: %v", err)
+	}
+	t.Setenv("GONE", "aa")
+	_, err := r.run(t.Context(), "restore")
+	wantErr(t, err, "restic prune", "restic check")
+	if BackupAtFault(err) {
+		t.Error("a prune during the run was taken for damage")
+	}
+	r.spec.Repo = "rest:https://example.com/"
+	if _, err := r.run(t.Context(), "restore"); BackupAtFault(err) {
+		t.Errorf("remote: %v", err)
+	}
+}
+
+func TestRedactAddress(t *testing.T) {
+	for _, tc := range []struct{ repo, stderr string }{
+		{"rest:https://me:hunter22@h/r", "https://me:hunter22@h/r and hunter22"},
+		{"rest:https://me:hun%zzter@h/r", `parse "https://me:hun%zzter@h/r": invalid URL escape "%zz"`},
+		{"rest:https://me:hun/ter@h/r", `parse "https://me:hun/ter@h/r": invalid port ":hun" after host`},
+		{"rest:https://me:12/hunter@h/r", "https://me:12/hunter@h/r"},
+		{"rest:https://me:hun@ter@h/r", "https://me:hun@ter@h/r then https://me:hun%40ter@h/r"},
+		{"rest:https://me:hun%21ter@h/r", "https://me:hun%21ter@h/r or hun!ter"},
+		{`rest:https://me:hun"ter@h/r`, `parse "https://me:hun\"ter@h/r"`},
+		{"s3:https://hunkey:hunter22@h/r", "at https://hunkey:hunter22@h"},
+		{"rest:https://me:hun@h/r", "https://me:hun@h/r"},
+	} {
+		got := redact(tc.stderr, []string{"RESTIC_REPOSITORY=" + tc.repo})
+		if strings.Contains(got, "hun") || strings.Contains(got, "ter@") || strings.Contains(got, "%zz") {
+			t.Errorf("%s: leaked in %q", tc.repo, got)
+		}
+	}
+	if got := redact("open https://h/r@x failed", []string{"RESTIC_REPOSITORY=rest:https://h"}); got != "open https://h/r@x failed" {
+		t.Errorf("harmless text changed: %q", got)
+	}
+}
+
+func TestResticDeviceFiles(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can restore device files")
+	}
+	t.Parallel()
+	r := newRepo(t)
+	r.data = os.DevNull
+	r.backup(old)
+	s := newSource(t, r.spec)
+	snap, err := s.Latest(t.Context())
+	must(t, err)
+	err = s.Restore(t.Context(), snap, t.TempDir())
+	wantErr(t, err, "device files", "include: [/srv/app]")
+	if BackupAtFault(err) {
+		t.Error("counted against the backup")
+	}
+}
+
+func TestResticSeveralJobs(t *testing.T) {
+	at := func(n int) time.Time { return time.Date(2021, 1, n, 0, 0, 0, 0, time.UTC) }
+	snap := func(host string, day int, paths ...string) listed {
+		return listed{model.Snapshot{ID: "x", Time: at(day)}, host, paths}
+	}
+	for name, tc := range map[string]struct {
+		all  []listed
+		want []string
+	}{
+		"none":        {nil, nil},
+		"one job":     {[]listed{snap("a", 1, "/x", "/y"), snap("a", 2, "/y", "/x")}, nil},
+		"two hosts":   {[]listed{snap("a", 1, "/x"), snap("a", 3, "/x"), snap("b", 2, "/x")}, []string{"host a with /x (newest 2021-01-03); host b with /x (newest 2021-01-02)", "Set host"}},
+		"other paths": {[]listed{snap("a", 1, "/x"), snap("a", 2, "/x", "/y")}, []string{"host a with /x, /y", "Set path", "changed over time", "restic tag --add", "tags: [NAME]"}},
+		"many":        {[]listed{snap("a", 1), snap("b", 1), snap("c", 1), snap("d", 1), snap("e", 1), snap("f", 1), snap("g", 1)}, []string{"2 more"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			err := oneJob(tc.all)
+			if tc.want == nil {
+				must(t, err)
+				return
+			}
+			wantErr(t, err, tc.want...)
+			if BackupAtFault(err) {
+				t.Error("counted against the backup")
+			}
+		})
 	}
 }

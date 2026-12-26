@@ -4,27 +4,34 @@ package drill
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"syscall"
 	"time"
 
 	"github.com/kinryulabs/restoredrill/internal/check"
+	"github.com/kinryulabs/restoredrill/internal/disk"
+	"github.com/kinryulabs/restoredrill/internal/engine"
 	"github.com/kinryulabs/restoredrill/internal/model"
 	"github.com/kinryulabs/restoredrill/internal/source"
 )
 
 const (
 	marker         = ".restoredrill-run"
-	spaceMargin    = 1 << 30
 	cleanupTimeout = 3 * time.Minute
 	defaultReady   = 3 * time.Minute
+	probeTimeout   = 10 * time.Second
 )
+
+// settle is how long an app must stay up after everything has started.
+var settle = 5 * time.Second
 
 // Runner carries what a drill needs. Engine may be nil when the recipe has no services.
 type Runner struct {
@@ -37,45 +44,37 @@ type Runner struct {
 
 func (r *Runner) logf(format string, a ...any) {
 	if r.Log != nil {
-		fmt.Fprintf(r.Log, format+"\n", a...)
+		fmt.Fprintln(r.Log, engine.Clean(fmt.Sprintf(format, a...)))
 	}
 }
 
-// Lock allows one restoredrill at a time per work folder and per user, so that
-// clearing stale runs can never remove a drill that is still going. The per-user
-// lock matters because two configs can share one container engine.
+// Lock takes the work folder for this process, so that clearing stale runs can
+// never remove a drill that is still going. The engine's scope is tied to the same folder.
 func Lock(workDir string) (unlock func(), err error) {
-	dirs := []string{workDir}
-	if home, err := os.UserHomeDir(); err == nil {
-		dirs = append(dirs, filepath.Join(home, ".local", "state", "restoredrill"))
+	if err := os.MkdirAll(workDir, 0o700); err != nil {
+		return nil, err
 	}
-	var held []*os.File
-	unlock = func() {
-		for _, f := range held {
-			f.Close()
-		}
+	f, err := os.OpenFile(filepath.Join(workDir, ".lock"), os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0o600)
+	if err != nil {
+		return nil, err
 	}
-	for i, dir := range dirs {
-		if i > 0 && filepath.Clean(dir) == filepath.Clean(workDir) {
-			continue // a second lock on the same file would block ourselves
-		}
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			unlock()
-			return nil, err
-		}
-		f, err := os.OpenFile(filepath.Join(dir, ".lock"), os.O_CREATE|os.O_RDWR, 0o600)
-		if err != nil {
-			unlock()
-			return nil, err
-		}
-		held = append(held, f)
-		if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-			unlock()
-			return nil, errors.New("another restoredrill is already running")
-		}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		f.Close()
+		return nil, errors.New("another restoredrill is already running")
 	}
-	return unlock, nil
+	return func() { f.Close() }, nil
 }
+
+// Scope names the containers that belong to a work folder.
+func Scope(workDir string) string {
+	if real, err := filepath.EvalSymlinks(workDir); err == nil {
+		workDir = real
+	}
+	sum := sha256.Sum256([]byte(filepath.Clean(workDir)))
+	return hex.EncodeToString(sum[:6])
+}
+
+var runDirName = regexp.MustCompile(`^[0-9a-f]{12}$`)
 
 // Clean removes whatever earlier, interrupted runs left behind. Hold Lock first.
 func Clean(ctx context.Context, workDir string, eng model.Engine) error {
@@ -93,7 +92,12 @@ func Clean(ctx context.Context, workDir string, eng model.Engine) error {
 			continue
 		}
 		if _, err := os.Lstat(filepath.Join(dir, marker)); err != nil {
-			continue // not ours
+			// An orphaned restore can recreate a folder after its marker is gone. It is
+			// not provably ours, so it is reported and not deleted.
+			if runDirName.MatchString(e.Name()) {
+				errs = append(errs, fmt.Errorf("%s looks like restored data from a drill that was killed; delete it if you did not put it there", dir))
+			}
+			continue
 		}
 		errs = append(errs, removeTree(ctx, eng, dir))
 	}
@@ -144,7 +148,7 @@ func sourceError(claim, prefix string, err error) error {
 func (r *Runner) Run(parent context.Context, d model.Drill) (res model.Result) {
 	id := make([]byte, 6)
 	_, _ = rand.Read(id)
-	res = model.Result{Drill: d.Name, RunID: hex.EncodeToString(id), Started: time.Now(), Status: model.Pass}
+	res = model.Result{Drill: d.Name, Fingerprint: d.Fingerprint, RunID: hex.EncodeToString(id), Started: time.Now(), Status: model.Pass}
 
 	ctx, cancel := context.WithTimeout(parent, d.Timeout.Or(time.Hour))
 	defer cancel()
@@ -193,7 +197,7 @@ func summary(res model.Result) string {
 	case model.Fail:
 		for _, c := range res.Checks {
 			if c.Status == model.Fail {
-				return fmt.Sprintf("%s would not fully come back: %s", res.Drill, c.Detail)
+				return fmt.Sprintf("%s would not fully come back: %s (Check: %s)", res.Drill, c.Detail, c.Name)
 			}
 		}
 	}
@@ -235,7 +239,11 @@ func (r *Runner) run(ctx context.Context, d model.Drill, runDir string, res *mod
 		age := time.Since(snap.Time)
 		c := model.CheckResult{Name: "The newest backup is recent", Type: "age", Status: model.Pass,
 			Detail: fmt.Sprintf("The newest backup is %s old; the limit is %s.", human(age), human(limit))}
-		if age > limit {
+		switch {
+		case age < -24*time.Hour:
+			c.Status = model.Error
+			c.Detail = "The newest backup is dated in the future, so its age cannot be judged. Check this machine's clock, and for a plain folder look for a file with a wrong date."
+		case age > limit:
 			c.Status = model.Fail
 		}
 		add(res, c)
@@ -251,8 +259,8 @@ func (r *Runner) run(ctx context.Context, d model.Drill, runDir string, res *mod
 	if err != nil {
 		return sourceError("There is room to restore", "Could not work out how large the restore is: ", err)
 	}
-	if free := freeBytes(runDir); size+spaceMargin > free {
-		return unproven("There is room to restore", "The restore needs %s plus some room to work, and only %s is free. Set work_dir to a larger disk.", bytesText(size), bytesText(free))
+	if err := disk.Room(runDir, size); err != nil {
+		return unproven("There is room to restore", "The restore does not fit: %v. Set work_dir to a larger disk.", err)
 	}
 
 	if len(rec.Services) > 0 {
@@ -272,7 +280,7 @@ func (r *Runner) run(ctx context.Context, d model.Drill, runDir string, res *mod
 	if err := os.Mkdir(root, 0o755); err != nil {
 		return err
 	}
-	r.logf("%s: restoring %s", d.Name, bytesText(size))
+	r.logf("%s: restoring %s", d.Name, disk.Text(size))
 	began := time.Now()
 	if err := r.Source.Restore(ctx, snap, root); err != nil {
 		return sourceError("The backup restores", "The restore did not finish: ", err)
@@ -280,30 +288,55 @@ func (r *Runner) run(ctx context.Context, d model.Drill, runDir string, res *mod
 	res.RestoreSeconds = time.Since(began).Seconds()
 	res.RestoredBytes = treeBytes(root)
 	add(res, model.CheckResult{Name: "The backup restores", Type: "restore", Status: model.Pass, Seconds: res.RestoreSeconds,
-		Detail: fmt.Sprintf("Restored %s in %s.", bytesText(res.RestoredBytes), time.Since(began).Round(100*time.Millisecond))})
+		Detail: fmt.Sprintf("Restored %s in %s.", disk.Text(res.RestoredBytes), time.Since(began).Round(100*time.Millisecond))})
 
 	env := &model.Env{RunID: res.RunID, Root: root, Snapshot: snap, Engine: r.Engine,
 		Services: map[string]model.Service{}, Containers: map[string]string{}}
-	// Checks that only read the restored data run before anything starts: an app
-	// writes on start-up, which could make a stale backup look fresh.
-	if err := r.checks(ctx, d, env, res, false); err != nil {
+	// Each check runs as early as it can. An app writes on start-up, which could make a
+	// stale backup look fresh, and may take over the restored files. And when an app
+	// does not start, the earlier answers say why.
+	if err := r.checks(ctx, d, env, res, afterRestore); err != nil {
 		return err
 	}
-	for _, svc := range rec.Services {
-		if err := r.startService(ctx, d.Name, runDir, env, svc); err != nil {
+	plans, err := prepare(ctx, runDir, root, rec.Services)
+	if err != nil {
+		return err
+	}
+	for i, svc := range rec.Services {
+		if err := r.startService(ctx, d.Name, env, svc, plans[i]); err != nil {
+			return err
+		}
+		if err := r.checks(ctx, d, env, res, svc.Name); err != nil {
 			return err
 		}
 	}
-	return r.checks(ctx, d, env, res, true)
+	started := time.Now()
+	if err := r.checks(ctx, d, env, res, afterStart); err != nil {
+		return err
+	}
+	return r.stillUp(ctx, rec.Services, env, started)
 }
 
-func needsApp(c model.Check) bool {
-	return c.Service != "" || c.Type == "http"
+// When a check runs: after the restore, once the named database has its data, or after
+// everything has started. Neither constant can be a service name.
+const (
+	afterRestore = ""
+	afterStart   = "*"
+)
+
+func stage(c model.Check) string {
+	switch {
+	case c.Type == "http" || c.Type == "exec":
+		return afterStart
+	case c.Service != "":
+		return c.Service
+	}
+	return afterRestore
 }
 
-func (r *Runner) checks(ctx context.Context, d model.Drill, env *model.Env, res *model.Result, app bool) error {
+func (r *Runner) checks(ctx context.Context, d model.Drill, env *model.Env, res *model.Result, now string) error {
 	for _, c := range d.Loaded.Checks {
-		if needsApp(c) != app {
+		if stage(c) != now {
 			continue
 		}
 		if ctx.Err() != nil {
@@ -319,22 +352,86 @@ func (r *Runner) checks(ctx context.Context, d model.Drill, env *model.Env, res 
 	return nil
 }
 
-func (r *Runner) startService(ctx context.Context, drill, runDir string, env *model.Env, svc model.Service) error {
-	claim := fmt.Sprintf("%s starts with the restored data", svc.Name)
-	binds := map[string]string{}
-	for _, m := range svc.Mounts {
-		host, err := check.Resolve(env.Root, m.From)
-		if err != nil {
-			return failed(claim, "The backup does not contain %s, which %s needs.", m.From, svc.Name)
-		}
-		if prev, dup := binds[host]; dup {
-			return unproven(claim, "The recipe mounts %s at both %s and %s.", m.From, prev, m.To)
-		}
-		binds[host] = m.To
+// stillUp catches an app that starts, answers once and then dies.
+func (r *Runner) stillUp(ctx context.Context, services []model.Service, env *model.Env, started time.Time) error {
+	if len(services) == 0 {
+		return nil
 	}
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(time.Until(started.Add(settle))):
+	}
+	for _, svc := range services {
+		claim := svc.Name + " keeps running"
+		up, err := r.Engine.Running(ctx, env.Containers[svc.Name])
+		if err != nil {
+			r.logf("--- %v ---", err)
+			return unproven(claim, "The container engine did not say whether %s is running.", svc.Name)
+		}
+		if !up {
+			r.logf("--- last output from %s ---\n%s\n---", svc.Name, r.containerLogs(ctx, env.Containers[svc.Name]))
+			return failed(claim, "%s started and then stopped by itself. Run with --verbose to see its output.", svc.Name)
+		}
+	}
+	return nil
+}
 
+// plan is what a service needs from the restored tree.
+type plan struct {
+	binds  map[string]string
+	dump   string
+	custom bool // pg_dump's own archive format
+}
+
+// prepare looks everything up before any container runs. Afterwards an app could swap
+// a file for a link to somewhere else on this machine.
+func prepare(ctx context.Context, runDir, root string, services []model.Service) ([]plan, error) {
+	plans := make([]plan, len(services))
+	for i, svc := range services {
+		claim := svc.Name + " has the data it needs"
+		plans[i].binds = map[string]string{}
+		for _, m := range svc.Mounts {
+			host, err := check.Resolve(root, m.From)
+			if err != nil {
+				return nil, failed(claim, "The backup does not contain %s, which %s needs.", m.From, svc.Name)
+			}
+			if prev, dup := plans[i].binds[host]; dup {
+				return nil, unproven(claim, "The recipe mounts %s at both %s and %s.", m.From, prev, m.To)
+			}
+			plans[i].binds[host] = m.To
+		}
+		for j := range i {
+			for a := range plans[j].binds {
+				for b := range plans[i].binds {
+					if inside(a, b) || inside(b, a) {
+						return nil, unproven(claim, "The recipe gives %s and %s folders that lie inside each other, which is not safe.", services[j].Name, svc.Name)
+					}
+				}
+			}
+		}
+	}
+	for i, svc := range services {
+		if svc.Load == nil {
+			continue
+		}
+		var err error
+		plans[i].dump = filepath.Join(runDir, fmt.Sprintf("dump-%d", i))
+		if plans[i].custom, err = findDump(ctx, root, svc.Load.Dump, plans[i].dump); err != nil {
+			return nil, err
+		}
+	}
+	return plans, nil
+}
+
+func inside(child, parent string) bool {
+	return strings.HasPrefix(child, strings.TrimSuffix(parent, "/")+"/")
+}
+
+func (r *Runner) startService(ctx context.Context, drill string, env *model.Env, svc model.Service, p plan) error {
+	claim := fmt.Sprintf("%s starts with the restored data", svc.Name)
 	r.logf("%s: starting %s", drill, svc.Name)
-	id, err := r.Engine.Start(ctx, env.RunID, svc, binds)
+	id, err := r.Engine.Start(ctx, env.RunID, svc, p.binds)
 	if err != nil {
 		r.logf("--- %s: %v ---\n%s\n---", svc.Name, err, r.containerLogs(ctx, id))
 		return unproven(claim, "The container for %s could not be started. Run with --verbose to see why.", svc.Name)
@@ -343,6 +440,9 @@ func (r *Runner) startService(ctx context.Context, drill, runDir string, env *mo
 
 	if err := r.waitReady(ctx, env, svc, id); err != nil {
 		r.logf("--- last output from %s ---\n%s\n---", svc.Name, r.containerLogs(ctx, id))
+		if errors.Is(err, errEngine) {
+			return unproven(claim, "The container engine had a problem while %s was starting. Run with --verbose to see it.", svc.Name)
+		}
 		// A service that has seen no restored data yet cannot speak against the backup.
 		if len(svc.Mounts) == 0 && len(env.Services) == 1 {
 			return unproven(claim, "%s did not start: %v", svc.Name, err)
@@ -351,18 +451,24 @@ func (r *Runner) startService(ctx context.Context, drill, runDir string, env *mo
 	}
 	if svc.Load != nil {
 		r.logf("%s: loading the database dump", drill)
-		if err := r.load(ctx, runDir, env, svc, id); err != nil {
+		if err := r.load(ctx, svc, id, p); err != nil {
 			return err
 		}
 	}
 	for _, argv := range svc.Setup {
 		if _, err := r.Engine.Exec(ctx, id, argv, nil); err != nil {
 			r.logf("--- set-up command in %s: %v ---", svc.Name, err)
+			if _, ran := model.ExitCode(err); !ran {
+				return unproven(claim, "The set-up command %q could not be run in %s. Run with --verbose to see why.", argv[0], svc.Name)
+			}
 			return failed(claim, "The set-up command %q did not work in %s. Run with --verbose to see why.", argv[0], svc.Name)
 		}
 	}
 	return nil
 }
+
+// errEngine means podman or docker had trouble, which says nothing about the backup.
+var errEngine = errors.New("the container engine had a problem")
 
 func (r *Runner) containerLogs(ctx context.Context, id string) string {
 	if id == "" {
@@ -378,15 +484,23 @@ func (r *Runner) waitReady(ctx context.Context, env *model.Env, svc model.Servic
 	for {
 		up, err := r.Engine.Running(ctx, id)
 		if err != nil {
-			return err
+			r.logf("--- %v ---", err)
+			return errEngine
 		}
 		if !up {
 			return errors.New("it stopped by itself")
 		}
-		if last = r.probe(ctx, env.RunID, svc, id); last == nil {
+		// One request that hangs must not use up the whole drill.
+		pctx, cancel := context.WithTimeout(ctx, min(probeTimeout, max(time.Until(deadline), time.Second)))
+		last = r.probe(pctx, env.RunID, svc, id)
+		cancel()
+		if last == nil {
 			return nil
 		}
 		if time.Now().After(deadline) {
+			if errors.Is(last, errEngine) {
+				return errEngine
+			}
 			return fmt.Errorf("not ready after %s (%v)", limit, last)
 		}
 		select {
@@ -400,6 +514,10 @@ func (r *Runner) waitReady(ctx context.Context, env *model.Env, svc model.Servic
 func (r *Runner) probe(ctx context.Context, runID string, svc model.Service, id string) error {
 	if len(svc.Ready.Exec) > 0 {
 		if _, err := r.Engine.Exec(ctx, id, svc.Ready.Exec, nil); err != nil {
+			if _, ran := model.ExitCode(err); !ran && ctx.Err() == nil {
+				r.logf("--- %v ---", err)
+				return errEngine
+			}
 			return errors.New("its readiness command fails")
 		}
 	}
@@ -434,29 +552,8 @@ func treeBytes(root string) (n int64) {
 	return n
 }
 
-func freeBytes(dir string) int64 {
-	var s syscall.Statfs_t
-	if syscall.Statfs(dir, &s) != nil {
-		return 0
-	}
-	return int64(s.Bavail) * int64(s.Bsize)
-}
-
-func bytesText(n int64) string {
-	v, unit := float64(n), "bytes"
-	for _, u := range []string{"KB", "MB", "GB", "TB"} {
-		if v < 1000 {
-			break
-		}
-		v, unit = v/1000, u
-	}
-	if unit == "bytes" {
-		return fmt.Sprintf("%d bytes", n)
-	}
-	return fmt.Sprintf("%.1f %s", v, unit)
-}
-
 func human(d time.Duration) string {
+	d = max(d, 0)
 	switch {
 	case d < time.Hour:
 		return fmt.Sprintf("%d min", int(d.Minutes()))

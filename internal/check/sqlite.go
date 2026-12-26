@@ -12,11 +12,11 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
 	"modernc.org/sqlite"
 
+	"github.com/kinryulabs/restoredrill/internal/disk"
 	"github.com/kinryulabs/restoredrill/internal/model"
 )
 
@@ -35,8 +35,8 @@ func (e *verdictError) Error() string { return e.detail }
 
 // openSQLite opens a private copy of the database at pattern. A copy, because even a
 // read-only connection may create or rewrite the -wal and -shm files beside it, and the
-// app may be using them. The copy goes next to the restored tree: that disk is known to
-// have room, and the drill deletes the folder even after a crash.
+// app may be using them. The copy goes next to the restored tree, where the drill
+// deletes it even after a crash.
 func openSQLite(ctx context.Context, env *model.Env, pattern string) (db *sql.DB, done func(), err error) {
 	rel, err := resolveRel(env.Root, pattern)
 	if err != nil {
@@ -99,11 +99,17 @@ func copyDatabase(ctx context.Context, rootDir, rel, dst string) error {
 		if before[0].size == 0 {
 			return &verdictError{fail("The database %s is an empty file.", show(rel))}
 		}
+		if err := room(filepath.Dir(dst), before[0].size+before[1].size+before[2].size); err != nil {
+			if errors.Is(err, disk.ErrFull) {
+				return &verdictError{unproven("The database could not be checked, because a working copy of it does not fit on the disk: %v.", err)}
+			}
+			return err
+		}
 		var copyErr error
 		for i, suffix := range sqliteFiles {
 			_ = os.Remove(dst + suffix)
 			if before[i].regular && copyErr == nil {
-				copyErr = copyFile(ctx, root, rel+suffix, dst+suffix)
+				copyErr = copyFile(ctx, root, rel+suffix, dst+suffix, before[i].size)
 			}
 		}
 		after, err := databaseState(root, rel)
@@ -123,6 +129,8 @@ func copyDatabase(ctx context.Context, rootDir, rel, dst string) error {
 		}
 	}
 }
+
+var room = disk.Room // a variable for tests
 
 var sqliteFiles = [3]string{"", "-wal", "-journal"}
 
@@ -149,20 +157,21 @@ func databaseState(root *os.Root, rel string) (s [3]fileState, err error) {
 	return s, nil
 }
 
-func copyFile(ctx context.Context, root *os.Root, from, to string) error {
-	// Without O_NONBLOCK a named pipe swapped in by the app would hang the drill.
-	in, err := root.OpenFile(from, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+// copyFile copies at most limit bytes: a file that grew meanwhile is copied again anyway.
+func copyFile(ctx context.Context, root *os.Root, from, to string, limit int64) error {
+	in, err := openIn(root, from)
 	if err != nil {
 		return err
 	}
 	defer in.Close()
+	rd := io.LimitReader(in, limit)
 	out, err := os.OpenFile(to, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
 		return err
 	}
 	for err == nil {
 		if err = ctx.Err(); err == nil {
-			_, err = io.CopyN(out, in, 256<<20) // in steps, so that a stop is noticed
+			_, err = io.CopyN(out, rd, 256<<20) // in steps, so that a stop is noticed
 		}
 	}
 	if err == io.EOF {
@@ -179,7 +188,7 @@ func sqliteCheck(ctx context.Context, env *model.Env, c model.Check) verdict {
 	defer done()
 
 	var problems []string
-	err = eachRow(ctx, db, "PRAGMA integrity_check(100)", func(v value) bool {
+	err = eachRow(ctx, db, "PRAGMA integrity_check(100)", false, func(v value) bool {
 		problems = append(problems, v.text)
 		return true
 	})
@@ -207,7 +216,7 @@ func sqliteCheck(ctx context.Context, env *model.Env, c model.Check) verdict {
 		return pass("The database is intact.")
 	}
 	var rows []value
-	err = eachRow(ctx, db, c.Query, func(v value) bool {
+	err = eachRow(ctx, db, c.Query, false, func(v value) bool {
 		rows = append(rows, v)
 		return len(rows) < 2
 	})
@@ -238,45 +247,56 @@ func sqliteFailed(ctx context.Context, env *model.Env, err error) verdict {
 	return queryFailed(ctx, env, "", err)
 }
 
-// eachRow calls each for every row of a one-column query until it returns false.
-func eachRow(ctx context.Context, db *sql.DB, query string, each func(value) bool) error {
+// eachRow calls each for every row of a one-column query until it returns false. With
+// sized, the query may have a second column.
+func eachRow(ctx context.Context, db *sql.DB, query string, sized bool, each func(value) bool) error {
 	query = trimQuery(query)
+	one := query
 	if !strings.HasPrefix(strings.ToUpper(strings.TrimSpace(query)), "PRAGMA") {
 		// "+v" hides the column's declared type. Given a DATETIME column, the driver
 		// would turn text into a time and lose whether it had a time zone.
-		query = "WITH restoredrill(v) AS (\n" + query + "\n) SELECT +v FROM restoredrill"
+		one = "WITH restoredrill(v) AS (\n" + query + "\n) SELECT +v FROM restoredrill"
 	}
-	rows, err := db.QueryContext(ctx, query)
+	rows, err := db.QueryContext(ctx, one)
+	if sized && err != nil && strings.Contains(err.Error(), "values for 1 columns") {
+		rows, err = db.QueryContext(ctx, "WITH restoredrill(v, size) AS (\n"+query+"\n) SELECT +v, +size FROM restoredrill")
+	}
 	if err != nil {
-		if strings.Contains(err.Error(), "values for 1 columns") {
+		if strings.Contains(err.Error(), "values for ") {
 			return errColumns
 		}
 		return err
 	}
 	defer rows.Close()
+	cols, err := rows.Columns()
+	if err != nil {
+		return err
+	}
 	for rows.Next() {
-		var raw any
-		if err := rows.Scan(&raw); err != nil {
+		var raw, size any
+		if err := rows.Scan([]any{&raw, &size}[:len(cols)]...); err != nil {
 			return err
 		}
-		var v value
-		switch x := raw.(type) {
-		case nil:
-			v.null = true
-		case string:
-			v.text = x
-		case []byte:
-			v.text = string(x)
-		case int64:
-			v.text = strconv.FormatInt(x, 10)
-		case float64:
-			v.text = strconv.FormatFloat(x, 'f', -1, 64)
-		default:
-			v.text = fmt.Sprint(x)
-		}
-		if !each(v) {
+		if !each(value{text: fieldText(raw), null: raw == nil, size: fieldText(size)}) {
 			return nil
 		}
 	}
 	return rows.Err()
+}
+
+func fieldText(raw any) string {
+	switch x := raw.(type) {
+	case nil:
+		return ""
+	case string:
+		return x
+	case []byte:
+		return string(x)
+	case int64:
+		return strconv.FormatInt(x, 10)
+	case float64:
+		return strconv.FormatFloat(x, 'f', -1, 64)
+	default:
+		return fmt.Sprint(x)
+	}
 }

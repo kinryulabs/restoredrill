@@ -17,6 +17,7 @@ import (
 const (
 	maxBody            = 1 << 20
 	defaultHTTPTimeout = 60 * time.Second
+	httpMargin         = 500 * time.Millisecond // to bring the answer back out
 	statusPrefix       = "restoredrill-status "
 )
 
@@ -26,17 +27,22 @@ var headerRe = regexp.MustCompile("^[A-Za-z0-9!#$%&'*+.^_`|~-]+$")
 // 1 MiB, and certificates are not verified: a restored app's certificate never
 // matches its service name. Status and Contains are left to the caller.
 func (c *cli) HTTP(ctx context.Context, runID string, p model.HTTPProbe) (int, string, error) {
-	timeout := defaultHTTPTimeout
-	if d, ok := ctx.Deadline(); ok {
-		timeout = time.Until(d)
-	}
-	conf, err := curlConfig(p, timeout)
-	if err != nil {
+	if _, err := curlConfig(p, 0); err != nil {
 		return 0, "", err
 	}
 	id, err := c.helper(ctx, runID)
 	if err != nil {
 		return 0, "", fmt.Errorf("http probe helper: %w", err)
+	}
+	// Counted from here, since the first probe also starts the helper. Curl gives up
+	// by itself: killing the client would leave it running in the helper.
+	timeout := defaultHTTPTimeout
+	if d, ok := ctx.Deadline(); ok {
+		timeout = time.Until(d) - httpMargin
+	}
+	conf, err := curlConfig(p, timeout)
+	if err != nil {
+		return 0, "", err
 	}
 	script := fmt.Sprintf("curl -q -K - | head -c %d", maxBody)
 	out, errOut, err := c.runBoth(ctx, nil, []byte(conf), execArgs(id, []string{"sh", "-c", script}, true)...)
@@ -63,7 +69,7 @@ func curlConfig(p model.HTTPProbe, timeout time.Duration) (string, error) {
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return "", errors.New("http probe: the URL must look like http://service:port/path")
 	}
-	secs := max(timeout.Seconds(), 1)
+	secs := max(timeout.Seconds(), 0.5)
 	var b strings.Builder
 	b.WriteString("silent\ninsecure\ngloboff\nnoproxy = \"*\"\nproto = \"=http,https\"\nconnect-timeout = 10\n")
 	fmt.Fprintf(&b, "max-time = %.1f\n", secs)
@@ -146,6 +152,10 @@ func (c *cli) helper(ctx context.Context, runID string) (string, error) {
 	if up, err := c.Running(ctx, name); err == nil && up {
 		c.helpers[runID] = name
 		return name, nil
+	}
+	// An earlier probe may have run out of time while creating it.
+	if err := c.remove(ctx, "container", name, runID); err != nil {
+		return "", err
 	}
 	if err := c.ensureNetwork(ctx, runID); err != nil {
 		return "", err

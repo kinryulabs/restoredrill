@@ -161,26 +161,14 @@ func execCheck(ctx context.Context, env *model.Env, c model.Check) verdict {
 	if stoppedService(ctx, env, c.Service) != "" {
 		return unproven("%s stopped running, so the test command could not be run.", show(c.Service))
 	}
-	code, ok := exitCode(err)
+	code, ok := model.ExitCode(err)
 	switch {
+	case !ok && (code == 126 || code == 127):
+		return unproven("The test command does not exist in the %s container, or cannot be run there.", show(c.Service))
 	case !ok:
 		return unproven("The test command could not be run.")
-	case code == 126 || code == 127:
-		return unproven("The test command does not exist in the %s container.", show(c.Service))
 	}
 	return fail("The test command reported a problem (exit status %d).", code)
-}
-
-// exitCode returns the status of a command that ran in a container and failed.
-// *exec.ExitError has ExitCode, and so may an engine's own error type. 125 is podman's
-// and docker's own failure, and negative means killed: neither is the command's answer.
-func exitCode(err error) (int, bool) {
-	var e interface{ ExitCode() int }
-	if !errors.As(err, &e) {
-		return 0, false
-	}
-	code := e.ExitCode()
-	return code, code > 0 && code != 125
 }
 
 // stoppedService returns name when it is a service of this run known to have exited.

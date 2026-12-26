@@ -5,15 +5,18 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
+	"github.com/kinryulabs/restoredrill/internal/disk"
 	"github.com/kinryulabs/restoredrill/internal/model"
 )
 
@@ -176,6 +179,8 @@ func TestFiles(t *testing.T) {
 	put(t, env, "touched/log", "1", snapTime.Add(5*time.Hour))
 	link(t, env, "/mnt/disk", "moved")
 	must(t, os.Mkdir(filepath.Join(env.Root, "empty"), 0o755))
+	must(t, os.MkdirAll(filepath.Join(env.Root, "hollow/sub"), 0o755))
+	link(t, env, "/pics/a.jpg", "hollow/link")
 	day := model.Duration(24 * time.Hour)
 
 	for _, tc := range []struct {
@@ -190,7 +195,8 @@ func TestFiles(t *testing.T) {
 		{"too small", model.Check{Path: "pics", MinBytes: 11}, model.Fail, "at least 11 bytes"},
 		{"too old", model.Check{Path: "old", Newest: day}, model.Fail, "4 days before the backup; the limit is 24 hours"},
 		{"changed by the app", model.Check{Path: "touched", Newest: day}, model.Error, "during this drill"},
-		{"empty", model.Check{Path: "empty"}, model.Pass, "no files in it"},
+		{"empty", model.Check{Path: "empty"}, model.Fail, "There are no files in"},
+		{"only folders and links", model.Check{Path: "hollow"}, model.Fail, "There are no files in"},
 		{"empty with newest", model.Check{Path: "empty", Newest: day}, model.Fail, "no files"},
 		{"missing", model.Check{Path: "nope"}, model.Fail, "does not contain"},
 		{"link to another disk", model.Check{Path: "moved"}, model.Fail, "is a link"},
@@ -210,7 +216,7 @@ func TestFiles(t *testing.T) {
 		dir := filepath.Dir(put(t, env, "locked/in/a", "1", snapTime))
 		must(t, os.Chmod(dir, 0))
 		defer os.Chmod(dir, 0o755)
-		want(t, run(env, model.Check{Type: "files", Path: "locked", MinFiles: 1}), model.Error, "could not be read")
+		want(t, run(env, model.Check{Type: "files", Path: "locked"}), model.Error, "could not be read")
 	})
 	env.Snapshot.Time = time.Time{}
 	want(t, run(env, model.Check{Type: "files", Path: "pics", Newest: day}), model.Error, "not known")
@@ -370,10 +376,13 @@ func TestSQL(t *testing.T) {
 		{"my count", "my", "7\n", nil, model.Check{Min: ptr(7)}, model.Pass, "returned 7"},
 		{"my null", "my", "NULL\n", nil, model.Check{Newest: day}, model.Fail, "found nothing"},
 		{"my two columns", "my", "1\t2\n", nil, model.Check{}, model.Error, "more than one column"},
-		{"pg missing table", "pg", "", errors.New(`ERROR: relation "password" does not exist`), model.Check{}, model.Error, "does not have"},
-		{"my missing table", "my", "", errors.New("ERROR 1146: Table 'a.b' doesn't exist"), model.Check{}, model.Error, "does not have"},
-		{"login", "my", "", errors.New("Access denied for user"), model.Check{}, model.Error, "refused the login"},
-		{"secret in error", "pg", "", errors.New("odd: hunter2 row data"), model.Check{}, model.Error, "reported an error"},
+		{"pg missing table", "pg", "", fmt.Errorf(`%w: ERROR: relation "password" does not exist`, exitError(3)), model.Check{}, model.Error, "does not have"},
+		{"my missing table", "my", "", fmt.Errorf("%w: ERROR 1146: Table 'a.b' doesn't exist", exitError(1)), model.Check{}, model.Error, "does not have"},
+		{"login", "my", "", fmt.Errorf("%w: Access denied for user", exitError(1)), model.Check{}, model.Error, "refused the login"},
+		{"secret in error", "pg", "", fmt.Errorf("%w: odd: hunter2 row data", exitError(1)), model.Check{}, model.Error, "reported an error"},
+		{"engine trouble is not the query's fault", "pg", "", fmt.Errorf("%w: syntax error in container config", exitError(125)), model.Check{}, model.Error, "client could not be run"},
+		{"engine trouble without a status", "pg", "", errors.New("connection to the engine: password"), model.Check{}, model.Error, "client could not be run"},
+		{"no client", "pg", "", exitError(127), model.Check{}, model.Error, "client was not found"},
 		{"too much output", "pg", "", errors.New("podman exec: output is larger than 64 MiB"), model.Check{}, model.Error, "more data"},
 		{"no load", "plain", "", nil, model.Check{}, model.Error, "does not set up a database"},
 		{"unknown service", "nope", "", nil, model.Check{}, model.Error, "does not set up a database"},
@@ -481,7 +490,11 @@ func TestJudgeNewestLimits(t *testing.T) {
 		"2026-03-09T11:59:59Z": model.Fail,
 		"2026-03-09 11:59:59":  model.Error, // may be local time
 		"2026-03-08 23:59:59":  model.Fail,  // too old in any zone
-		"2026-03-10T20:00:00Z": model.Pass,  // written during a long backup
+		"2026-03-10T12:09:00Z": model.Pass,  // clocks differ a little
+		"2026-03-10T12:11:00Z": model.Error, // cannot be in this backup
+		"1773144660":           model.Error, // the same moment
+		"2026-03-10 20:00:00":  model.Pass,  // may be a zone ahead of UTC
+		"2026-03-11 12:00:01":  model.Error,
 		"2099-01-01T00:00:00Z": model.Error, // proves nothing
 		"0":                    model.Fail,
 	} {
@@ -637,9 +650,38 @@ func TestFilesMatch(t *testing.T) {
 	}
 
 	c := model.Check{Type: "files_match", Service: "pg", Query: "SELECT p", Root: "srv/files", StripPrefix: "/data/"}
-	env.Engine = &fakeEngine{exec: func([]string, string) (string, error) { return "", errors.New("syntax error") }}
+	env.Engine = &fakeEngine{exec: func([]string, string) (string, error) { return "", fmt.Errorf("%w: syntax error", exitError(3)) }}
 	want(t, run(env, c), model.Error, "not valid")
 	want(t, run(env, model.Check{Type: "files_match", Query: "SELECT p", Path: "gone.db"}), model.Fail, "does not contain")
+
+	t.Run("sizes", func(t *testing.T) {
+		put(t, env, "srv/files/s/whole", "12345", snapTime)
+		put(t, env, "srv/files/s/cut", "123", snapTime)
+		put(t, env, "srv/files/s/dir/x", "", snapTime)
+		makeDB(t, env, "sizes.db", "CREATE TABLE f(p, n)",
+			"INSERT INTO f VALUES ('s/whole', 5), ('s/cut', 5), ('s/dir', 4096), ('s/cut', NULL)")
+		for _, tc := range []struct {
+			where, pg, my string
+			status        model.Status
+			detail        string
+		}{
+			{"p = 's/whole' OR n IS NULL", "s/whole\x1f5\x00s/cut\x1f\x00", "s/whole\t5\ns/cut\tNULL\n", model.Pass, "All 2 files"},
+			{"n = 5", "s/whole\x1f5\x00s/cut\x1f5\x00", "s/whole\t5\ns/cut\t5\n", model.Fail, `1 of 2 files the database lists has the wrong size, so the content may be cut off: "s/cut".`},
+			{"n = 4096", "s/dir\x1f4096\x00", "s/dir\t4096\n", model.Fail, "wrong size"},
+		} {
+			c := model.Check{Type: "files_match", Path: "sizes.db", Query: "SELECT p, n FROM f WHERE " + tc.where, Root: "srv/files"}
+			want(t, run(env, c), tc.status, tc.detail)
+			for service, out := range map[string]string{"pg": tc.pg, "my": tc.my} {
+				c.Service, c.Path = service, ""
+				env.Engine = &fakeEngine{exec: func([]string, string) (string, error) { return out, nil }}
+				want(t, run(env, c), tc.status, tc.detail)
+			}
+		}
+		c := model.Check{Type: "files_match", Path: "sizes.db", Query: "SELECT p, 'big' FROM f", Root: "srv/files"}
+		want(t, run(env, c), model.Error, "size in bytes")
+		c.Query = "SELECT p, n, n FROM f"
+		want(t, run(env, c), model.Error, "more than one column")
+	})
 
 	t.Run("unreadable is not missing", func(t *testing.T) {
 		if os.Getuid() == 0 {
@@ -672,4 +714,69 @@ func TestFilesMatchManyRows(t *testing.T) {
 	got := run(env, model.Check{Type: "files_match", Service: "pg", Query: "SELECT p", Root: "files"})
 	want(t, got, model.Pass, count(int64(n)))
 	t.Logf("%d rows in %.1fs", n, got.Seconds)
+}
+
+func TestSQLiteNeedsRoom(t *testing.T) {
+	env := newEnv(t)
+	p := makeDB(t, env, "app.db", "CREATE TABLE t(x)")
+	put(t, env, "app.db-wal", strings.Repeat("x", 1000), snapTime)
+	info, err := os.Stat(p)
+	must(t, err)
+	defer func(f func(string, int64) error) { room = f }(room)
+	full := true
+	room = func(dir string, need int64) error {
+		if filepath.Dir(dir) != filepath.Dir(env.Root) || need != info.Size()+1000 {
+			t.Errorf("asked for %d bytes in %s", need, dir)
+		}
+		if left, _ := os.ReadDir(dir); len(left) > 0 {
+			t.Error("copied before asking")
+		}
+		if full {
+			return fmt.Errorf("%w: 3 GB are needed", disk.ErrFull)
+		}
+		return nil
+	}
+	c := model.Check{Type: "sqlite", Path: "app.db"}
+	want(t, run(env, c), model.Error, "does not fit on the disk")
+	full = false
+	want(t, run(env, c), model.Pass, "")
+}
+
+func TestOpenRefusesSwappedFiles(t *testing.T) {
+	env := newEnv(t)
+	put(t, env, "real", "content", snapTime)
+	link(t, env, "real", "link")
+	must(t, os.Mkdir(filepath.Join(env.Root, "dir"), 0o755))
+	must(t, syscall.Mkfifo(filepath.Join(env.Root, "pipe"), 0o600))
+	root, err := os.OpenRoot(env.Root)
+	must(t, err)
+	defer root.Close()
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for name, ok := range map[string]bool{"real": true, "link": false, "dir": false, "pipe": false, "gone": false} {
+			for how, open := range map[string]func() (*os.File, error){
+				"OpenFile": func() (*os.File, error) { return OpenFile(filepath.Join(env.Root, name)) },
+				"openIn":   func() (*os.File, error) { return openIn(root, name) },
+			} {
+				f, err := open()
+				if (err == nil) != ok {
+					t.Errorf("%s %s: %v", how, name, err)
+				}
+				if err != nil {
+					continue
+				}
+				if b, err := io.ReadAll(f); err != nil || string(b) != "content" {
+					t.Errorf("%s: read %q, %v", how, b, err)
+				}
+				f.Close()
+			}
+		}
+	}()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("opening a named pipe blocks")
+	}
 }

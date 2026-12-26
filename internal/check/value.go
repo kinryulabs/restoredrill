@@ -13,6 +13,7 @@ import (
 type value struct {
 	text string
 	null bool
+	size string // files_match: the optional second column
 }
 
 // judge applies min and newest to the rows of a one-value query.
@@ -56,9 +57,10 @@ const (
 	// A time without a zone may be local time. Zones run from UTC-12 to UTC+14, so
 	// read as UTC it can look up to 12 hours older than it is.
 	zoneSlack = 12 * time.Hour
-	// A backup cannot hold real activity from later than itself, except what was
-	// written while it ran or stored in a zone ahead of UTC.
-	futureSlack = 24 * time.Hour
+	// A backup cannot hold real activity from later than itself. Clocks differ a
+	// little, and a time without a zone may come from one ahead of UTC.
+	clockSlack     = 10 * time.Minute
+	zoneAheadSlack = 24 * time.Hour
 )
 
 func judgeNewest(text string, snapshot time.Time, limit time.Duration) verdict {
@@ -70,13 +72,14 @@ func judgeNewest(text string, snapshot time.Time, limit time.Duration) verdict {
 		return unproven("The query did not return a time that restoredrill can read.")
 	}
 	age := snapshot.Sub(t)
-	note := ""
+	note, ahead := "", clockSlack
 	if slack > 0 {
+		ahead = zoneAheadSlack
 		note = " (stored without a time zone, so read as UTC)"
 	}
 	switch {
-	case age < -futureSlack:
-		return unproven("The newest entry is dated %s after the backup, so it cannot show how recent the data is%s.", span(-age), note)
+	case age < -ahead:
+		return unproven("The newest entry is dated %s after the backup%s, so it cannot show how recent the data is.", span(-age), note)
 	case age <= limit && age < 0:
 		return pass("The newest entry is dated %s after the backup began%s.", span(-age), note)
 	case age <= limit:

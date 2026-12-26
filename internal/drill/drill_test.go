@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -44,11 +45,12 @@ func (f *fakeSource) Restore(_ context.Context, _ model.Snapshot, dest string) e
 }
 
 type fakeEngine struct {
-	calls    []string
-	running  bool
-	startErr error
-	execOut  string
-	cleanCtx error
+	calls     []string
+	running   bool
+	stopAfter int // Running answers true this many times, when set
+	startErr  error
+	execOut   string
+	cleanCtx  error
 }
 
 func (e *fakeEngine) log(s string) { e.calls = append(e.calls, s) }
@@ -57,10 +59,18 @@ func (e *fakeEngine) Start(_ context.Context, _ string, s model.Service, b map[s
 	e.log("start " + s.Name)
 	return "id-" + s.Name, e.startErr
 }
-func (e *fakeEngine) Running(context.Context, string) (bool, error) { return e.running, nil }
+func (e *fakeEngine) Running(context.Context, string) (bool, error) {
+	if e.stopAfter > 0 {
+		if e.stopAfter--; e.stopAfter == 0 {
+			e.running = false
+			return true, nil
+		}
+	}
+	return e.running, nil
+}
 func (e *fakeEngine) Exec(_ context.Context, _ string, argv []string, _ []byte) (string, error) {
 	e.log("exec " + argv[0])
-	return e.execOut, nil
+	return e.execOut + "\nexit=0\n", nil
 }
 func (e *fakeEngine) CopyIn(context.Context, string, string, string) error { return nil }
 func (e *fakeEngine) HTTP(context.Context, string, model.HTTPProbe) (int, string, error) {
@@ -173,6 +183,36 @@ func TestImagesArePulledBeforeAnythingStarts(t *testing.T) {
 	}
 }
 
+func TestDatabaseIsCheckedBeforeTheAppStarts(t *testing.T) {
+	d := appDrill()
+	db := d.Loaded.Services[0]
+	db.Name, db.Mounts = "db", nil
+	db.Load = &model.Load{Engine: "postgres", Dump: "a", Database: "x", User: "x"}
+	d.Loaded.Services = []model.Service{db, d.Loaded.Services[0]}
+	d.Loaded.Checks = []model.Check{
+		{Type: "exec", Name: "app works", Service: "app", Command: []string{"app-test"}},
+		{Type: "sql", Name: "rows", Service: "db", Query: "select 1"},
+	}
+	eng := &fakeEngine{running: true, execOut: "1"}
+	res := (&Runner{WorkDir: t.TempDir(), Source: good(), Engine: eng}).Run(context.Background(), d)
+	if res.Status != model.Pass {
+		t.Fatalf("%+v", res)
+	}
+	want := "pull img,pull img,start db,exec true,exec sh,exec sh,start app,exec true,exec app-test,cleanup"
+	if got := strings.Join(eng.calls, ","); got != want {
+		t.Fatalf("got  %s\nwant %s", got, want)
+	}
+}
+
+func TestSummaryNamesTheCheck(t *testing.T) {
+	src := good()
+	src.files = map[string]string{"b": ""}
+	res := (&Runner{WorkDir: t.TempDir(), Source: src}).Run(context.Background(), filesDrill())
+	if !strings.Contains(res.Summary, "(Check: a is there)") {
+		t.Fatal(res.Summary)
+	}
+}
+
 func TestNoEngineIsError(t *testing.T) {
 	if res := (&Runner{WorkDir: t.TempDir(), Source: good()}).Run(context.Background(), appDrill()); res.Status != model.Error {
 		t.Fatalf("%+v", res)
@@ -199,7 +239,6 @@ func TestCleanLeavesForeignFoldersAlone(t *testing.T) {
 }
 
 func TestLockIsExclusive(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
 	work := t.TempDir()
 	unlock, err := Lock(work)
 	if err != nil {
@@ -207,9 +246,6 @@ func TestLockIsExclusive(t *testing.T) {
 	}
 	if _, err := Lock(work); err == nil {
 		t.Fatal("second lock succeeded")
-	}
-	if _, err := Lock(t.TempDir()); err == nil {
-		t.Fatal("another work folder must not bypass the lock")
 	}
 	unlock()
 	again, err := Lock(work)
@@ -249,6 +285,7 @@ func TestUnpack(t *testing.T) {
 		{"empty", "", 1 << 30, false, model.Fail},
 		{"empty gzip", gz(""), 1 << 30, false, model.Fail},
 		{"zstd", "\x28\xb5\x2f\xfdxxxx", 1 << 30, false, model.Error},
+		{"tar", strings.Repeat("x", 257) + "ustar" + strings.Repeat("x", 500), 1 << 30, false, model.Error},
 		{"too big", gz(whole), 100, false, model.Error},
 	}
 	for _, c := range cases {
@@ -258,7 +295,7 @@ func TestUnpack(t *testing.T) {
 			if err := os.WriteFile(src, []byte(c.body), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			custom, err := unpack(src, filepath.Join(dir, "dst"), c.limit)
+			custom, err := unpack(context.Background(), src, filepath.Join(dir, "dst"), c.limit)
 			got := model.Pass
 			var o *outcome
 			if errors.As(err, &o) {
@@ -273,22 +310,109 @@ func TestUnpack(t *testing.T) {
 	}
 }
 
-func TestLoadErrors(t *testing.T) {
-	n, first := loadErrors(strings.Join([]string{
-		`psql:/tmp/x:12: ERROR:  role "app" does not exist`,
-		`psql:/tmp/x:13: ERROR:  current user cannot be dropped`,
-		`psql:/tmp/x:14: NOTICE:  table "error" does not exist, skipping`,
-		`psql:/tmp/x:15: ERROR:  duplicate key value: Key (email)=(someone@example.com) already exists.`,
-		`ERROR 1062 (23000) at line 9: Duplicate entry 'someone@example.com' for key 'x'`,
-		`pg_restore: error: could not read from input file: end of file`,
-	}, "\n"))
-	if n != 3 {
-		t.Fatalf("counted %d", n)
+func TestJudgeLoad(t *testing.T) {
+	cases := []struct {
+		name, out string
+		want      model.Status
+	}{
+		{"clean", "\nexit=0\n", model.Pass},
+		{"client missing", "sh: psql: not found\n\nexit=127\n", model.Error},
+		{"killed", "\nexit=137\n", model.Error},
+		{"no status", "", model.Error},
+		{"wrong database", "psql: error: connection to server on socket failed: FATAL:  database \"app\" does not exist\n\nexit=2\n", model.Error},
+		{"wrong role", "psql: error: FATAL:  role \"app\" does not exist\n\nexit=2\n", model.Error},
+		{"mysql wrong database", "ERROR 1049 (42000): Unknown database 'x'\n\nexit=1\n", model.Error},
+		{"mysql bad row", "ERROR 1062 (23000) at line 9: Duplicate entry 'secret' for key 'x'\n\nexit=1\n", model.Fail},
+		{"owner missing", "psql:/tmp/x:12: ERROR:  role \"app\" does not exist\n\nexit=0\n", model.Pass},
+		{"newer dump", "psql:/tmp/x:5: error: invalid command \\restrict\npsql:/tmp/x:9: ERROR:  unrecognized configuration parameter \"transaction_timeout\"\n\nexit=0\n", model.Pass},
+		{"table missing", "psql:/tmp/x:12: ERROR:  relation \"secret\" does not exist\n\nexit=0\n", model.Fail},
+		{"harmless text inside another error", "psql:/tmp/x:1: ERROR:  invalid input: \"role \"a\" does not exist\"\n\nexit=0\n", model.Fail},
+		{"pg_restore owners", "pg_restore: error: could not execute query: ERROR:  role \"app\" does not exist\nCommand was: X\npg_restore: warning: errors ignored on restore: 1\n\nexit=1\n", model.Pass},
+		{"pg_restore cut off", "pg_restore: error: could not read from input file: end of file\n\nexit=1\n", model.Fail},
+		{"unexplained status", "\nexit=3\n", model.Error},
+		{"notice", "psql:/tmp/x:14: NOTICE:  table \"error\" does not exist, skipping\n\nexit=0\n", model.Pass},
 	}
-	if strings.Contains(first, "someone") {
-		t.Fatalf("row contents leaked: %s", first)
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := statusOf(t, judgeLoad(c.out)); got != c.want {
+				t.Fatalf("got %s, want %s", got, c.want)
+			}
+			if err := judgeLoad(c.out); err != nil && strings.Contains(err.Error(), "secret") {
+				t.Fatalf("row contents leaked: %v", err)
+			}
+		})
 	}
-	if n, _ := loadErrors("SET\n\n"); n != 0 {
-		t.Fatal(n)
+}
+
+func statusOf(t *testing.T, err error) model.Status {
+	t.Helper()
+	var o *outcome
+	switch {
+	case err == nil:
+		return model.Pass
+	case errors.As(err, &o):
+		return o.status
 	}
+	t.Fatal(err)
+	return ""
+}
+
+func TestDumpThatIsAPipeDoesNotHang(t *testing.T) {
+	root := t.TempDir()
+	if err := syscall.Mkfifo(filepath.Join(root, "d.sql"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := findDump(context.Background(), root, "d.sql", filepath.Join(t.TempDir(), "x"))
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("accepted a pipe")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("hung")
+	}
+}
+
+func TestNestedMountsAreRefused(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "app/db"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	svc := func(name, from string) model.Service {
+		return model.Service{Name: name, Mounts: []model.Mount{{From: from, To: "/d"}}}
+	}
+	for _, order := range [][2]string{{"app", "app/db"}, {"app/db", "app"}} {
+		_, err := prepare(context.Background(), t.TempDir(), root, []model.Service{svc("a", order[0]), svc("b", order[1])})
+		if statusOf(t, err) != model.Error {
+			t.Fatalf("%v accepted", order)
+		}
+	}
+	if _, err := prepare(context.Background(), t.TempDir(), root, []model.Service{svc("a", "app"), svc("b", "app")}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAppThatStopsLaterFails(t *testing.T) {
+	eng := &fakeEngine{running: true, stopAfter: 1}
+	res := (&Runner{WorkDir: t.TempDir(), Source: good(), Engine: eng}).Run(context.Background(), appDrill())
+	if res.Status != model.Fail {
+		t.Fatalf("%+v", res)
+	}
+}
+
+func TestFutureSnapshotIsNotProof(t *testing.T) {
+	src, d := good(), filesDrill()
+	src.snap.Time, d.MaxAge = time.Now().Add(48*time.Hour), model.Duration(time.Hour)
+	if res := (&Runner{WorkDir: t.TempDir(), Source: src}).Run(context.Background(), d); res.Status != model.Error {
+		t.Fatalf("%+v", res)
+	}
+}
+
+func TestMain(m *testing.M) {
+	settle = 10 * time.Millisecond
+	os.Exit(m.Run())
 }

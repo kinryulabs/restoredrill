@@ -38,13 +38,16 @@ type Config struct {
 type Drill struct {
 	Name    string            `yaml:"name"`
 	Every   Duration          `yaml:"every"`   // overdue after this long without a pass
-	MaxAge  Duration          `yaml:"max_age"` // newest snapshot must be younger
+	MaxAge  Duration          `yaml:"max_age"` // required: newest snapshot must be younger
 	Timeout Duration          `yaml:"timeout"`
 	Source  SourceSpec        `yaml:"source"`
 	Recipe  string            `yaml:"recipe"` // built-in name, or path relative to the config file
 	Vars    map[string]string `yaml:"vars"`
 
 	Loaded *Recipe `yaml:"-"` // filled by config: vars substituted, validated
+	// Fingerprint changes when the source or the recipe does. Older results then no
+	// longer prove anything about this drill.
+	Fingerprint string `yaml:"-"`
 }
 
 type SourceSpec struct {
@@ -144,7 +147,7 @@ type Check struct {
 	Command []string   `yaml:"command"` // exec: run in Service, exit status 0
 
 	// files_match: Query (against Service, or the SQLite file at Path) returns one
-	// file path per row. Each, after StripPrefix, must exist under Root.
+	// file path per row, and optionally its size in bytes as a second column. Each, after StripPrefix, must exist under Root.
 	Root        string `yaml:"root"`
 	StripPrefix string `yaml:"strip_prefix"`
 	MaxMissing  int    `yaml:"max_missing"`
@@ -174,6 +177,7 @@ type Engine interface {
 	// binds maps absolute host path to container path.
 	Start(ctx context.Context, runID string, svc Service, binds map[string]string) (containerID string, err error)
 	Running(ctx context.Context, containerID string) (bool, error)
+	// Exec returns stdout untrimmed. When the command itself fails, the error works with ExitCode.
 	Exec(ctx context.Context, containerID string, argv []string, stdin []byte) (stdout string, err error)
 	// CopyIn places a host file inside the container.
 	CopyIn(ctx context.Context, containerID, hostPath, containerPath string) error
@@ -182,7 +186,8 @@ type Engine interface {
 	Logs(ctx context.Context, containerID string, lines int) string
 	// Pull fetches an image if missing. It is the only step that uses the network.
 	Pull(ctx context.Context, image string) error
-	// Cleanup removes containers, volumes and network of runID ("" = every stale run).
+	// Cleanup removes containers, volumes and network of runID ("" = every run in this
+	// engine's scope).
 	Cleanup(ctx context.Context, runID string) error
 	// RemoveTree deletes a restored tree, including files owned by container users.
 	RemoveTree(ctx context.Context, dir string) error
@@ -209,6 +214,7 @@ type CheckResult struct {
 type Result struct {
 	Drill          string        `json:"drill"`
 	RunID          string        `json:"run_id"`
+	Fingerprint    string        `json:"fingerprint"`
 	Status         Status        `json:"status"`
 	Summary        string        `json:"summary"` // one plain sentence
 	Snapshot       Snapshot      `json:"snapshot"`

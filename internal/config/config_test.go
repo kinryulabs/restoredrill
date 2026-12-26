@@ -55,6 +55,7 @@ func TestLoadDefaultsAndPaths(t *testing.T) {
 	c, err := Load(write(t, dir, "c.yaml", `
 drills:
   - name: photos
+    max_age: 2d
     source: {type: dir, path: backups/photos, include: [2024]}
     recipe: tiny
   - name: app-2
@@ -69,6 +70,7 @@ drills:
       include: [/srv/app]
     recipe: ./own.yaml
   - name: cloud
+    max_age: 2d
     source: {type: restic, repo: "s3:s3.example.com/bucket", password_file: /etc/pw}
     recipe: own.yaml
 notify:
@@ -99,7 +101,7 @@ notify:
 			t.Errorf("got %q, want %q", tc[0], tc[1])
 		}
 	}
-	if d := c.Drills[0]; d.Every.D() != 7*24*time.Hour || d.Timeout.D() != time.Hour || d.MaxAge != 0 {
+	if d := c.Drills[0]; d.Every.D() != 7*24*time.Hour || d.Timeout.D() != time.Hour || d.MaxAge.D() != 48*time.Hour {
 		t.Errorf("wrong defaults: %+v", d)
 	}
 	if d := c.Drills[1]; d.Every.D() != 48*time.Hour || d.Timeout.D() != 5*time.Minute || d.MaxAge.D() != 36*time.Hour {
@@ -110,7 +112,7 @@ notify:
 func TestLoadErrors(t *testing.T) {
 	useBuiltins(t, map[string]string{"tiny.yaml": tiny})
 	const src = "source: {type: dir, path: /b}, recipe: tiny"
-	drill := func(s string) string { return "drills:\n  - {name: a, " + s + "}\n" }
+	drill := func(s string) string { return "drills:\n  - {name: a, max_age: 2d, " + s + "}\n" }
 	for name, tc := range map[string]struct {
 		yaml string
 		want []string
@@ -134,6 +136,8 @@ func TestLoadErrors(t *testing.T) {
 		"text for group":  {drill("source: /b, recipe: tiny"), []string{"source must be a group"}},
 		"no drills":       {"engine: podman\n", []string{"no drills"}},
 		"engine":          {"engine: lxc\n" + drill(src), []string{"podman or docker", "lxc"}},
+		"no max_age":      {"drills: [{name: a, " + src + "}]\n", []string{`drill "a"`, "needs max_age", "max_age: 2d"}},
+		"zero max_age":    {"drills: [{name: a, max_age: 0, " + src + "}]\n", []string{"needs max_age"}},
 		"no name":         {"drills: [{" + src + "}]\n", []string{"drill number 1", "name"}},
 		"bad name":        {"drills: [{name: My App, " + src + "}]\n", []string{"small letters"}},
 		"same name":       {"drills: [{name: a, " + src + "}, {name: a, " + src + "}]\n", []string{"two drills"}},
@@ -144,6 +148,7 @@ func TestLoadErrors(t *testing.T) {
 		"dir include up":  {drill("source: {type: dir, path: /b, include: [../x]}, recipe: tiny"), []string{"inside the backup folder"}},
 		"restic empty":    {drill("source: {type: restic}, recipe: tiny"), []string{"needs repo", "password_file"}},
 		"restic url":      {drill("source: {type: restic, repo: 'https://h/r', password_file: p}, recipe: tiny"), []string{"rest:"}},
+		"repo typo":       {drill("source: {type: restic, repo: 'Rest:https://h/r', password_file: p}, recipe: tiny"), []string{"rest:"}},
 		"restic include":  {drill("source: {type: restic, repo: /r, password_file: p, include: [data]}, recipe: tiny"), []string{"full paths"}},
 		"restic path":     {drill("source: {type: restic, repo: /r, password_file: p, path: data}, recipe: tiny"), []string{"full path"}},
 		"other home":      {drill("source: {type: dir, path: ~bob/x}, recipe: tiny"), []string{"only ~/"}},
@@ -170,7 +175,7 @@ func TestLoadErrors(t *testing.T) {
 
 func TestNotifyAddressIsNotRepeated(t *testing.T) {
 	useBuiltins(t, map[string]string{"tiny.yaml": tiny})
-	_, err := Load(write(t, t.TempDir(), "c.yaml", "drills: [{name: a, source: {type: dir, path: /b}, recipe: tiny}]\nnotify: [{webhook: h.example/s3cret}]\n"))
+	_, err := Load(write(t, t.TempDir(), "c.yaml", "drills: [{name: a, max_age: 2d, source: {type: dir, path: /b}, recipe: tiny}]\nnotify: [{webhook: h.example/s3cret}]\n"))
 	wantErr(t, err, "webhook", "https://")
 	if strings.Contains(err.Error(), "s3cret") {
 		t.Errorf("address leaked: %v", err)
@@ -200,7 +205,7 @@ checks:
   - {type: files, name: f, path: x, min_files: "${n}", min_bytes: "${n}", newest: "${age}"}
   - {type: sql, name: s, service: db, query: "select 1", min: "${n}", newest: "${wait}"}
   - {type: http, name: h, http: {url: "http://db:80/", status: "${code}"}}
-  - {type: files_match, name: m, service: db, query: q, root: r, max_missing: "${n}"}
+  - {type: files_match, name: m, service: db, query: q, root: r, min: "${n}", max_missing: "${n}"}
   - {type: exec, service: db, command: ["true"]}
 `
 
@@ -249,8 +254,10 @@ func TestTextStaysText(t *testing.T) {
 }
 
 func TestRecipeErrors(t *testing.T) {
-	const db = "services: [{name: db, image: i, ready: {exec: [x]}, load: {engine: mysql, dump: d, database: a, user: u}}, {name: web, image: i}]\n"
-	svc := func(s string) string { return "services: [{name: a, image: i, " + s + "}]\n" + tiny }
+	const db = "services: [{name: db, image: i, ready: {exec: [x]}, load: {engine: mysql, dump: d, database: a, user: u}}, {name: web, image: i, ready: {exec: [x]}}]\n"
+	svc := func(s string) string {
+		return "services: [{name: a, image: i, ready: {exec: [x]}, " + s + "}]\n" + tiny
+	}
 	check := func(s string) string { return db + "checks: [{" + s + "}]\n" }
 	for name, tc := range map[string]struct {
 		yaml string
@@ -277,10 +284,10 @@ func TestRecipeErrors(t *testing.T) {
 		"mount up":            {svc("mounts: [{from: a/../../b, to: /d}]"), nil, []string{"inside the restored files"}},
 		"mount relative":      {svc("mounts: [{from: a, to: d}]"), nil, []string{"full folder path"}},
 		"mount twice":         {svc("mounts: [{from: a, to: /d}, {from: b, to: /d/}]"), nil, []string{"two mounts"}},
-		"both probes":         {svc("ready: {exec: [x], http: {url: 'http://a/'}}"), nil, []string{"both"}},
-		"idle timeout":        {svc("ready: {timeout: 5s}"), nil, []string{"nothing to wait for"}},
-		"load engine":         {svc("ready: {exec: [x]}, load: {engine: oracle}"), nil, []string{"postgres or mysql", "dump", "database", "user"}},
-		"load not ready":      {svc("load: {engine: mysql, dump: d, database: a, user: u}"), nil, []string{"needs ready"}},
+		"both probes":         {"services: [{name: a, image: i, ready: {exec: [x], http: {url: 'http://a/'}}}]\n" + tiny, nil, []string{"both"}},
+		"idle timeout":        {"services: [{name: a, image: i, ready: {timeout: 5s}}]\n" + tiny, nil, []string{"needs ready"}},
+		"no ready":            {"services: [{name: a, image: i}]\n" + tiny, nil, []string{`service "a"`, "needs ready", "never started"}},
+		"load engine":         {svc("load: {engine: oracle}"), nil, []string{"postgres or mysql", "dump", "database", "user"}},
 		"empty setup":         {svc("setup: [[]]"), nil, []string{"setup", "needs a command"}},
 		"check type":          {check("type: ping"), nil, []string{"files_match", `"ping"`}},
 		"no type":             {check("name: x"), nil, []string{`check "x"`, "type must be"}},
@@ -357,5 +364,146 @@ func TestShippedRecipes(t *testing.T) {
 	}
 	if c := r.Checks[0]; c.MinFiles != 3 || c.Newest != model.Duration(48*time.Hour) || c.Path != "." {
 		t.Errorf("got %+v", c)
+	}
+}
+
+func link(t *testing.T, target, name string) {
+	t.Helper()
+	if err := os.Symlink(target, name); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func mkdir(t *testing.T, dir string, mode os.FileMode) string {
+	t.Helper()
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, mode); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+func TestLinksDoNotHideOverlap(t *testing.T) {
+	useBuiltins(t, map[string]string{"tiny.yaml": tiny})
+	base := t.TempDir()
+	mkdir(t, base+"/backup/sub", 0o700)
+	mkdir(t, base+"/own", 0o700)
+	link(t, base+"/backup", base+"/tobackup")
+	link(t, "backup/later", base+"/dangling")
+	link(t, base+"/own", base+"/toown")
+	for name, tc := range map[string]struct{ state, work, source, want string }{
+		"work through a link":       {"/own", "/tobackup/new/work", "{type: dir, path: BASE/backup}", "work_dir"},
+		"state through a link":      {"/tobackup/state", "/own/work", "{type: dir, path: BASE/backup}", "state_dir"},
+		"state is a dangling link":  {"/dangling", "/own/work", "{type: dir, path: BASE/backup}", "state_dir"},
+		"backup through a link":     {"/own", "/backup/work", "{type: dir, path: BASE/tobackup}", "work_dir"},
+		"repository through a link": {"/own", "/backup/work", "{type: restic, repo: BASE/tobackup, password_file: p}", "work_dir"},
+		"backup in linked work":     {"/own", "/toown", "{type: dir, path: BASE/own/b}", "where things get deleted"},
+		"backup in work":            {"/own", "/own", "{type: dir, path: BASE/toown/b}", "where things get deleted"},
+		"apart":                     {"/own", "/own/work", "{type: dir, path: BASE/tobackup}", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			text := "state_dir: BASE" + tc.state + "\nwork_dir: BASE" + tc.work + "\ndrills: [{name: a, max_age: 1d, recipe: tiny, source: " + tc.source + "}]\n"
+			_, err := Load(write(t, t.TempDir(), "c.yaml", strings.ReplaceAll(text, "BASE", base)))
+			if tc.want != "" {
+				wantErr(t, err, tc.want, "backup")
+			} else if err != nil {
+				t.Error(err)
+			}
+		})
+	}
+}
+
+func TestCheckWorkDir(t *testing.T) {
+	me := os.Geteuid()
+	base := t.TempDir()
+	link(t, "/usr", base+"/usr")
+	link(t, "loop", base+"/loop")
+	write(t, base, "file", "")
+	mkdir(t, base+"/open", 0o777)
+	mkdir(t, base+"/sticky", 0o777|os.ModeSticky)
+	mkdir(t, base+"/group", 0o770)
+	for _, tc := range []struct {
+		dir  string
+		euid int
+		want string
+	}{
+		{mkdir(t, base+"/good", 0o700), me, ""},
+		{mkdir(t, base+"/readable", 0o755), me, ""},
+		{base + "/new/er", me, ""},
+		{"/work", me, "folder of its own"},
+		{base + "/usr", me, "folder of its own"},
+		{base + "/file", me, "not a folder"},
+		{base + "/good", me + 1, "belongs to another user"},
+		{base + "/group", me, "chmod 700"},
+		{base + "/open", me, "chmod 700"},
+		{base + "/open/new/er", 0, "any user can change"},
+		{base + "/open/new", 1000, ""},
+		{base + "/sticky/new", 0, ""},
+		{base + "/good/new", 0, ""},
+		{base + "/loop", me, "work_dir"},
+	} {
+		err := checkWorkDir(tc.dir, tc.euid)
+		if tc.want != "" {
+			wantErr(t, err, tc.want)
+		} else if err != nil {
+			t.Errorf("%s: %v", tc.dir, err)
+		}
+	}
+}
+
+func TestFingerprint(t *testing.T) {
+	useBuiltins(t, map[string]string{
+		"r.yaml":     "vars: {p: {default: x}, q: {default: y}}\nservices: [{name: s, image: i, ready: {exec: [x]}, env: {A: '1', B: '2', C: '3', D: '4'}}]\nchecks: [{type: files, path: '${p}'}]\n",
+		"other.yaml": tiny,
+	})
+	const base = `drills: [{name: a, max_age: 1d, recipe: r, source: {type: restic, repo: "rest:https://u:pw@h/r", password_file: p, host: h, tags: [x, y]}}]`
+	print := func(pairs ...string) string {
+		t.Helper()
+		text := strings.NewReplacer(pairs...).Replace(base)
+		if len(pairs) > 0 && text == base {
+			t.Fatalf("%q changes nothing", pairs)
+		}
+		c, err := Load(write(t, t.TempDir(), "c.yaml", text))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c.Drills[0].Fingerprint
+	}
+	want := print()
+	if len(want) != 16 {
+		t.Fatalf("fingerprint %q", want)
+	}
+	for range 20 {
+		if got := print(); got != want {
+			t.Fatal("not stable")
+		}
+	}
+	for _, same := range [][]string{
+		{"name: a", "name: b"},
+		{"max_age: 1d", "max_age: 3d, every: 2d, timeout: 5m"},
+		{"drills:", "notify: [{command: [x]}]\ndrills:"},
+		{"u:pw@", "other:%zz@"},
+		{"u:pw@", ""},
+		{"password_file: p", "password_file: elsewhere, env_file: e"},
+		{"[x, y]", "[y, x]"},
+	} {
+		if print(same...) != want {
+			t.Errorf("%q changed it", same)
+		}
+	}
+	for _, differs := range [][]string{
+		{"@h/r", "@h/r2"},
+		{"host: h", "host: h2"},
+		{"[x, y]", "[x]"},
+		{"host: h", "host: h, path: /p"},
+		{"host: h", "host: h, include: [/p]"},
+		{"recipe: r", "recipe: other"},
+		{"recipe: r", "recipe: r, vars: {p: z}"},
+	} {
+		if print(differs...) == want {
+			t.Errorf("%q did not change it", differs)
+		}
 	}
 }

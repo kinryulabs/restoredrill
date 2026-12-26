@@ -21,15 +21,17 @@ const (
 
 // capped keeps the first max bytes and fails after that.
 type capped struct {
-	bytes.Buffer
-	max int
+	b    bytes.Buffer // not embedded: its ReadFrom would bypass Write
+	max  int
+	full error
 }
 
 func (w *capped) Write(p []byte) (int, error) {
-	if w.Len()+len(p) > w.max {
-		return 0, fmt.Errorf("output is larger than %d MiB", w.max>>20)
+	if w.b.Len()+len(p) > w.max {
+		w.full = fmt.Errorf("output is larger than %d MiB", w.max>>20)
+		return 0, w.full
 	}
-	return w.Buffer.Write(p)
+	return w.b.Write(p)
 }
 
 // last keeps the last bytes written.
@@ -55,20 +57,29 @@ func (c *cli) command(ctx context.Context, extraEnv []string, args ...string) *e
 	return cmd
 }
 
-// run returns stdout. Errors name the subcommand only: arguments may be private.
+// run returns stdout. Its errors never work with model.ExitCode: only Exec runs
+// something other than the engine itself.
 func (c *cli) run(ctx context.Context, extraEnv []string, stdin []byte, args ...string) (string, error) {
 	out, errOut, err := c.runBoth(ctx, extraEnv, stdin, args...)
 	if err != nil {
-		if ctx.Err() != nil {
-			err = ctx.Err()
-		}
-		msg := c.bin + " " + args[0]
-		if t := tail(errOut, stderrTail); t != "" {
-			return out, fmt.Errorf("%s: %w: %s", msg, err, t)
-		}
-		return out, fmt.Errorf("%s: %w", msg, err)
+		return out, c.failure(ctx, args[0], errOut, err)
 	}
 	return out, nil
+}
+
+// failure describes a failed client. It names the subcommand only, since arguments
+// may be private, and does not wrap exec.ExitError, whose status is the engine's.
+func (c *cli) failure(ctx context.Context, sub, stderr string, err error) error {
+	var exit *exec.ExitError
+	if ctx.Err() != nil {
+		err = ctx.Err()
+	} else if errors.As(err, &exit) {
+		err = errors.New(exit.String())
+	}
+	if t := tail(stderr, stderrTail); t != "" {
+		return fmt.Errorf("%s %s: %w: %s", c.bin, sub, err, t)
+	}
+	return fmt.Errorf("%s %s: %w", c.bin, sub, err)
 }
 
 func (c *cli) runBoth(ctx context.Context, extraEnv []string, stdin []byte, args ...string) (string, string, error) {
@@ -82,7 +93,10 @@ func (c *cli) runBoth(ctx context.Context, extraEnv []string, stdin []byte, args
 	if errors.Is(err, exec.ErrWaitDelay) && ctx.Err() == nil {
 		err = nil // the command succeeded; a child kept the pipe open
 	}
-	return stdout.String(), string(stderr.b), err
+	if stdout.full != nil {
+		err = stdout.full // rather than how the client died of it
+	}
+	return stdout.b.String(), string(stderr.b), err
 }
 
 func (c *cli) combined(ctx context.Context, args ...string) string {
@@ -92,14 +106,14 @@ func (c *cli) combined(ctx context.Context, args ...string) string {
 	if err := cmd.Run(); err != nil {
 		return ""
 	}
-	return clean(string(w.b))
+	return Clean(string(w.b))
 }
 
-// clean drops control characters: this text comes from untrusted programs and
-// ends up on a terminal.
-func clean(s string) string {
+// Clean drops control and text-direction characters, except newlines and tabs.
+// Use it on output of a restored app before it reaches a terminal.
+func Clean(s string) string {
 	return strings.Map(func(r rune) rune {
-		if r != '\n' && r != '\t' && unicode.IsControl(r) {
+		if r != '\n' && r != '\t' && (unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r)) {
 			return -1
 		}
 		return r
@@ -107,7 +121,7 @@ func clean(s string) string {
 }
 
 func tail(s string, n int) string {
-	s = strings.TrimSpace(clean(s))
+	s = strings.TrimSpace(Clean(s))
 	if len(s) > n {
 		s = "..." + strings.ToValidUTF8(s[len(s)-n:], "")
 	}

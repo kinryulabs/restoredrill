@@ -81,7 +81,10 @@ func StatusText(w io.Writer, states []State, now time.Time) {
 		if s.LastPass != nil && s.LastPass.RestoreSeconds > 0 {
 			fmt.Fprintf(b, "  Restore took: %s\n", seconds(s.LastPass.RestoreSeconds))
 		}
-		if s.Last != nil && s.Last != s.LastPass {
+		if s.Changed {
+			r := s.History[len(s.History)-1]
+			fmt.Fprintf(b, "  Last drill: %s, %s (%s), with earlier settings\n", r.Status, stamp(r.Started, now.Location()), ago(r.Started, now))
+		} else if s.Last != nil && s.Last != s.LastPass {
 			fmt.Fprintf(b, "  Last drill: %s, %s (%s)\n", s.Last.Status, stamp(s.Last.Started, now.Location()), ago(s.Last.Started, now))
 		}
 	}
@@ -100,12 +103,16 @@ func answerFor(s State) answer {
 		every = "in the last " + span(s.Drill.Every.D())
 	}
 	switch {
+	case s.Last == nil && s.Changed:
+		return answer{"Not known", "unsure", "The settings of this drill changed since the last drill, so earlier results no longer prove anything."}
 	case s.Last == nil:
 		return answer{"Not known", "unsure", "No drill has run yet, so nothing is proven."}
 	case s.Last.Status == model.Fail:
 		return answer{"No", "no", orElse(s.Last.Summary, "The last drill found a problem with the backup.")}
 	case s.Last.Status == model.Error:
 		return answer{"Not known", "unsure", orElse(s.Last.Summary, "The last drill could not be carried out.")}
+	case s.LastPass == nil:
+		return answer{"Not known", "unsure", "The last drill passed but is dated in the future, so a clock was wrong and it does not count as proof."}
 	case s.Overdue:
 		return answer{"Not proven lately", "unsure", "It came back in the last drill, but no drill has passed " + every + "."}
 	}
@@ -136,6 +143,15 @@ func headline(states []State) string {
 
 func proven(s State, now time.Time) string {
 	if s.LastPass == nil {
+		for _, r := range s.History {
+			if r.Status != model.Pass {
+				continue
+			}
+			if current(s.Drill, r) {
+				return "never with a correct clock"
+			}
+			return "never with the present settings"
+		}
 		return "never"
 	}
 	t := s.LastPass.Started

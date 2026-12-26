@@ -77,7 +77,7 @@ type options struct {
 
 func main() {
 	config.SetBuiltins(recipes.FS)
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	code, err := dispatch(ctx, os.Args[1:], os.Stdout, os.Stderr)
 	stop()
 	if err != nil {
@@ -242,7 +242,7 @@ func run(ctx context.Context, cfg *model.Config, o options, names []string, stdo
 	defer unlock()
 	var eng model.Engine
 	if needsEngine(cfg.Drills) {
-		if eng, err = engine.New(cfg.Engine); err != nil {
+		if eng, err = engine.New(cfg.Engine, drill.Scope(cfg.WorkDir)); err != nil {
 			fmt.Fprintln(stderr, "restoredrill:", err)
 			eng = nil
 		}
@@ -264,7 +264,7 @@ func run(ctx context.Context, cfg *model.Config, o options, names []string, stdo
 		}
 		var res model.Result
 		if src, err := source.New(d.Source); err != nil {
-			res = model.Result{Drill: d.Name, Started: time.Now(), Status: model.Error, Summary: d.Name + " could not be tested: " + err.Error()}
+			res = model.Result{Drill: d.Name, Fingerprint: d.Fingerprint, Started: time.Now(), Status: model.Error, Summary: d.Name + " could not be tested: " + err.Error()}
 		} else {
 			r := &drill.Runner{WorkDir: cfg.WorkDir, Source: src, Log: progress}
 			if eng != nil {
@@ -372,7 +372,7 @@ func clean(ctx context.Context, cfg *model.Config, stdout io.Writer) (int, error
 		return 2, err
 	}
 	defer unlock()
-	eng, err := engine.New(cfg.Engine)
+	eng, err := engine.New(cfg.Engine, drill.Scope(cfg.WorkDir))
 	if err != nil {
 		if needsEngine(cfg.Drills) {
 			return 2, err
@@ -398,6 +398,10 @@ func writeHTML(path string, states []report.State) error {
 		return err
 	}
 	defer os.Remove(f.Name())
+	// Private by default, since it can name files. A page made readable stays readable.
+	if old, err := os.Stat(path); err == nil && old.Mode().IsRegular() {
+		_ = f.Chmod(old.Mode().Perm())
+	}
 	if err := errors.Join(report.HTML(f, states, time.Now()), f.Close()); err != nil {
 		return err
 	}

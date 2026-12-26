@@ -217,7 +217,7 @@ var checkFields = map[string][]string{
 	"sql":         {"service", "query", "min", "newest"},
 	"http":        {"http"},
 	"exec":        {"service", "command"},
-	"files_match": {"service", "path", "query", "root", "strip_prefix", "max_missing"},
+	"files_match": {"service", "path", "query", "min", "root", "strip_prefix", "max_missing"},
 }
 
 func validateRecipe(p *problems, r *model.Recipe) {
@@ -284,8 +284,8 @@ func validateService(p *problems, where string, s model.Service, services map[st
 	if probes > 1 {
 		p.add("%s: ready has both exec and http. Keep one", where)
 	}
-	if probes == 0 && s.Ready.Timeout != 0 {
-		p.add("%s: ready has a timeout but nothing to wait for. Add exec or http", where)
+	if probes == 0 {
+		p.add("%s: it needs ready, with exec (a command that works once the service is up) or http (an address that answers). Without it, nobody would notice that it never started", where)
 	}
 
 	if l := s.Load; l != nil {
@@ -298,9 +298,6 @@ func validateService(p *problems, where string, s model.Service, services map[st
 		}
 		if l.User == "" {
 			p.add("%s: load needs user, the database user to load as", where)
-		}
-		if probes == 0 {
-			p.add("%s: load needs ready as well, so the dump is not loaded before the database is up", where)
 		}
 	}
 	for _, argv := range s.Setup {

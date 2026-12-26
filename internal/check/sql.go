@@ -35,12 +35,13 @@ exec $c --batch --skip-column-names --default-character-set=utf8mb4 --user="$1" 
 var (
 	errColumns  = errors.New("more than one column")
 	errTooLong  = errors.New("password contains a line break")
+	errBadSize  = errors.New("the second column is not a size")
 	errNotSetUp = errors.New("no database set up")
 )
 
 // queryService runs query in the service's own database client and calls each once per
-// row. It stops early when each returns false.
-func queryService(ctx context.Context, env *model.Env, service, query string, each func(value) bool) error {
+// row. It stops early when each returns false. A second column is an error unless sized.
+func queryService(ctx context.Context, env *model.Env, service, query string, sized bool, each func(value) bool) error {
 	svc, id := env.Services[service], env.Containers[service]
 	if id == "" || svc.Load == nil || env.Engine == nil {
 		return errNotSetUp
@@ -82,12 +83,16 @@ func queryService(ctx context.Context, env *model.Env, service, query string, ea
 	for out != "" {
 		var row string
 		row, out, _ = strings.Cut(out, end)
-		if strings.Contains(row, column) {
+		row, size, two := strings.Cut(row, column)
+		if two && (!sized || strings.Contains(size, column)) {
 			return errColumns
 		}
 		v := value{text: row, null: row == ""}
 		if mysql {
 			v = value{text: mysqlUnescape.Replace(row), null: row == "NULL"}
+		}
+		if v.size = size; mysql && size == "NULL" {
+			v.size = ""
 		}
 		if !each(v) {
 			return nil
@@ -107,7 +112,7 @@ func sqlCheck(ctx context.Context, env *model.Env, c model.Check) verdict {
 		return unproven("The recipe does not give a query to run.")
 	}
 	var rows []value
-	err := queryService(ctx, env, c.Service, c.Query, func(v value) bool {
+	err := queryService(ctx, env, c.Service, c.Query, false, func(v value) bool {
 		rows = append(rows, v)
 		return len(rows) < 2
 	})
@@ -123,13 +128,11 @@ var queryProblems = []struct {
 }{
 	// Specific wordings first: a table may well be called "password" or "connection".
 	{regexp.MustCompile(`(?i)(relation|column|table|function) .*(does not|doesn't) exist|unknown column|unknown table|no such (table|column|function)`), "The query uses a table, column or function this database does not have. The app version may not match the recipe."},
-	{regexp.MustCompile(`output is larger than`), "The query returned more data than restoredrill can read at once."},
 	{regexp.MustCompile(`(?i)syntax`), "The query in the recipe is not valid for this database."},
 	{regexp.MustCompile(`(?i)permission denied|command denied`), "The database user in the recipe is not allowed to run the query."},
 	{regexp.MustCompile(`(?i)unknown database|database .* does not exist`), "The database named in the recipe does not exist, so the query could not be run."},
 	{regexp.MustCompile(`(?i)password|authentication|access denied|role .* does not exist`), "The database refused the login in the recipe, so the query could not be run."},
 	{regexp.MustCompile(`(?i)connect|server closed|gone away`), "The database could not be reached, so the query could not be run."},
-	{regexp.MustCompile(`(?i)not found`), "The database client was not found in the container, so the query could not be run."},
 }
 
 // queryFailed words an error without quoting it: database errors can repeat row
@@ -139,12 +142,25 @@ func queryFailed(ctx context.Context, env *model.Env, service string, err error)
 	switch {
 	case errors.Is(err, errColumns):
 		return unproven("The query returned more than one column, and the check needs exactly one.")
+	case errors.Is(err, errBadSize):
+		return unproven("The second column of the query must be a file size in bytes.")
 	case errors.Is(err, errTooLong):
 		return unproven("The database password in the recipe contains a line break, which is not supported.")
 	case errors.Is(err, errNotSetUp):
 		return unproven("The recipe does not set up a database for %s, so the query could not be run.", show(service))
 	case service != "" && stoppedService(ctx, env, service) != "":
 		return unproven("%s stopped running, so the query could not be run.", show(service))
+	}
+	// Only a client that ran and failed has something to say about the query. sqlite has
+	// no client, and its errors always come from the database.
+	if code, ran := model.ExitCode(err); service != "" && !ran {
+		switch {
+		case strings.Contains(err.Error(), "output is larger than"):
+			return unproven("The query returned more data than restoredrill can read at once.")
+		case code == 126 || code == 127:
+			return unproven("The database client was not found in the container, so the query could not be run.")
+		}
+		return unproven("The database client could not be run in the container, so the query gave no answer.")
 	}
 	for _, p := range queryProblems {
 		if p.match.MatchString(err.Error()) {

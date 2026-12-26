@@ -55,9 +55,8 @@ func Load(file string) (*model.Config, error) {
 		c.WorkDir = filepath.Join(c.StateDir, "work")
 	}
 	fix(p, "work_dir", &c.WorkDir, base)
-	// The engine refuses to delete anything closer to the top than this.
-	if strings.Count(filepath.Clean(c.WorkDir), "/") < 2 {
-		p.add("work_dir must be a folder of its own, such as /var/lib/restoredrill, got %q", c.WorkDir)
+	if err := checkWorkDir(c.WorkDir, os.Geteuid()); err != nil {
+		p.add("%w", err)
 	}
 	if c.Engine != "" && c.Engine != "podman" && c.Engine != "docker" {
 		p.add("engine must be podman or docker, or left out to use whichever is installed, got %q", c.Engine)
@@ -82,9 +81,16 @@ func Load(file string) (*model.Config, error) {
 		seen[d.Name] = true
 		d.Timeout = model.Duration(d.Timeout.Or(defaultTimeout))
 		d.Every = model.Duration(d.Every.Or(defaultEvery))
+		if d.MaxAge == 0 {
+			p.add("%s: it needs max_age. Without it, a backup job that stopped long ago would still pass. Allow a little more than the time between two backups, such as max_age: 2d for a nightly backup", where)
+		}
 		validateSource(p, where, &d.Source, base)
 		keepApart(p, where, c, d.Source)
 		if d.Loaded, err = LoadRecipe(d.Recipe, base, d.Vars); err != nil {
+			p.add("%s: %w", where, err)
+			continue
+		}
+		if d.Fingerprint, err = fingerprint(d); err != nil {
 			p.add("%s: %w", where, err)
 		}
 	}
@@ -100,7 +106,6 @@ func Load(file string) (*model.Config, error) {
 var (
 	drillName = regexp.MustCompile(`^[a-z0-9-]+$`)
 	repoKind  = regexp.MustCompile(`^(sftp|rest|s3|b2|azure|gs|swift|rclone):`)
-	hasScheme = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*://`)
 )
 
 // resolvePath expands a leading ~ and makes s absolute, relative to base.
@@ -141,7 +146,7 @@ func validateSource(p *problems, where string, s *model.SourceSpec, base string)
 		case s.Repo == "":
 			p.add("%s: it needs repo, where the restic repository is", where)
 		case repoKind.MatchString(s.Repo):
-		case hasScheme.MatchString(s.Repo):
+		case strings.Contains(s.Repo, "://"):
 			p.add("%s: repo looks like a web address without a type. For a restic REST server, put rest: in front of it", where)
 		default:
 			s.Repo = strings.TrimPrefix(s.Repo, "local:")
@@ -196,13 +201,14 @@ func keepApart(p *problems, where string, c *model.Config, s model.SourceSpec) {
 	if !filepath.IsAbs(backup) {
 		return
 	}
+	backup = realPath(backup)
 	for _, own := range [][2]string{{"state_dir", c.StateDir}, {"work_dir", c.WorkDir}} {
 		name, dir := own[0], own[1]
-		if within(dir, backup) {
+		if within(realPath(dir), backup) {
 			p.add("%s: %s (%s) is inside the backup, which must never be written to. Set %s to a folder somewhere else", where, name, dir, name)
 		}
 	}
-	if within(backup, c.WorkDir) {
+	if within(backup, realPath(c.WorkDir)) {
 		p.add("%s: the backup is inside work_dir (%s), where things get deleted. Set work_dir to a folder somewhere else", where, c.WorkDir)
 	}
 }

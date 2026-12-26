@@ -73,6 +73,9 @@ func files(ctx context.Context, env *model.Env, c model.Check) verdict {
 		}
 		return fail(format, a...)
 	}
+	if n == 0 {
+		return short("There are no files in %s. If it normally sits on another disk, that disk may not have been there when the backup ran.", show(c.Path))
+	}
 	if n < int64(c.MinFiles) {
 		return short("%s holds %s; at least %s expected.", show(c.Path), plural(n, "file", "files"), plural(int64(c.MinFiles), "was", "were"))
 	}
@@ -80,9 +83,6 @@ func files(ctx context.Context, env *model.Env, c model.Check) verdict {
 		return short("%s holds %s; at least %s was expected.", show(c.Path), size(bytes), size(c.MinBytes))
 	}
 	if !needTime {
-		if n == 0 {
-			return pass("%s is there, but there are no files in it.", show(c.Path))
-		}
 		return pass("Found %s.", have)
 	}
 	age := env.Snapshot.Time.Sub(newest)
@@ -91,8 +91,6 @@ func files(ctx context.Context, env *model.Env, c model.Check) verdict {
 		return pass("Found %s; the newest was changed %s before the backup.", have, span(max(age, 0)))
 	case changedSince > 0:
 		return unproven("The only recent files in %s were changed after the backup was made, probably by the app during this drill, so its age cannot be judged.", show(c.Path))
-	case newest.IsZero():
-		return short("There are no files in %s.", show(c.Path))
 	}
 	return short("The newest file in %s was changed %s before the backup; the limit is %s.", show(c.Path), span(age), span(c.Newest.D()))
 }

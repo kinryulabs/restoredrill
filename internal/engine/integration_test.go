@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -30,7 +32,7 @@ func testEngine(t *testing.T) (*cli, string) {
 	if testing.Short() {
 		t.Skip("short")
 	}
-	c, err := open("podman")
+	c, err := open("podman", "a")
 	if err != nil {
 		t.Skip(err)
 	}
@@ -94,6 +96,7 @@ cat >/w/cgi-bin/r <<'EOF'
 printf 'Status: 302 Found\r\nLocation: http://web/\r\n\r\n[%s]' "$HTTP_X_TOKEN"
 EOF
 chmod +x /w/cgi-bin/r
+httpd -p "[::]:82" -h /w
 exec httpd -f -p 80 -h /w`
 
 func TestIntegrationNetwork(t *testing.T) {
@@ -125,6 +128,13 @@ func TestIntegrationNetwork(t *testing.T) {
 			t.Errorf("%s: %d, %d bytes, %v", tc.probe.URL, st, len(body), err)
 		}
 	}
+	// Bound to [::], as many images do, and reached over IPv4.
+	if st, body, err := c.HTTP(ctx, run, model.HTTPProbe{URL: "http://web:82/"}); st != 200 || body != "hello\n" || err != nil {
+		t.Errorf("a server on [::]: %d %q %v", st, body, err)
+	}
+	if got := sh(t, c, c.helpers[run], "cat /proc/net/if_inet6"); got != "" {
+		t.Errorf("the helper has IPv6: %s", got)
+	}
 	if ids, err := c.list(ctx, "container", run); err != nil || len(ids) != 3 {
 		t.Errorf("want one helper for all probes, have %d containers, %v", len(ids), err)
 	}
@@ -135,7 +145,7 @@ func TestIntegrationNoEgress(t *testing.T) {
 	app := start(t, c, run, model.Service{Name: "app", Image: alpine, Command: listen}, nil)
 
 	hosts := sh(t, c, app, "cat /etc/hosts")
-	if strings.Contains(hosts, "host.containers.internal") || strings.Count(hosts, "\n") != 3 {
+	if strings.Contains(hosts, "host.containers.internal") || strings.Count(hosts, "\n") != 2 {
 		t.Errorf("host entries leaked into the container:\n%s", hosts)
 	}
 	if got := sh(t, c, app, "(ip route; ip -6 route) | grep -E 'default|via' || true"); got != "" {
@@ -186,6 +196,193 @@ func TestIntegrationNoEgress(t *testing.T) {
 		conn.Close()
 	}
 	t.Logf("tried %d targets", len(targets))
+}
+
+// The bridge's link-local address belongs to the host under a rootful engine. The
+// test listens on it, inside rootless podman's network namespace.
+func TestIntegrationNoLinkLocal(t *testing.T) {
+	c, run := testEngine(t)
+	ctx := t.Context()
+	app := start(t, c, run, model.Service{Name: "app", Image: alpine, Command: []string{"sleep", "600"}}, nil)
+	// The same network without our settings, to show that the probe can succeed.
+	args := append([]string{"run", "--detach", "--pull=never", "--network=" + c.netName(run)}, c.labels(run)...)
+	out, err := c.run(ctx, nil, nil, append(args, alpine, "sleep", "600")...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	control := strings.TrimSpace(out)
+	bridge, err := c.run(ctx, nil, nil, "network", "inspect", "--format={{.NetworkInterface}}", c.netName(run))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cmd := exec.CommandContext(ctx, "podman", "unshare", "--rootless-netns", os.Args[0], "-test.run=^TestLinkLocalListener$")
+	cmd.Env = append(os.Environ(), "RESTOREDRILL_TEST_BRIDGE="+strings.TrimSpace(bridge))
+	stdin, err := cmd.StdinPipe() // closing it ends the listener
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { stdin.Close(); cmd.Wait() }()
+	var ip, port string
+	if _, err := fmt.Fscan(stdout, &ip, &port); err != nil {
+		t.Fatalf("listener: %v", err)
+	}
+	for id, want := range map[string]string{control: "yo\n", app: ""} {
+		got := ""
+		for range 3 { // a new IPv6 address takes a moment to become usable
+			if got = sh(t, c, id, "nc -w2 "+ip+"%eth0 "+port+" </dev/null 2>/dev/null || true"); got != "" {
+				break
+			}
+			time.Sleep(time.Second)
+		}
+		if got != want {
+			t.Errorf("bridge address %s from %.12s: got %q, want %q", ip, id, got, want)
+		}
+	}
+	if got := sh(t, c, app, "cat /proc/net/if_inet6"); got != "" {
+		t.Errorf("the container has IPv6: %s", got)
+	}
+}
+
+// TestLinkLocalListener is not a test: TestIntegrationNoLinkLocal runs it as a
+// separate process.
+func TestLinkLocalListener(t *testing.T) {
+	name := os.Getenv("RESTOREDRILL_TEST_BRIDGE")
+	if name == "" {
+		t.Skip("only for TestIntegrationNoLinkLocal")
+	}
+	ifc, err := net.InterfaceByName(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	addrs, err := ifc.Addrs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range addrs {
+		n, ok := a.(*net.IPNet)
+		if !ok || !n.IP.IsLinkLocalUnicast() || n.IP.To4() != nil {
+			continue
+		}
+		l, err := net.Listen("tcp6", "[::]:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		go func() {
+			for {
+				conn, err := l.Accept()
+				if err != nil {
+					return
+				}
+				fmt.Fprintln(conn, "yo")
+				conn.Close()
+			}
+		}()
+		fmt.Println(n.IP, l.Addr().(*net.TCPAddr).Port)
+		_, _ = io.Copy(io.Discard, os.Stdin)
+		return
+	}
+	t.Fatal("no link-local address")
+}
+
+func TestIntegrationHTTPDeadline(t *testing.T) {
+	c, run := testEngine(t)
+	start(t, c, run, model.Service{Name: "web", Image: busybox, Command: []string{"sh", "-c",
+		"echo ok >/tmp/index.html; nc -lk -p 81 -e sleep 600 & exec httpd -f -p 80 -h /tmp"}}, nil)
+	probe := func(port string, limit time.Duration) (string, error) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), limit)
+		defer cancel()
+		began := time.Now()
+		_, body, err := c.HTTP(ctx, run, model.HTTPProbe{URL: "http://web:" + port + "/"})
+		if late := time.Since(began) - limit; late > time.Second {
+			t.Errorf("limit %s: returned %s late", limit, late)
+		}
+		return body, err
+	}
+	// Too short to start the helper: whatever is half made must not be in the way.
+	for _, ms := range []time.Duration{150, 400, 700} {
+		if _, err := probe("81", ms*time.Millisecond); err == nil {
+			t.Error("a silent server gave no error")
+		}
+	}
+	for range 2 {
+		if body, err := probe("80", 20*time.Second); err != nil || body != "ok\n" {
+			t.Errorf("after a timeout: %q %v", body, err)
+		}
+		if _, err := probe("81", 4*time.Second); err == nil {
+			t.Error("a silent server gave no error")
+		}
+	}
+	time.Sleep(time.Second)
+	if got := sh(t, c, c.helpers[run], "ps | grep -c '[c]url -q' || true"); got != "0\n" {
+		t.Errorf("curl still running in the helper: %s", got)
+	}
+}
+
+func TestIntegrationExecErrors(t *testing.T) {
+	c, run := testEngine(t)
+	ctx := t.Context()
+	svc := model.Service{Name: "app", Image: alpine, Command: []string{"sleep", "600"}}
+	id := start(t, c, run, svc, nil)
+	for script, want := range map[string]int{"exit 3": 3, "exit 255": 255, "kill -9 $$": 137} {
+		_, err := c.Exec(ctx, id, []string{"sh", "-c", script}, nil)
+		if code, ok := model.ExitCode(err); !ok || code != want {
+			t.Errorf("%s: %d %v %v", script, code, ok, err)
+		}
+	}
+	if _, err := c.Exec(ctx, id, []string{"/no/such"}, nil); err == nil {
+		t.Error("missing command: no error")
+	} else if code, ok := model.ExitCode(err); ok {
+		t.Errorf("missing command: %d %v", code, err)
+	}
+	// The container dies under a running command, then stays stopped, then is gone.
+	time.AfterFunc(time.Second, func() { c.run(ctx, nil, nil, "kill", id) })
+	for _, state := range []string{"dying", "stopped", "gone"} {
+		if state == "gone" {
+			if err := c.Cleanup(ctx, run); err != nil {
+				t.Fatal(err)
+			}
+		}
+		_, err := c.Exec(ctx, id, []string{"sleep", "30"}, nil)
+		if code, ok := model.ExitCode(err); err == nil || ok {
+			t.Errorf("%s: %d %v", state, code, err)
+		}
+	}
+}
+
+func TestIntegrationScope(t *testing.T) {
+	a, run := testEngine(t)
+	b := &cli{bin: a.bin, rootless: a.rootless, label: a.label, scope: "b", helpers: map[string]string{}}
+	ctx := t.Context()
+	id := start(t, a, run, model.Service{Name: "app", Image: alpine, Command: []string{"sleep", "600"}}, nil)
+	for _, r := range []string{"", run} {
+		if err := b.Cleanup(ctx, r); err != nil {
+			t.Fatal(err)
+		}
+		if up, err := a.Running(ctx, id); !up || err != nil {
+			t.Fatalf("Cleanup(%q) in another scope removed the container: %v", r, err)
+		}
+		if n := count(t, a, run); n != 2 {
+			t.Errorf("Cleanup(%q) in another scope left %d items, want 2", r, n)
+		}
+	}
+	if _, err := b.Start(ctx, run, model.Service{Name: "x", Image: alpine}, nil); err == nil {
+		t.Error("joined another scope's network")
+	}
+	if err := a.Cleanup(ctx, ""); err != nil {
+		t.Fatal(err)
+	}
+	if n := count(t, a, ""); n != 0 {
+		t.Errorf("%d items left", n)
+	}
 }
 
 func TestIntegrationServiceSettings(t *testing.T) {

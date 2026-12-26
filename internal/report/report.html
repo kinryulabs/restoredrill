@@ -98,6 +98,7 @@ time { font-variant-numeric: tabular-nums; }
 {{- range .Recent}}
 <li><span class="status {{.Status}}"><span aria-hidden="true">{{mark (print .Status)}}</span> {{word .Status}}</span>
 <div><time datetime="{{iso .Started}}">{{call $.Stamp .Started}}</time>{{if .RestoreSeconds}}, restore took {{seconds .RestoreSeconds}}{{end}}
+{{- if not .Current}}<br><span class="soft">Made with earlier settings, so it no longer counts.</span>{{end}}
 {{- if ne (print .Status) "pass"}}<br><span class="soft">{{clean .Summary}}</span>{{end}}</div></li>
 {{- end}}
 </ul>

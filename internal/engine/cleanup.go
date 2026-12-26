@@ -16,9 +16,9 @@ import (
 const MarkerFile = ".restoredrill-run"
 
 // list returns IDs (names, for volumes) of kind that carry our labels. runID ""
-// means every run, including one that is active in another process.
+// means every run in this engine's scope.
 func (c *cli) list(ctx context.Context, kind, runID string) ([]string, error) {
-	filter, format := c.label+"=1", "{{.ID}}"
+	filter, format := c.label+".scope="+c.scope, "{{.ID}}"
 	if runID != "" {
 		filter = c.label + ".run=" + runID
 	}
@@ -37,8 +37,8 @@ func (c *cli) list(ctx context.Context, kind, runID string) ([]string, error) {
 
 // Cleanup implements model.Engine. It can be repeated, and carries on past
 // errors. After a cancelled drill, pass a fresh context: a cancelled one stops
-// Cleanup too. runID "" also removes runs that are still active, so the caller
-// must make sure there are none.
+// Cleanup too. runID "" also removes runs that are still active in this engine's
+// scope, so the caller must make sure there are none.
 func (c *cli) Cleanup(ctx context.Context, runID string) error {
 	if runID != "" && !runIDRe.MatchString(runID) {
 		return fmt.Errorf("bad run ID %q", runID)
@@ -76,6 +76,9 @@ func (c *cli) remove(ctx context.Context, kind, id, runID string) error {
 	l := o.labels()
 	if !c.owned(l) || (runID != "" && l[c.label+".run"] != runID) {
 		return nil
+	}
+	if kind == "container" {
+		id = o.ID // the caller may have given a name; unlessGone compares IDs
 	}
 	_, err = c.run(ctx, nil, nil, c.removeArgs(kind, id)...)
 	return c.unlessGone(ctx, kind, id, runID, err)

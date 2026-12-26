@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -10,11 +11,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kinryulabs/restoredrill/internal/disk"
 	"github.com/kinryulabs/restoredrill/internal/model"
 )
 
 func fake(bin string) *cli {
-	return &cli{bin: bin, rootless: true, label: labelBase, helpers: map[string]string{}}
+	return &cli{bin: bin, rootless: true, label: labelBase, scope: "s1", helpers: map[string]string{}}
 }
 
 // noEngine must never be reached: refusals come before any command.
@@ -27,7 +29,8 @@ func TestCreateArgs(t *testing.T) {
 			"--pull=never", "--network=restoredrill-r1", "--cap-drop=ALL",
 			"--security-opt=no-new-privileges", "--dns=127.0.0.1",
 			"--pids-limit=1024", "--memory=2g", "--memory-swap=2g",
-			"--label=restoredrill=1", "--label=restoredrill.run=r1", "--hostname=db",
+			"--label=restoredrill=1", "--label=restoredrill.run=r1", "--label=restoredrill.scope=s1", "--hostname=db",
+			"--sysctl=net.ipv6.conf.all.disable_ipv6=1", "--sysctl=net.ipv6.conf.default.disable_ipv6=1",
 		} {
 			if !slices.Contains(a, want) {
 				t.Errorf("%s: missing %s in %q", bin, want, a)
@@ -162,8 +165,13 @@ func TestBadNamesRefused(t *testing.T) {
 			t.Errorf("exec %q: %v", id, err)
 		}
 	}
-	if _, err := New("lxc"); err == nil {
+	if _, err := New("lxc", "s"); err == nil {
 		t.Error("unknown engine accepted")
+	}
+	for _, scope := range []string{"", "a b", "a,b", "a=b"} {
+		if _, err := New("podman", scope); err == nil || !strings.Contains(err.Error(), "bad engine scope") {
+			t.Errorf("scope %q: %v", scope, err)
+		}
 	}
 }
 
@@ -235,7 +243,88 @@ func TestParseStatus(t *testing.T) {
 	}
 }
 
+// fakeCLI puts a script in place of podman or docker, for failures that cannot be
+// caused on demand. $1 is the subcommand.
+func fakeCLI(t *testing.T, bin, script string) *cli {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, bin), []byte("#!/bin/sh\n"+script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	return fake(bin)
+}
+
+func TestExecErrors(t *testing.T) {
+	const up = "[ $1 = container ] && { echo true; exit; }\n"
+	const down = "[ $1 = container ] && { echo false; exit; }\n"
+	const gone = "[ $1 = container ] && { echo no such container >&2; exit 1; }\n"
+	for _, tc := range []struct {
+		name, bin, script string
+		code              int // 0: must not look like a failed command
+	}{
+		{"command fails", "podman", up + "exit 1", 1},
+		{"killed", "podman", up + "exit 137", 137},
+		{"255 from the command", "podman", up + "echo oops >&2; exit 255", 255},
+		{"locked database", "podman", up + "echo 'Error: database is locked' >&2; exit 125", 0},
+		{"podman's own 255", "podman", up + "echo 'Error: container state improper' >&2; exit 255", 0},
+		{"no such command", "podman", up + "exit 127", 0},
+		{"container stopped", "podman", down + "exit 137", 0},
+		{"container gone", "podman", gone + "exit 1", 0},
+		{"client killed", "podman", up + "kill -9 $$", 0},
+		{"too much output", "podman", up + "head -c 70000000 /dev/zero; exit 1", 0},
+		{"docker command fails", "docker", up + "exit 1", 1},
+		{"docker daemon error", "docker", up + "echo 'Error response from daemon: x' >&2; exit 1", 0},
+		{"docker container stopped", "docker", down + "exit 1", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := fakeCLI(t, tc.bin, tc.script).Exec(t.Context(), "c1", []string{"x"}, nil)
+			code, ok := model.ExitCode(err)
+			if err == nil || ok != (tc.code != 0) || (ok && code != tc.code) {
+				t.Errorf("code %d, %v, err %v", code, ok, err)
+			}
+		})
+	}
+	// Every other method talks to the engine, never to the app.
+	c := fakeCLI(t, "podman", "exit 1")
+	if _, err := c.Start(t.Context(), "r", model.Service{Name: "db", Image: "x"}, nil); err == nil {
+		t.Error("no error")
+	} else if _, ok := model.ExitCode(err); ok {
+		t.Errorf("an engine failure looks like a command's: %v", err)
+	}
+}
+
+func TestCopyInNeedsRoom(t *testing.T) {
+	big := filepath.Join(t.TempDir(), "dump")
+	f, err := os.Create(big)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	c := fakeCLI(t, "podman", "exit 0")
+	free, err := disk.Free(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Truncate(free + 1); err != nil { // sparse
+		t.Skip(err)
+	}
+	c.storage = filepath.Dir(big)
+	if err := c.CopyIn(t.Context(), "c1", big, "/x"); !errors.Is(err, disk.ErrFull) {
+		t.Errorf("full disk: %v", err)
+	}
+	for _, unknown := range []string{"", "/nonexistent/storage"} {
+		c.storage = unknown
+		if err := c.CopyIn(t.Context(), "c1", big, "/x"); err != nil {
+			t.Errorf("storage %q: %v", unknown, err)
+		}
+	}
+}
+
 func TestTail(t *testing.T) {
+	if got := Clean("a\tb\r\n\x1b]0;x\x07\u202ec\u009b\xff"); got != "a\tb\n]0;xc?" {
+		t.Errorf("Clean = %q", got)
+	}
 	if got := tail("\x1b[31mred\x07\n", 50); got != "[31mred" {
 		t.Errorf("control characters kept: %q", got)
 	}

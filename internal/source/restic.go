@@ -6,12 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/url"
 	"os"
 	"os/exec"
 	"path"
 	"path/filepath"
 	"regexp"
+	"runtime"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -55,20 +56,42 @@ func (r *restic) run(ctx context.Context, sub string, args ...string) ([]byte, e
 	cmd := exec.CommandContext(ctx, bin, argv...)
 	cmd.Env = env
 	// restic may start ssh or rclone; stopping has to reach those too.
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.SysProcAttr = childAttr()
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 	cmd.WaitDelay = 5 * time.Second
 	var stdout bytes.Buffer
 	stderr := &headBuffer{room: 64 << 10}
 	cmd.Stdout, cmd.Stderr = &stdout, stderr
+	before := r.indexFiles()
+	// childAttr ties restic's life to this OS thread, so the thread has to last as long.
+	runtime.LockOSThread()
 	err = cmd.Run()
+	runtime.UnlockOSThread()
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
 	if err != nil {
-		return nil, explainRestic(err, redact(stderr.String(), env))
+		return nil, explainRestic(err, redact(stderr.String(), env), before != "" && before == r.indexFiles())
 	}
 	return stdout.Bytes(), nil
+}
+
+// indexFiles names a local repository's index files. A prune replaces them before it
+// deletes any data, so data that is missing while they stay the same is really lost.
+// It returns "" when that cannot be told.
+func (r *restic) indexFiles() string {
+	if !filepath.IsAbs(r.spec.Repo) {
+		return ""
+	}
+	entries, err := os.ReadDir(filepath.Join(r.spec.Repo, "index"))
+	if err != nil {
+		return ""
+	}
+	names := []string{"index:"}
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	return strings.Join(names, " ")
 }
 
 // environ is this process's environment plus env_file. The repository goes in here
@@ -138,29 +161,38 @@ var secretName = regexp.MustCompile(`(?i)key|secret|token|pass|auth|cred`)
 
 // redact removes credentials that restic or a helper might repeat in an error.
 func redact(s string, env []string) string {
+	var secrets []string
 	for _, kv := range env {
 		name, value, _ := strings.Cut(kv, "=")
 		if name == "RESTIC_REPOSITORY" {
-			_, address, _ := strings.Cut(value, ":")
-			u, err := url.Parse(address)
-			if err != nil || u.User == nil {
-				continue
-			}
-			s = strings.ReplaceAll(s, u.User.String()+"@", "***@")
-			value, _ = u.User.Password()
-		} else if !secretName.MatchString(name) || strings.HasPrefix(value, "/") {
-			continue
-		}
-		if len(value) >= 4 {
-			s = strings.ReplaceAll(s, value, "***")
+			secrets = append(secrets, addressSecrets(value)...)
+		} else if secretName.MatchString(name) && !strings.HasPrefix(value, "/") {
+			secrets = append(secrets, value)
 		}
 	}
-	return s
+	// Longest first, so that no secret is broken up by a shorter one inside it.
+	slices.SortFunc(secrets, func(a, b string) int { return len(b) - len(a) })
+	for _, secret := range secrets {
+		if len(secret) >= 4 {
+			s = strings.ReplaceAll(s, secret, "***")
+		} else if secret != "" {
+			s = strings.ReplaceAll(s, "//"+secret+"@", "//***@")
+		}
+	}
+	return quotedPiece.ReplaceAllString(s, "$1")
 }
 
-var damaged = regexp.MustCompile(`(?i)ciphertext verification failed|invalid data returned|hash mismatch|wrong hash|not found in (repository|index)|<(data|index|snapshot)/[0-9a-f]+>.*(no such file|does not exist|not found|unexpected EOF|too short)`)
+var (
+	// The data arrived, and is not what was once written.
+	corrupt = regexp.MustCompile(`(?i)ciphertext verification failed|invalid data returned|hash mismatch|wrong hash`)
+	// Lost data looks like this, but so does a cut connection or a prune running alongside.
+	unreadable = regexp.MustCompile(`(?i)not found in (repository|index)|<(data|index)/[0-9a-f]+>.*(no such file|does not exist|not found|too short)|unexpected EOF`)
+	noDevices  = regexp.MustCompile(`mknod .*: operation not permitted`)
+)
 
-func explainRestic(err error, stderr string) error {
+// explainRestic turns a failed run into a message for people. settled means a local
+// repository that nobody was cleaning up during the run.
+func explainRestic(err error, stderr string, settled bool) error {
 	short := shorten(stderr)
 	var exit *exec.ExitError
 	code := 0
@@ -173,8 +205,12 @@ func explainRestic(err error, stderr string) error {
 		return errors.New("the password in password_file does not open this restic repository")
 	case code == 10 || strings.Contains(stderr, "Is there a repository at the following location"):
 		return errors.New("there is no restic repository at the address in repo. Check the address, and that the disk or share it is on is mounted")
-	case damaged.MatchString(stderr):
+	case corrupt.MatchString(stderr), settled && unreadable.MatchString(stderr):
 		return explain(ErrDamaged, "part of the backup is damaged or missing: %s", short)
+	case unreadable.MatchString(stderr):
+		return fmt.Errorf("restic could not read part of the backup: %s. A lost connection or a \"restic prune\" at the same moment can cause this. If it keeps happening, run \"restic check\"", short)
+	case noDevices.MatchString(stderr):
+		return errors.New("the snapshot holds device files (such as those in /dev), which only root can restore. List just the folders the app needs under include in the drill's source, such as include: [/srv/app]")
 	case short == "":
 		return fmt.Errorf("restic did not work: %w", err)
 	}
@@ -236,15 +272,18 @@ func (r *restic) Latest(ctx context.Context) (model.Snapshot, error) {
 	if err != nil {
 		return model.Snapshot{}, err
 	}
-	var all []model.Snapshot
+	var all []listed
 	if err := json.Unmarshal(out, &all); err != nil {
 		return model.Snapshot{}, fmt.Errorf("cannot understand restic's list of snapshots: %w", err)
 	}
 	var newest model.Snapshot
 	for _, s := range all {
 		if s.ID != "" && (newest.ID == "" || s.Time.After(newest.Time)) {
-			newest = s
+			newest = s.Snapshot
 		}
+	}
+	if err := oneJob(all); err != nil {
+		return model.Snapshot{}, err
 	}
 	switch {
 	case newest.ID != "":
@@ -253,6 +292,56 @@ func (r *restic) Latest(ctx context.Context) (model.Snapshot, error) {
 		return model.Snapshot{}, explain(ErrNoSnapshot, "the repository opens, but no snapshot in it matches %s. Run \"restic snapshots\" to see what it holds", strings.Join(filters, ", "))
 	}
 	return model.Snapshot{}, explain(ErrNoSnapshot, "the repository opens, but there are no snapshots in it")
+}
+
+type listed struct {
+	model.Snapshot
+	Host  string   `json:"hostname"`
+	Paths []string `json:"paths"`
+}
+
+// oneJob refuses snapshots of different machines or folders: the newest of them could
+// belong to another job, and hide that the one meant here has stopped.
+func oneJob(all []listed) error {
+	type job struct {
+		host, paths string
+		newest      time.Time
+	}
+	var jobs []job
+	hosts := map[string]bool{}
+	for _, s := range all {
+		sorted := slices.Sorted(slices.Values(s.Paths))
+		j := job{s.Host, strings.Join(sorted, ", "), s.Time}
+		hosts[s.Host] = true
+		i := slices.IndexFunc(jobs, func(k job) bool { return k.host == j.host && k.paths == j.paths })
+		if i < 0 {
+			jobs = append(jobs, j)
+		} else if j.newest.After(jobs[i].newest) {
+			jobs[i].newest = j.newest
+		}
+	}
+	if len(jobs) < 2 {
+		return nil
+	}
+	slices.SortFunc(jobs, func(a, b job) int { return b.newest.Compare(a.newest) })
+	const most = 5
+	var lines []string
+	for _, j := range jobs[:min(len(jobs), most)] {
+		if r := []rune(j.paths); len(r) > 100 {
+			j.paths = string(r[:100]) + "…"
+		}
+		lines = append(lines, fmt.Sprintf("host %s with %s (newest %s)", j.host, j.paths, j.newest.Format("2006-01-02")))
+	}
+	if n := len(jobs) - most; n > 0 {
+		lines = append(lines, fmt.Sprintf("%d more", n))
+	}
+	advice := "Set path in the drill's source to a folder that only the right one contains"
+	if len(hosts) > 1 {
+		advice = "Set host in the drill's source, and path if one machine has several backups"
+	}
+	return fmt.Errorf("the repository holds more than one kind of backup, so it is not clear which to test: %s. %s. "+
+		"If they are one job whose folders changed over time, give its current snapshots a tag (restic tag --add NAME SNAPSHOT, and --tag NAME in the backup job) and set tags: [NAME]",
+		strings.Join(lines, "; "), advice)
 }
 
 func (r *restic) Size(ctx context.Context, s model.Snapshot) (int64, error) {

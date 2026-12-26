@@ -5,11 +5,13 @@
 //   - one --internal bridge network: containers have no default route
 //   - no engine DNS on podman (it can forward queries to the host's resolvers);
 //     service names are written to /etc/hosts instead
+//   - no IPv6 inside containers: the bridge's link-local address stays, and under
+//     a rootful engine that address is the host
 //   - no published ports, no engine socket, no-new-privileges, a short
 //     capability list, and pids and memory limits
 //
-// Everything created is labelled restoredrill=1 and restoredrill.run=<runID>.
-// Nothing without those labels is ever removed.
+// Everything created is labelled restoredrill=1, restoredrill.scope=<scope> and
+// restoredrill.run=<runID>. Nothing without those labels is ever removed.
 package engine
 
 import (
@@ -29,6 +31,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/kinryulabs/restoredrill/internal/disk"
 	"github.com/kinryulabs/restoredrill/internal/model"
 )
 
@@ -61,6 +64,8 @@ type cli struct {
 	bin      string // podman | docker
 	rootless bool   // rootless podman
 	label    string // labelBase, except in tests, which must not see real runs
+	scope    string // Cleanup never goes beyond it
+	storage  string // where the engine keeps containers, "" when unknown
 
 	mu      sync.Mutex        // guards network and container creation
 	helpers map[string]string // run ID -> probe container
@@ -69,17 +74,21 @@ type cli struct {
 var _ model.Engine = (*cli)(nil)
 
 // New returns the named engine: podman, docker, or "" for the first that works,
-// podman first. It fails when the engine is installed but not usable.
-func New(name string) (model.Engine, error) {
+// podman first. It fails when the engine is installed but not usable. Engines with
+// different scopes, such as one per work folder, never clean up each other's runs.
+func New(name, scope string) (model.Engine, error) {
+	if !runIDRe.MatchString(scope) {
+		return nil, fmt.Errorf("bad engine scope %q", scope)
+	}
 	switch name {
 	case "podman", "docker":
-		return open(name)
+		return open(name, scope)
 	case "":
-		p, perr := open("podman")
+		p, perr := open("podman", scope)
 		if perr == nil {
 			return p, nil
 		}
-		d, derr := open("docker")
+		d, derr := open("docker", scope)
 		if derr == nil {
 			return d, nil
 		}
@@ -88,26 +97,26 @@ func New(name string) (model.Engine, error) {
 	return nil, fmt.Errorf("unknown engine %q: use podman or docker", name)
 }
 
-func open(bin string) (*cli, error) {
+func open(bin, scope string) (*cli, error) {
 	if _, err := exec.LookPath(bin); err != nil {
 		return nil, fmt.Errorf("%s is not installed", bin)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	c := &cli{bin: bin, label: labelBase, helpers: map[string]string{}}
+	c := &cli{bin: bin, label: labelBase, scope: scope, helpers: map[string]string{}}
 	if bin == "podman" {
-		out, err := c.run(ctx, nil, nil, "info", "--format", "{{.Host.Security.Rootless}} {{.Host.ServiceIsRemote}}")
+		out, err := c.run(ctx, nil, nil, "info", "--format", "{{.Host.Security.Rootless}} {{.Host.ServiceIsRemote}} {{.Store.GraphRoot}}")
 		if err != nil {
 			return nil, err
 		}
-		f := strings.Fields(out)
-		if len(f) != 2 {
+		f := strings.SplitN(strings.TrimSpace(out), " ", 3)
+		if len(f) != 3 {
 			return nil, fmt.Errorf("podman info: unexpected output %q", tail(out, 100))
 		}
 		if f[1] == "true" {
 			return nil, errors.New("podman is a remote client here: restoredrill needs podman on the same machine")
 		}
-		c.rootless = f[0] == "true"
+		c.rootless, c.storage = f[0] == "true", f[2]
 		return c, nil
 	}
 	out, err := c.run(ctx, nil, nil, "--version")
@@ -117,10 +126,10 @@ func open(bin string) (*cli, error) {
 	if strings.Contains(strings.ToLower(out), "podman") {
 		return nil, errors.New("the docker command here is podman: set engine: podman")
 	}
-	if _, err := c.run(ctx, nil, nil, "info", "--format", "{{.ServerVersion}}"); err != nil {
-		return nil, err
-	}
-	return c, nil
+	// Also proves that the daemon answers.
+	out, err = c.run(ctx, nil, nil, "info", "--format", "{{.DockerRootDir}}")
+	c.storage = strings.TrimSpace(out)
+	return c, err
 }
 
 func (c *cli) Name() string { return c.bin }
@@ -137,9 +146,12 @@ func (c *cli) netName(runID string) string      { return "restoredrill-" + runID
 func (c *cli) ctrName(runID, svc string) string { return "restoredrill-" + runID + "-" + svc }
 func (c *cli) helperName(runID string) string   { return "restoredrill-" + runID + ".probe" }
 func (c *cli) labels(runID string) []string {
-	return []string{"--label=" + c.label + "=1", "--label=" + c.label + ".run=" + runID}
+	return []string{"--label=" + c.label + "=1", "--label=" + c.label + ".scope=" + c.scope, "--label=" + c.label + ".run=" + runID}
 }
-func (c *cli) owned(l map[string]string) bool { return l[c.label] == "1" && l[c.label+".run"] != "" }
+
+func (c *cli) owned(l map[string]string) bool {
+	return l[c.label] == "1" && l[c.label+".scope"] == c.scope && l[c.label+".run"] != ""
+}
 
 // Start implements model.Engine. When the container was created but did not
 // start, its ID is returned with the error so that its logs can be read.
@@ -217,6 +229,7 @@ func (c *cli) createArgs(runID, name, host string) []string {
 		"--no-healthcheck",
 		"--log-opt=max-size=10m",
 	)
+	a = append(a, ipv6Off()...)
 	if c.bin == "podman" {
 		// Podman's default log driver can be the system journal, where a restored
 		// app's output would outlive the drill. It also copies the host's proxy
@@ -224,6 +237,18 @@ func (c *cli) createArgs(runID, name, host string) []string {
 		return append(a, "--log-driver=k8s-file", "--http-proxy=false")
 	}
 	return append(a, "--log-driver=json-file", "--network-alias="+host)
+}
+
+// ipv6Off leaves containers without any IPv6 address. Listening on [::] still
+// works and takes IPv4 connections; binding ::1 does not.
+func ipv6Off() []string {
+	// A Linux host booted without IPv6 has no such setting, and setting it fails.
+	if _, err := os.Stat("/proc/sys/net"); err == nil {
+		if _, err := os.Stat("/proc/sys/net/ipv6"); err != nil {
+			return nil
+		}
+	}
+	return []string{"--sysctl=net.ipv6.conf.all.disable_ipv6=1", "--sysctl=net.ipv6.conf.default.disable_ipv6=1"}
 }
 
 func selinuxLevel(runID string) string {
@@ -406,7 +431,7 @@ func (c *cli) inspect(ctx context.Context, kind, id string) (object, error) {
 	return v[0], nil
 }
 
-const hostsHead = "127.0.0.1\tlocalhost\n::1\tlocalhost ip6-localhost ip6-loopback\n"
+const hostsHead = "127.0.0.1\tlocalhost\n"
 
 // writeHosts replaces the new container's hosts file, which podman fills with
 // the host's own entries, and adds the new name to the run's other containers.
@@ -424,7 +449,7 @@ func (c *cli) writeHosts(ctx context.Context, runID, newID string) error {
 		}
 		if o.ID == newID {
 			self = o
-		} else {
+		} else if c.owned(o.labels()) {
 			others = append(others, o)
 		}
 	}
@@ -511,6 +536,9 @@ func (c *cli) Running(ctx context.Context, id string) (bool, error) {
 // Exec implements model.Engine. argv is visible in the host's process list, so
 // secrets belong in stdin or the service's environment. When ctx ends the client
 // is killed; the process inside the container lasts until Cleanup.
+//
+// The error works with model.ExitCode only when the command ran and failed by
+// itself: not when the engine failed, nor when the whole container stopped.
 func (c *cli) Exec(ctx context.Context, id string, argv []string, stdin []byte) (string, error) {
 	if !ctrRe.MatchString(id) {
 		return "", fmt.Errorf("bad container ID %q", id)
@@ -518,7 +546,53 @@ func (c *cli) Exec(ctx context.Context, id string, argv []string, stdin []byte) 
 	if len(argv) == 0 {
 		return "", errors.New("exec: no command")
 	}
-	return c.run(ctx, nil, stdin, execArgs(id, argv, stdin != nil)...)
+	out, errOut, err := c.runBoth(ctx, nil, stdin, execArgs(id, argv, stdin != nil)...)
+	if err == nil {
+		return out, nil
+	}
+	failure := c.failure(ctx, "exec", errOut, err)
+	var exit *exec.ExitError
+	if ctx.Err() != nil || !errors.As(err, &exit) || c.engineFailed(exit.ExitCode(), errOut) {
+		return out, failure
+	}
+	// Both engines can pass off "the container is not running" as an ordinary
+	// exit status, and a command killed along with its container proves nothing.
+	if up, rerr := c.Running(ctx, id); rerr != nil {
+		return out, fmt.Errorf("%w (and the container could not be checked: %w)", failure, rerr)
+	} else if !up {
+		return out, fmt.Errorf("the container is not running: %w", failure)
+	}
+	return out, &commandError{failure, exit.ExitCode()}
+}
+
+// commandError is a command that ran inside a container and failed.
+type commandError struct {
+	error
+	code int
+}
+
+func (e *commandError) ExitCode() int { return e.code }
+func (e *commandError) Unwrap() error { return e.error }
+
+// engineFailed recognises failures of the engine client itself. Podman uses 125 to
+// 127, but also 255 with a last line of its own; docker uses 1 for its daemon's errors.
+// A command that ends the same way is taken for an engine failure: calling a good
+// backup bad would be worse.
+func (c *cli) engineFailed(code int, stderr string) bool {
+	if code < 0 || (code >= 125 && code <= 127) {
+		return true
+	}
+	line := strings.TrimSpace(stderr)
+	line = line[strings.LastIndexByte(line, '\n')+1:]
+	if c.bin == "podman" {
+		return code == 255 && strings.HasPrefix(line, "Error: ")
+	}
+	for _, p := range []string{"Error response from daemon", "Cannot connect to the Docker daemon", "error during connect", "permission denied while trying to connect"} {
+		if strings.HasPrefix(line, p) {
+			return true
+		}
+	}
+	return false
 }
 
 func execArgs(id string, argv []string, stdin bool) []string {
@@ -542,6 +616,12 @@ func (c *cli) CopyIn(ctx context.Context, id, hostPath, containerPath string) er
 	}
 	if !fi.Mode().IsRegular() {
 		return fmt.Errorf("copy %s: not a regular file", hostPath)
+	}
+	// Only a full disk stops the copy: on some systems the folder is out of reach.
+	if c.storage != "" {
+		if err := disk.Room(c.storage, fi.Size()); errors.Is(err, disk.ErrFull) {
+			return fmt.Errorf("copy %s into the container: %w", filepath.Base(hostPath), err)
+		}
 	}
 	_, err = c.run(ctx, nil, nil, "cp", hostPath, id+":"+containerPath)
 	return err
