@@ -281,7 +281,7 @@ func TestWriteSample(t *testing.T) {
 		ck(model.Pass, "The vault database is intact and has logins in it", "The database is intact. The query returned 412; at least 1 was expected."),
 		ck(model.Pass, "The login page opens", "The app answered with HTTP status 200 and the expected text."),
 	}
-	for i := range 12 {
+	for i := 11; i >= 0; i-- {
 		add("vaultwarden", time.Duration(i)*7*day+8*time.Hour, 6.1+float64(i%3), 48_200_000, "", vault...)
 	}
 	photos := func(st model.Status, detail string) []model.CheckResult {
