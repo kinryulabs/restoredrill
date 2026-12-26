@@ -1,0 +1,603 @@
+// Package engine runs throwaway containers through the podman or docker command
+// line.
+//
+// Isolation, per run:
+//   - one --internal bridge network: containers have no default route
+//   - no engine DNS on podman (it can forward queries to the host's resolvers);
+//     service names are written to /etc/hosts instead
+//   - no published ports, no engine socket, no-new-privileges, a short
+//     capability list, and pids and memory limits
+//
+// Everything created is labelled restoredrill=1 and restoredrill.run=<runID>.
+// Nothing without those labels is ever removed.
+package engine
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"hash/fnv"
+	"os"
+	"os/exec"
+	"path"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/kinryulabs/restoredrill/internal/model"
+)
+
+const (
+	// Limits for each container. They stop a broken app from taking the host
+	// down; they are generous enough for a database or a PHP or Java app.
+	pidsLimit   = 1024
+	memoryLimit = "2g" // swap is set to the same total, so none is added
+
+	labelBase = "restoredrill"
+
+	// helperImage makes HTTP probes and, for docker, deletes files the user
+	// does not own. Pinned so that a drill does not change under the user.
+	helperImage = "docker.io/curlimages/curl:8.17.0"
+)
+
+// capabilities is what official images need when they start as root, chown their
+// data folder and switch user. Left out of the engine defaults: NET_RAW (forged
+// packets), MKNOD, AUDIT_WRITE, SETFCAP, SETPCAP, SYS_CHROOT.
+var capabilities = []string{
+	"CHOWN", "DAC_OVERRIDE", "FOWNER", "FSETID", "KILL",
+	"NET_BIND_SERVICE", "SETGID", "SETUID",
+}
+
+// HelperImages lists images the engine itself needs. Pull them before a drill:
+// HTTP and RemoveTree never pull.
+func HelperImages() []string { return []string{helperImage} }
+
+type cli struct {
+	bin      string // podman | docker
+	rootless bool   // rootless podman
+	label    string // labelBase, except in tests, which must not see real runs
+
+	mu      sync.Mutex        // guards network and container creation
+	helpers map[string]string // run ID -> probe container
+}
+
+var _ model.Engine = (*cli)(nil)
+
+// New returns the named engine: podman, docker, or "" for the first that works,
+// podman first. It fails when the engine is installed but not usable.
+func New(name string) (model.Engine, error) {
+	switch name {
+	case "podman", "docker":
+		return open(name)
+	case "":
+		p, perr := open("podman")
+		if perr == nil {
+			return p, nil
+		}
+		d, derr := open("docker")
+		if derr == nil {
+			return d, nil
+		}
+		return nil, fmt.Errorf("no container engine works here: %w; %w", perr, derr)
+	}
+	return nil, fmt.Errorf("unknown engine %q: use podman or docker", name)
+}
+
+func open(bin string) (*cli, error) {
+	if _, err := exec.LookPath(bin); err != nil {
+		return nil, fmt.Errorf("%s is not installed", bin)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	c := &cli{bin: bin, label: labelBase, helpers: map[string]string{}}
+	if bin == "podman" {
+		out, err := c.run(ctx, nil, nil, "info", "--format", "{{.Host.Security.Rootless}} {{.Host.ServiceIsRemote}}")
+		if err != nil {
+			return nil, err
+		}
+		f := strings.Fields(out)
+		if len(f) != 2 {
+			return nil, fmt.Errorf("podman info: unexpected output %q", tail(out, 100))
+		}
+		if f[1] == "true" {
+			return nil, errors.New("podman is a remote client here: restoredrill needs podman on the same machine")
+		}
+		c.rootless = f[0] == "true"
+		return c, nil
+	}
+	out, err := c.run(ctx, nil, nil, "--version")
+	if err != nil {
+		return nil, err
+	}
+	if strings.Contains(strings.ToLower(out), "podman") {
+		return nil, errors.New("the docker command here is podman: set engine: podman")
+	}
+	if _, err := c.run(ctx, nil, nil, "info", "--format", "{{.ServerVersion}}"); err != nil {
+		return nil, err
+	}
+	return c, nil
+}
+
+func (c *cli) Name() string { return c.bin }
+
+var (
+	runIDRe   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,62}$`)
+	serviceRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,62}$`)
+	ctrRe     = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]*$`)
+	imageRe   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.:/@-]*$`)
+	envRe     = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_.-]*$`)
+)
+
+func (c *cli) netName(runID string) string      { return "restoredrill-" + runID }
+func (c *cli) ctrName(runID, svc string) string { return "restoredrill-" + runID + "-" + svc }
+func (c *cli) helperName(runID string) string   { return "restoredrill-" + runID + ".probe" }
+func (c *cli) labels(runID string) []string {
+	return []string{"--label=" + c.label + "=1", "--label=" + c.label + ".run=" + runID}
+}
+func (c *cli) owned(l map[string]string) bool { return l[c.label] == "1" && l[c.label+".run"] != "" }
+
+// Start implements model.Engine. When the container was created but did not
+// start, its ID is returned with the error so that its logs can be read.
+func (c *cli) Start(ctx context.Context, runID string, svc model.Service, binds map[string]string) (string, error) {
+	if !runIDRe.MatchString(runID) {
+		return "", fmt.Errorf("bad run ID %q", runID)
+	}
+	if !serviceRe.MatchString(svc.Name) || strings.EqualFold(svc.Name, "localhost") {
+		return "", fmt.Errorf("bad service name %q: use letters, digits, - and _", svc.Name)
+	}
+	mounts, err := bindArgs(binds)
+	if err != nil {
+		return "", fmt.Errorf("service %s: %w", svc.Name, err)
+	}
+	envFile, envNames, envExtra, err := splitEnv(svc.Env, os.Environ())
+	if err != nil {
+		return "", fmt.Errorf("service %s: %w", svc.Name, err)
+	}
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err := c.ensureNetwork(ctx, runID); err != nil {
+		return "", err
+	}
+	ref, err := c.localImage(ctx, svc.Image)
+	if err != nil {
+		return "", fmt.Errorf("service %s: %w", svc.Name, err)
+	}
+	vols, err := c.imageVolumes(ctx, runID, svc.Name, ref, binds)
+	if err != nil {
+		return "", fmt.Errorf("service %s: %w", svc.Name, err)
+	}
+
+	args := c.createArgs(runID, c.ctrName(runID, svc.Name), svc.Name)
+	for _, k := range capabilities {
+		args = append(args, "--cap-add="+k)
+	}
+	args = append(args, "--label="+c.label+".service="+svc.Name)
+	args = append(args, mounts...)
+	args = append(args, vols...)
+	if svc.User != "" {
+		args = append(args, "--user="+svc.User)
+	}
+	// The env-file is a pipe on stdin: unlike a file on disk, it cannot be left
+	// behind by a crash.
+	args = append(args, "--env-file=/dev/stdin")
+	for _, n := range envNames {
+		args = append(args, "--env="+n)
+	}
+	args = append(append(args, ref), svc.Command...)
+	id, err := c.launch(ctx, runID, args, envExtra, envFile)
+	if err != nil {
+		return id, fmt.Errorf("start service %s: %w", svc.Name, err)
+	}
+	return id, nil
+}
+
+// createArgs holds the settings every container on a run's network gets.
+func (c *cli) createArgs(runID, name, host string) []string {
+	a := []string{"create", "--pull=never", "--name=" + name, "--hostname=" + host}
+	a = append(a, c.labels(runID)...)
+	a = append(a,
+		"--network="+c.netName(runID),
+		// Nothing listens there, so outside names fail at once. On docker this
+		// also stops the built-in DNS from forwarding through the host.
+		"--dns=127.0.0.1",
+		"--security-opt=no-new-privileges",
+		// One SELinux level for the whole run: ":Z" then keeps other containers
+		// out while two services can still share a folder. No effect elsewhere.
+		"--security-opt=label=level:"+selinuxLevel(runID),
+		"--cap-drop=ALL",
+		"--pids-limit="+strconv.Itoa(pidsLimit),
+		"--memory="+memoryLimit,
+		"--memory-swap="+memoryLimit,
+		"--no-healthcheck",
+		"--log-opt=max-size=10m",
+	)
+	if c.bin == "podman" {
+		// Podman's default log driver can be the system journal, where a restored
+		// app's output would outlive the drill. It also copies the host's proxy
+		// settings into containers.
+		return append(a, "--log-driver=k8s-file", "--http-proxy=false")
+	}
+	return append(a, "--log-driver=json-file", "--network-alias="+host)
+}
+
+func selinuxLevel(runID string) string {
+	h := fnv.New32a()
+	h.Write([]byte(runID))
+	n := h.Sum32()
+	lo, hi := n%512, 512+(n>>16)%512
+	return fmt.Sprintf("s0:c%d,c%d", lo, hi)
+}
+
+// bindArgs turns host path -> container path into arguments, parents first.
+func bindArgs(binds map[string]string) ([]string, error) {
+	hosts := make([]string, 0, len(binds))
+	for h := range binds {
+		hosts = append(hosts, h)
+	}
+	sort.Slice(hosts, func(i, j int) bool {
+		a, b := binds[hosts[i]], binds[hosts[j]]
+		if a != b {
+			return a < b
+		}
+		return hosts[i] < hosts[j]
+	})
+	var args []string
+	for _, h := range hosts {
+		to := binds[h]
+		if !filepath.IsAbs(h) || !path.IsAbs(to) || path.Clean(to) == "/" {
+			return nil, fmt.Errorf("mount %q to %q: both must be absolute paths", h, to)
+		}
+		if strings.ContainsAny(h+to, ":\n\r\x00") {
+			return nil, fmt.Errorf("mount %q to %q: the engine cannot mount a path with a colon or line break", h, to)
+		}
+		// Docker would create a missing folder, as root.
+		fi, err := os.Lstat(h)
+		if err != nil {
+			return nil, fmt.Errorf("mount: %w", err)
+		}
+		if fi.Mode()&os.ModeSymlink != 0 {
+			return nil, fmt.Errorf("mount %q: refusing a symlink", h)
+		}
+		if _, err := os.Lstat(filepath.Join(h, MarkerFile)); err == nil {
+			return nil, fmt.Errorf("mount %q: refusing the run folder itself, mount something below it", h)
+		}
+		args = append(args, "--volume="+h+":"+to+":Z")
+	}
+	return args, nil
+}
+
+// clientEnv matches names that would change how podman or docker itself behaves.
+var clientEnv = regexp.MustCompile(`^(_?CONTAINER.*|PODMAN_.*|DOCKER_.*|BUILDAH_.*|STORAGE_.*|REGISTRY_.*|REGISTRIES_.*|NETAVARK_.*|XDG_.*|DBUS_.*|LD_.*|GO[A-Z]+|SSL_CERT_.*|LISTEN_.*|NOTIFY_SOCKET|TMPDIR|PATH|HOME|(?i:.*_proxy))$`)
+
+// splitEnv returns env-file content, plus names and settings for values an
+// env-file cannot carry, which go through the engine client's own environment.
+func splitEnv(env map[string]string, parent []string) (file []byte, names, extra []string, err error) {
+	inherited := map[string]bool{}
+	for _, kv := range parent {
+		k, _, _ := strings.Cut(kv, "=")
+		inherited[k] = true
+	}
+	keys := make([]string, 0, len(env))
+	for k := range env {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		v := env[k]
+		if !envRe.MatchString(k) {
+			return nil, nil, nil, fmt.Errorf("bad environment name %q", k)
+		}
+		if strings.ContainsRune(v, 0) {
+			return nil, nil, nil, fmt.Errorf("environment %s: a value cannot contain a NUL byte", k)
+		}
+		// Both engines read env-files line by line with a 64 KiB limit.
+		if !strings.ContainsAny(v, "\r\n") && len(v) < 32<<10 {
+			file = append(file, k+"="+v+"\n"...)
+			continue
+		}
+		if inherited[k] || clientEnv.MatchString(k) {
+			return nil, nil, nil, fmt.Errorf("environment %s: a value with line breaks is not possible under this name", k)
+		}
+		names = append(names, k)
+		extra = append(extra, k+"="+v)
+	}
+	return file, names, extra, nil
+}
+
+// imageVolumes gives each VOLUME of the image a labelled volume. Left alone, the
+// engine would create anonymous ones that Cleanup could not recognise.
+func (c *cli) imageVolumes(ctx context.Context, runID, svc, ref string, binds map[string]string) ([]string, error) {
+	out, err := c.run(ctx, nil, nil, "image", "inspect", "--format={{json .Config.Volumes}}", ref)
+	if err != nil {
+		return nil, err
+	}
+	var vols map[string]struct{}
+	if err := json.Unmarshal([]byte(out), &vols); err != nil {
+		return nil, fmt.Errorf("read image volumes: %w", err)
+	}
+	bound := map[string]bool{}
+	for _, to := range binds {
+		bound[path.Clean(to)] = true
+	}
+	var paths []string
+	for v := range vols {
+		p := path.Clean(v)
+		if path.IsAbs(p) && p != "/" && !bound[p] && !strings.Contains(p, ":") {
+			paths = append(paths, p)
+			bound[p] = true
+		}
+	}
+	sort.Strings(paths)
+	var args []string
+	for i, p := range paths {
+		name := fmt.Sprintf("%s-%d", c.ctrName(runID, svc), i)
+		create := append(append([]string{"volume", "create"}, c.labels(runID)...), name)
+		if _, err := c.run(ctx, nil, nil, create...); err != nil {
+			return nil, err
+		}
+		args = append(args, "--volume="+name+":"+p)
+	}
+	return args, nil
+}
+
+// launch creates and starts a container on the run's network. Podman containers
+// learn each other's addresses before their first process runs.
+func (c *cli) launch(ctx context.Context, runID string, args, extraEnv []string, stdin []byte) (string, error) {
+	if stdin == nil {
+		stdin = []byte{}
+	}
+	out, err := c.run(ctx, extraEnv, stdin, args...)
+	if err != nil {
+		return "", err
+	}
+	id := strings.TrimSpace(out)
+	if !ctrRe.MatchString(id) {
+		return "", fmt.Errorf("%s create: unexpected output %q", c.bin, tail(out, 100))
+	}
+	if c.bin == "podman" {
+		if _, err := c.run(ctx, nil, nil, "init", id); err != nil {
+			return id, err
+		}
+		if err := c.writeHosts(ctx, runID, id); err != nil {
+			return id, err
+		}
+	}
+	_, err = c.run(ctx, nil, nil, "start", id)
+	return id, err
+}
+
+type object struct {
+	ID        string
+	Name      string
+	HostsPath string
+	Internal  bool
+	Labels    map[string]string // networks and volumes
+	Config    struct {
+		Hostname string
+		Labels   map[string]string // containers
+	}
+	NetworkSettings struct {
+		Networks map[string]struct{ IPAddress string }
+	}
+}
+
+func (o object) labels() map[string]string {
+	if o.Config.Labels != nil {
+		return o.Config.Labels
+	}
+	return o.Labels
+}
+
+func (c *cli) inspect(ctx context.Context, kind, id string) (object, error) {
+	out, err := c.run(ctx, nil, nil, kind, "inspect", id)
+	if err != nil {
+		return object{}, err
+	}
+	var v []object
+	if err := json.Unmarshal([]byte(out), &v); err != nil || len(v) != 1 {
+		return object{}, fmt.Errorf("%s %s inspect %s: unexpected output", c.bin, kind, id)
+	}
+	return v[0], nil
+}
+
+const hostsHead = "127.0.0.1\tlocalhost\n::1\tlocalhost ip6-localhost ip6-loopback\n"
+
+// writeHosts replaces the new container's hosts file, which podman fills with
+// the host's own entries, and adds the new name to the run's other containers.
+func (c *cli) writeHosts(ctx context.Context, runID, newID string) error {
+	ids, err := c.list(ctx, "container", runID)
+	if err != nil {
+		return err
+	}
+	var self object
+	others := []object{}
+	for _, id := range ids {
+		o, err := c.inspect(ctx, "container", id)
+		if err != nil {
+			return err
+		}
+		if o.ID == newID {
+			self = o
+		} else {
+			others = append(others, o)
+		}
+	}
+	entry := func(o object) string {
+		if ip := o.NetworkSettings.Networks[c.netName(runID)].IPAddress; ip != "" {
+			return ip + "\t" + o.Config.Hostname + "\n"
+		}
+		return ""
+	}
+	mine := entry(self)
+	if mine == "" || self.HostsPath == "" {
+		return errors.New("podman gave the container no address on the drill network")
+	}
+	text := hostsHead + mine
+	for _, o := range others {
+		text += entry(o)
+	}
+	// Written in place: the file is bind mounted, so its inode must stay.
+	if err := os.WriteFile(self.HostsPath, []byte(text), 0o644); err != nil {
+		return fmt.Errorf("write hosts file: %w", err)
+	}
+	for _, o := range others {
+		if o.HostsPath == "" {
+			continue
+		}
+		f, err := os.OpenFile(o.HostsPath, os.O_WRONLY|os.O_APPEND, 0)
+		if errors.Is(err, os.ErrNotExist) {
+			continue // that container has stopped
+		}
+		if err != nil {
+			return fmt.Errorf("write hosts file: %w", err)
+		}
+		_, werr := f.WriteString(mine)
+		if err := errors.Join(werr, f.Close()); err != nil {
+			return fmt.Errorf("write hosts file: %w", err)
+		}
+	}
+	return nil
+}
+
+func (c *cli) networkArgs(runID string) []string {
+	a := append([]string{"network", "create", "--internal"}, c.labels(runID)...)
+	if c.bin == "podman" {
+		// Without DNS, netavark also gives the bridge no IPv4 address, so there is
+		// no gateway through which a rootful host could be reached.
+		a = append(a, "--disable-dns")
+	} else {
+		// An internal docker bridge still holds a host address by default, and
+		// anything listening on all of the host's addresses would answer on it.
+		a = append(a, "--driver=bridge", "--opt=com.docker.network.bridge.inhibit_ipv4=true")
+	}
+	return append(a, c.netName(runID))
+}
+
+func (c *cli) ensureNetwork(ctx context.Context, runID string) error {
+	name := c.netName(runID)
+	ids, err := c.list(ctx, "network", runID)
+	if err != nil {
+		return err
+	}
+	if len(ids) == 0 {
+		if _, err := c.run(ctx, nil, nil, c.networkArgs(runID)...); err != nil {
+			return err
+		}
+	}
+	n, err := c.inspect(ctx, "network", name)
+	if err != nil {
+		return err
+	}
+	if !n.Internal || !c.owned(n.labels()) {
+		return fmt.Errorf("network %s is not an isolated drill network: refusing to use it", name)
+	}
+	return nil
+}
+
+func (c *cli) Running(ctx context.Context, id string) (bool, error) {
+	if !ctrRe.MatchString(id) {
+		return false, fmt.Errorf("bad container ID %q", id)
+	}
+	out, err := c.run(ctx, nil, nil, "container", "inspect", "--format={{.State.Running}}", id)
+	return strings.TrimSpace(out) == "true", err
+}
+
+// Exec implements model.Engine. argv is visible in the host's process list, so
+// secrets belong in stdin or the service's environment. When ctx ends the client
+// is killed; the process inside the container lasts until Cleanup.
+func (c *cli) Exec(ctx context.Context, id string, argv []string, stdin []byte) (string, error) {
+	if !ctrRe.MatchString(id) {
+		return "", fmt.Errorf("bad container ID %q", id)
+	}
+	if len(argv) == 0 {
+		return "", errors.New("exec: no command")
+	}
+	return c.run(ctx, nil, stdin, execArgs(id, argv, stdin != nil)...)
+}
+
+func execArgs(id string, argv []string, stdin bool) []string {
+	a := []string{"exec"}
+	if stdin {
+		a = append(a, "--interactive")
+	}
+	return append(append(a, id), argv...)
+}
+
+func (c *cli) CopyIn(ctx context.Context, id, hostPath, containerPath string) error {
+	if !ctrRe.MatchString(id) {
+		return fmt.Errorf("bad container ID %q", id)
+	}
+	if !filepath.IsAbs(hostPath) || !path.IsAbs(containerPath) {
+		return errors.New("copy: both paths must be absolute")
+	}
+	fi, err := os.Lstat(hostPath)
+	if err != nil {
+		return err
+	}
+	if !fi.Mode().IsRegular() {
+		return fmt.Errorf("copy %s: not a regular file", hostPath)
+	}
+	_, err = c.run(ctx, nil, nil, "cp", hostPath, id+":"+containerPath)
+	return err
+}
+
+// Logs returns the last lines of a container's output, or "" when there is none.
+func (c *cli) Logs(ctx context.Context, id string, lines int) string {
+	if !ctrRe.MatchString(id) || lines <= 0 {
+		return ""
+	}
+	return c.combined(ctx, "logs", "--tail="+strconv.Itoa(lines), id)
+}
+
+// Pull fetches image unless it is already present.
+func (c *cli) Pull(ctx context.Context, image string) error {
+	if _, err := c.localImage(ctx, image); err == nil {
+		return nil
+	} else if !errors.Is(err, errNoImage) {
+		return err
+	}
+	_, err := c.run(ctx, nil, nil, "pull", "--quiet", qualify(image))
+	return err
+}
+
+var errNoImage = errors.New("image is not present")
+
+// localImage returns the reference under which image is present locally.
+func (c *cli) localImage(ctx context.Context, image string) (string, error) {
+	// ":/" would select another transport, such as dir:/path.
+	if !imageRe.MatchString(image) || strings.Contains(image, ":/") {
+		return "", fmt.Errorf("bad image name %q", image)
+	}
+	refs := []string{qualify(image)}
+	if c.bin == "podman" && refs[0] != image {
+		refs = append(refs, "localhost/"+image) // built locally
+	}
+	for _, r := range refs {
+		_, err := c.run(ctx, nil, nil, "image", "inspect", "--format={{.Id}}", r)
+		if err == nil {
+			return r, nil
+		}
+		if m := strings.ToLower(err.Error()); !strings.Contains(m, "no such image") && !strings.Contains(m, "not known") {
+			return "", err
+		}
+	}
+	return "", fmt.Errorf("%s: %w", image, errNoImage)
+}
+
+// qualify spells out Docker Hub, which podman does not assume.
+func qualify(image string) string {
+	first, _, slash := strings.Cut(image, "/")
+	if !slash {
+		return "docker.io/library/" + image
+	}
+	if strings.ContainsAny(first, ".:") || first == "localhost" {
+		return image
+	}
+	return "docker.io/" + image
+}

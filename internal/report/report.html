@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+<meta name="referrer" content="no-referrer">
+<title>Would my apps come back?</title>
+<style>
+:root {
+  --page: #fff; --ink: #1c1f23; --soft: #59616b; --line: #d5d9de;
+  --yes: #176b3a; --no: #b3261e; --unsure: #7a5200;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --page: #15181b; --ink: #e6e8ea; --soft: #a0a8b1; --line: #343a41;
+    --yes: #6fcf97; --no: #ff8f85; --unsure: #e8b84f;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0 auto; max-width: 46rem; padding: 2.5rem 1.25rem 4rem;
+  background: var(--page); color: var(--ink);
+  font: 1rem/1.5 system-ui, sans-serif; overflow-wrap: anywhere;
+}
+h1 { font-size: 1.75rem; line-height: 1.2; margin: 0 0 .25rem; text-wrap: balance; }
+h2 { font-size: 1.25rem; line-height: 1.3; margin: 0; }
+h3 { font-size: 1rem; margin: 1.75rem 0 .25rem; }
+p { margin: 0; }
+.soft, dt { color: var(--soft); }
+.drill { border-top: 2px solid var(--ink); margin-top: 2.5rem; padding-top: 1rem; }
+.answer { font-size: 1.25rem; font-weight: 700; margin: .125rem 0 .25rem; }
+.yes, .pass { color: var(--yes); }
+.no, .fail { color: var(--no); }
+.unsure, .error { color: var(--unsure); }
+dl { display: grid; grid-template-columns: max-content 1fr; gap: .25rem 1.25rem; margin: 1rem 0 0; }
+dd { margin: 0; }
+ul { list-style: none; margin: 0; padding: 0; }
+li { display: grid; grid-template-columns: 6.75rem 1fr; gap: 0 1rem; padding: .5rem 0; border-top: 1px solid var(--line); }
+li:first-child { border-top: 0; }
+.overview { margin-top: 1.5rem; }
+.overview li { grid-template-columns: 10rem 1fr; }
+a { color: inherit; text-underline-offset: .15em; }
+.status { font-weight: 600; white-space: nowrap; }
+time { font-variant-numeric: tabular-nums; }
+@media (max-width: 32rem) {
+  body { padding-top: 1.5rem; }
+  li, .overview li { grid-template-columns: 1fr; }
+  dl { grid-template-columns: 1fr; gap: 0; }
+  dd { margin-bottom: .5rem; }
+}
+@media print { .drill { break-inside: avoid; } }
+</style>
+</head>
+<body>
+<header>
+<h1>{{.Headline}}</h1>
+<p class="soft">A drill restores an app's backup to a throwaway copy, starts it there and checks it. As of <time datetime="{{iso .Now}}">{{call .Stamp .Now}}</time>.</p>
+</header>
+<main>
+{{- if gt (len .Drills) 1}}
+<ul class="overview">
+{{- range $i, $d := .Drills}}
+<li><span class="status {{.Answer.Class}}"><span aria-hidden="true">{{mark .Answer.Class}}</span> {{.Answer.Word}}</span>
+<div><a href="#drill-{{$i}}">{{clean .Drill.Name}}</a><br><span class="soft">Last proven: {{.Proven}}</span></div></li>
+{{- end}}
+</ul>
+{{- end}}
+{{- range $i, $d := .Drills}}
+<section class="drill" id="drill-{{$i}}">
+<h2>{{clean .Drill.Name}}</h2>
+<p class="answer {{.Answer.Class}}"><span aria-hidden="true">{{mark .Answer.Class}}</span> {{.Answer.Word}}</p>
+<p>{{clean .Answer.Why}}</p>
+<dl>
+<dt>Last proven</dt><dd>{{.Proven}}</dd>
+{{- with .LastPass}}{{if .RestoreSeconds}}
+<dt>Restore took</dt><dd>{{seconds .RestoreSeconds}}{{if .RestoredBytes}} for {{bytes .RestoredBytes}}{{end}}</dd>
+{{- end}}{{end}}
+{{- with .Last}}
+<dt>Last drill</dt><dd><time datetime="{{iso .Started}}">{{call $.Stamp .Started}}</time> ({{call $.Ago .Started}})</dd>
+{{- if not .Snapshot.Time.IsZero}}
+<dt>Backup tested</dt><dd><time datetime="{{iso .Snapshot.Time}}">{{call $.Stamp .Snapshot.Time}}</time></dd>
+{{- end}}{{end}}
+</dl>
+{{- with .Last}}{{if .Checks}}
+<h3>Checks in the last drill</h3>
+<ul>
+{{- range .Checks}}
+<li><span class="status {{.Status}}"><span aria-hidden="true">{{mark (print .Status)}}</span> {{word .Status}}</span>
+<div>{{clean .Name}}{{if .Detail}}<br><span class="soft">{{clean .Detail}}</span>{{end}}</div></li>
+{{- end}}
+</ul>
+{{- end}}{{end}}
+{{- if .Recent}}
+<h3>Recent drills</h3>
+<ul>
+{{- range .Recent}}
+<li><span class="status {{.Status}}"><span aria-hidden="true">{{mark (print .Status)}}</span> {{word .Status}}</span>
+<div><time datetime="{{iso .Started}}">{{call $.Stamp .Started}}</time>{{if .RestoreSeconds}}, restore took {{seconds .RestoreSeconds}}{{end}}
+{{- if ne (print .Status) "pass"}}<br><span class="soft">{{clean .Summary}}</span>{{end}}</div></li>
+{{- end}}
+</ul>
+{{- if .Older}}
+<p class="soft">Older drills not shown: {{.Older}}.</p>
+{{- end}}
+{{- end}}
+</section>
+{{- end}}
+</main>
+</body>
+</html>

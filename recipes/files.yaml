@@ -1,0 +1,12 @@
+name: files
+description: A folder of files. Proves they restore and that recent ones are there. Starts no app.
+vars:
+  path: {help: "folder inside the backup", default: "."}
+  min_files: {help: "fewest files you would expect", default: "1"}
+  newest: {help: "the newest file should be at most this old when the backup ran", default: "3650d"}
+checks:
+  - type: files
+    name: The files are there and recent enough
+    path: "${path}"
+    min_files: "${min_files}"
+    newest: "${newest}"

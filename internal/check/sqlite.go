@@ -1,0 +1,282 @@
+package check
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"modernc.org/sqlite"
+
+	"github.com/kinryulabs/restoredrill/internal/model"
+)
+
+const (
+	sqliteCorrupt = 11
+	sqliteNotADB  = 26
+
+	copyTries = 5
+	copyPause = 300 * time.Millisecond
+)
+
+// verdictError carries a finished verdict through an error return.
+type verdictError struct{ verdict }
+
+func (e *verdictError) Error() string { return e.detail }
+
+// openSQLite opens a private copy of the database at pattern. A copy, because even a
+// read-only connection may create or rewrite the -wal and -shm files beside it, and the
+// app may be using them. The copy goes next to the restored tree: that disk is known to
+// have room, and the drill deletes the folder even after a crash.
+func openSQLite(ctx context.Context, env *model.Env, pattern string) (db *sql.DB, done func(), err error) {
+	rel, err := resolveRel(env.Root, pattern)
+	if err != nil {
+		return nil, nil, &verdictError{missingPath(pattern, err)}
+	}
+	dir, err := os.MkdirTemp(filepath.Dir(filepath.Clean(env.Root)), "sqlite-")
+	if err != nil {
+		return nil, nil, &verdictError{unproven("There was nowhere to put a working copy of the database.")}
+	}
+	cleanup := func() { os.RemoveAll(dir) }
+	defer func() {
+		if err != nil {
+			cleanup()
+		}
+	}()
+	file := filepath.Join(dir, "copy.db")
+	if err := copyDatabase(ctx, env.Root, rel, file); err != nil {
+		var v *verdictError
+		if !errors.As(err, &v) {
+			v = &verdictError{unproven("The database %s could not be copied for checking.", show(pattern))}
+			if errors.Is(err, fs.ErrPermission) {
+				v = &verdictError{unproven("restoredrill is not allowed to read the database %s.", show(pattern))}
+			}
+		}
+		return nil, nil, v
+	}
+	u := url.URL{Scheme: "file", Path: file, RawQuery: "mode=rw"}
+	db, err = sql.Open("sqlite", u.String())
+	if err != nil {
+		return nil, nil, err
+	}
+	db.SetMaxOpenConns(1) // so the settings below hold for every query
+	for _, q := range []string{"PRAGMA trusted_schema=OFF", "PRAGMA query_only=ON"} {
+		if _, err := db.ExecContext(ctx, q); err != nil {
+			db.Close()
+			return nil, nil, err
+		}
+	}
+	return db, func() { db.Close(); cleanup() }, nil
+}
+
+// copyDatabase copies the database with its write-ahead log or rollback journal, which
+// hold data the main file lacks. -shm is left out: it is only an index of the log, and
+// SQLite rebuilds it. A copy counts only if nothing changed while it was made, since
+// the app may be writing to the database.
+func copyDatabase(ctx context.Context, rootDir, rel, dst string) error {
+	root, err := os.OpenRoot(rootDir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	for try := 0; ; try++ {
+		before, err := databaseState(root, rel)
+		if err != nil {
+			return err
+		}
+		if !before[0].regular {
+			return &verdictError{fail("%s is not a file, so it cannot be the database.", show(rel))}
+		}
+		if before[0].size == 0 {
+			return &verdictError{fail("The database %s is an empty file.", show(rel))}
+		}
+		var copyErr error
+		for i, suffix := range sqliteFiles {
+			_ = os.Remove(dst + suffix)
+			if before[i].regular && copyErr == nil {
+				copyErr = copyFile(ctx, root, rel+suffix, dst+suffix)
+			}
+		}
+		after, err := databaseState(root, rel)
+		if err != nil {
+			return err
+		}
+		if before == after {
+			return copyErr
+		}
+		if try+1 == copyTries {
+			return &verdictError{unproven("The app kept writing to the database, so no steady copy could be checked.")}
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(copyPause):
+		}
+	}
+}
+
+var sqliteFiles = [3]string{"", "-wal", "-journal"}
+
+type fileState struct {
+	regular bool
+	size    int64
+	changed int64
+}
+
+func databaseState(root *os.Root, rel string) (s [3]fileState, err error) {
+	for i, suffix := range sqliteFiles {
+		info, err := root.Lstat(rel + suffix)
+		if err != nil {
+			if i > 0 && errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+			return s, err
+		}
+		s[i] = fileState{info.Mode().IsRegular(), info.Size(), info.ModTime().UnixNano()}
+		if i > 0 && !s[i].regular {
+			return s, fmt.Errorf("%s is not a file", suffix)
+		}
+	}
+	return s, nil
+}
+
+func copyFile(ctx context.Context, root *os.Root, from, to string) error {
+	// Without O_NONBLOCK a named pipe swapped in by the app would hang the drill.
+	in, err := root.OpenFile(from, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	out, err := os.OpenFile(to, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	for err == nil {
+		if err = ctx.Err(); err == nil {
+			_, err = io.CopyN(out, in, 256<<20) // in steps, so that a stop is noticed
+		}
+	}
+	if err == io.EOF {
+		err = nil
+	}
+	return errors.Join(err, out.Close())
+}
+
+func sqliteCheck(ctx context.Context, env *model.Env, c model.Check) verdict {
+	db, done, err := openSQLite(ctx, env, c.Path)
+	if err != nil {
+		return sqliteFailed(ctx, env, err)
+	}
+	defer done()
+
+	var problems []string
+	err = eachRow(ctx, db, "PRAGMA integrity_check(100)", func(v value) bool {
+		problems = append(problems, v.text)
+		return true
+	})
+	if err != nil {
+		return sqliteFailed(ctx, env, err)
+	}
+	if len(problems) != 1 || problems[0] != "ok" {
+		n := plural(int64(len(problems)), "problem", "problems")
+		if len(problems) >= 100 {
+			n = "at least " + n
+		}
+		return fail("The database is damaged: SQLite's own integrity check found %s.", n)
+	}
+	var tables int64
+	if err := db.QueryRowContext(ctx, "SELECT count(*) FROM sqlite_schema").Scan(&tables); err != nil {
+		return sqliteFailed(ctx, env, err)
+	}
+	if tables == 0 {
+		return fail("The database is intact but empty: it has no tables.")
+	}
+	if strings.TrimSpace(c.Query) == "" {
+		if c.Min != nil || c.Newest > 0 {
+			return unproven("The recipe sets a limit but gives no query to compare it with.")
+		}
+		return pass("The database is intact.")
+	}
+	var rows []value
+	err = eachRow(ctx, db, c.Query, func(v value) bool {
+		rows = append(rows, v)
+		return len(rows) < 2
+	})
+	if err != nil {
+		return sqliteFailed(ctx, env, err)
+	}
+	v := judge(c, env.Snapshot.Time, rows)
+	if v.status == model.Pass {
+		v.detail = "The database is intact. " + v.detail
+	}
+	return v
+}
+
+func sqliteFailed(ctx context.Context, env *model.Env, err error) verdict {
+	var v *verdictError
+	if errors.As(err, &v) {
+		return v.verdict
+	}
+	var se *sqlite.Error
+	if errors.As(err, &se) {
+		switch se.Code() & 0xff {
+		case sqliteCorrupt:
+			return fail("The database is damaged: SQLite could not read all of it.")
+		case sqliteNotADB:
+			return fail("The file is not a readable SQLite database; it is damaged or encrypted.")
+		}
+	}
+	return queryFailed(ctx, env, "", err)
+}
+
+// eachRow calls each for every row of a one-column query until it returns false.
+func eachRow(ctx context.Context, db *sql.DB, query string, each func(value) bool) error {
+	query = trimQuery(query)
+	if !strings.HasPrefix(strings.ToUpper(strings.TrimSpace(query)), "PRAGMA") {
+		// "+v" hides the column's declared type. Given a DATETIME column, the driver
+		// would turn text into a time and lose whether it had a time zone.
+		query = "WITH restoredrill(v) AS (\n" + query + "\n) SELECT +v FROM restoredrill"
+	}
+	rows, err := db.QueryContext(ctx, query)
+	if err != nil {
+		if strings.Contains(err.Error(), "values for 1 columns") {
+			return errColumns
+		}
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var raw any
+		if err := rows.Scan(&raw); err != nil {
+			return err
+		}
+		var v value
+		switch x := raw.(type) {
+		case nil:
+			v.null = true
+		case string:
+			v.text = x
+		case []byte:
+			v.text = string(x)
+		case int64:
+			v.text = strconv.FormatInt(x, 10)
+		case float64:
+			v.text = strconv.FormatFloat(x, 'f', -1, 64)
+		default:
+			v.text = fmt.Sprint(x)
+		}
+		if !each(v) {
+			return nil
+		}
+	}
+	return rows.Err()
+}

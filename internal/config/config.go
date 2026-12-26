@@ -1,0 +1,244 @@
+// Package config reads restoredrill.yaml and recipes, and explains what is wrong with them.
+package config
+
+import (
+	"errors"
+	"fmt"
+	"net/url"
+	"os"
+	"path"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/kinryulabs/restoredrill/internal/model"
+)
+
+const (
+	defaultState   = "~/.local/state/restoredrill"
+	defaultTimeout = time.Hour
+	defaultEvery   = 7 * 24 * time.Hour
+)
+
+// Load reads the config file, fills in defaults, makes paths absolute, and loads
+// every drill's recipe. The error lists every problem found, one per line.
+func Load(file string) (*model.Config, error) {
+	data, err := os.ReadFile(file)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("there is no config file at %s", file)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("cannot read the config file: %w", err)
+	}
+	root, err := parse(data, file)
+	if err != nil {
+		return nil, err
+	}
+	c := &model.Config{}
+	if err := decode(root, c, &walker{problems: &problems{file: file}}); err != nil {
+		return nil, err
+	}
+	abs, err := filepath.Abs(file)
+	if err != nil {
+		return nil, err
+	}
+	base := filepath.Dir(abs)
+	p := &problems{file: file}
+
+	if c.StateDir == "" {
+		c.StateDir = defaultState
+	}
+	fix(p, "state_dir", &c.StateDir, base)
+	if c.WorkDir == "" {
+		c.WorkDir = filepath.Join(c.StateDir, "work")
+	}
+	fix(p, "work_dir", &c.WorkDir, base)
+	// The engine refuses to delete anything closer to the top than this.
+	if strings.Count(filepath.Clean(c.WorkDir), "/") < 2 {
+		p.add("work_dir must be a folder of its own, such as /var/lib/restoredrill, got %q", c.WorkDir)
+	}
+	if c.Engine != "" && c.Engine != "podman" && c.Engine != "docker" {
+		p.add("engine must be podman or docker, or left out to use whichever is installed, got %q", c.Engine)
+	}
+
+	if len(c.Drills) == 0 {
+		p.add("there are no drills. Add at least one under drills")
+	}
+	seen := map[string]bool{}
+	for i := range c.Drills {
+		d := &c.Drills[i]
+		where := fmt.Sprintf("drill %q", d.Name)
+		switch {
+		case d.Name == "":
+			where = fmt.Sprintf("drill number %d", i+1)
+			p.add("%s: it needs a name", where)
+		case !drillName.MatchString(d.Name):
+			p.add("%s: a name may only use small letters, digits and -, such as my-photos", where)
+		case seen[d.Name]:
+			p.add("%s: two drills have this name. Rename one", where)
+		}
+		seen[d.Name] = true
+		d.Timeout = model.Duration(d.Timeout.Or(defaultTimeout))
+		d.Every = model.Duration(d.Every.Or(defaultEvery))
+		validateSource(p, where, &d.Source, base)
+		keepApart(p, where, c, d.Source)
+		if d.Loaded, err = LoadRecipe(d.Recipe, base, d.Vars); err != nil {
+			p.add("%s: %w", where, err)
+		}
+	}
+	for i := range c.Notify {
+		validateNotify(p, fmt.Sprintf("notify number %d", i+1), &c.Notify[i], base)
+	}
+	if err := p.err(); err != nil {
+		return nil, err
+	}
+	return c, nil
+}
+
+var (
+	drillName = regexp.MustCompile(`^[a-z0-9-]+$`)
+	repoKind  = regexp.MustCompile(`^(sftp|rest|s3|b2|azure|gs|swift|rclone):`)
+	hasScheme = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*://`)
+)
+
+// resolvePath expands a leading ~ and makes s absolute, relative to base.
+func resolvePath(s, base string) (string, error) {
+	if s == "~" || strings.HasPrefix(s, "~/") {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", fmt.Errorf("cannot tell what ~ stands for in %q, because HOME is not set. Write the full path", s)
+		}
+		return filepath.Join(home, s[1:]), nil
+	}
+	if strings.HasPrefix(s, "~") {
+		return "", fmt.Errorf("only ~/ is understood, not %q. Write the full path", s)
+	}
+	if !filepath.IsAbs(s) {
+		s = filepath.Join(base, s)
+	}
+	return filepath.Clean(s), nil
+}
+
+func fix(p *problems, where string, s *string, base string) {
+	if *s == "" {
+		return
+	}
+	out, err := resolvePath(*s, base)
+	if err != nil {
+		p.add("%s: %w", where, err)
+		return
+	}
+	*s = out
+}
+
+func validateSource(p *problems, where string, s *model.SourceSpec, base string) {
+	where += ": source"
+	switch s.Type {
+	case "restic":
+		switch {
+		case s.Repo == "":
+			p.add("%s: it needs repo, where the restic repository is", where)
+		case repoKind.MatchString(s.Repo):
+		case hasScheme.MatchString(s.Repo):
+			p.add("%s: repo looks like a web address without a type. For a restic REST server, put rest: in front of it", where)
+		default:
+			s.Repo = strings.TrimPrefix(s.Repo, "local:")
+			fix(p, where+": repo", &s.Repo, base)
+		}
+		if s.PasswordFile == "" {
+			p.add("%s: it needs password_file, a file that holds the repository password", where)
+		}
+		fix(p, where+": password_file", &s.PasswordFile, base)
+		fix(p, where+": env_file", &s.EnvFile, base)
+		if strings.HasPrefix(s.Path, "~") {
+			fix(p, where+": path", &s.Path, base)
+		}
+		if s.Path != "" && !path.IsAbs(s.Path) {
+			p.add("%s: path must be the full path that was backed up, such as /srv/app, got %q", where, s.Path)
+		}
+		for _, inc := range s.Include {
+			if !path.IsAbs(inc) || slices.Contains(strings.Split(inc, "/"), "..") {
+				p.add("%s: include must list full paths as they were backed up, such as /srv/app/data, got %q", where, inc)
+			}
+		}
+		if slices.Contains(s.Tags, "") {
+			p.add("%s: tags has an empty item. Fill it in or remove it", where)
+		}
+	case "dir":
+		if s.Repo != "" || s.PasswordFile != "" || s.EnvFile != "" || s.Host != "" || len(s.Tags) > 0 {
+			p.add("%s: repo, password_file, env_file, host and tags are only for type restic. Remove them, or change the type", where)
+		}
+		if s.Path == "" {
+			p.add("%s: it needs path, the backup folder to test", where)
+		}
+		fix(p, where+": path", &s.Path, base)
+		for _, inc := range s.Include {
+			if !filepath.IsLocal(inc) {
+				p.add("%s: include must list paths inside the backup folder, such as data/photos, without a leading / or \"..\", got %q", where, inc)
+			}
+		}
+	case "":
+		p.add("%s: it needs a type, either restic or dir (a plain folder)", where)
+	default:
+		p.add("%s: type must be restic or dir (a plain folder), got %q", where, s.Type)
+	}
+}
+
+// keepApart refuses settings that would have restoredrill write into a backup, or
+// delete one while clearing its work folder.
+func keepApart(p *problems, where string, c *model.Config, s model.SourceSpec) {
+	backup := s.Path
+	if s.Type == "restic" {
+		backup = s.Repo
+	}
+	if !filepath.IsAbs(backup) {
+		return
+	}
+	for _, own := range [][2]string{{"state_dir", c.StateDir}, {"work_dir", c.WorkDir}} {
+		name, dir := own[0], own[1]
+		if within(dir, backup) {
+			p.add("%s: %s (%s) is inside the backup, which must never be written to. Set %s to a folder somewhere else", where, name, dir, name)
+		}
+	}
+	if within(backup, c.WorkDir) {
+		p.add("%s: the backup is inside work_dir (%s), where things get deleted. Set work_dir to a folder somewhere else", where, c.WorkDir)
+	}
+}
+
+func within(p, dir string) bool {
+	rel, err := filepath.Rel(dir, p)
+	return err == nil && filepath.IsLocal(rel)
+}
+
+func validateNotify(p *problems, where string, n *model.Notify, base string) {
+	if n.On == "" {
+		n.On = "failure"
+	}
+	if n.On != "failure" && n.On != "always" {
+		p.add("%s: on must be failure or always, got %q", where, n.On)
+	}
+	count := 0
+	// The addresses often hold a secret, so messages do not repeat them.
+	for _, dest := range [][2]string{{"webhook", n.Webhook}, {"ntfy", n.Ntfy}} {
+		name, u := dest[0], dest[1]
+		if u == "" {
+			continue
+		}
+		count++
+		if v, err := url.Parse(u); err != nil || (v.Scheme != "http" && v.Scheme != "https") || v.Host == "" {
+			p.add("%s: %s must be a full address starting with https:// or http://", where, name)
+		}
+	}
+	if n.Command != nil {
+		count++
+		command(p, where+": command", n.Command)
+		if len(n.Command) > 0 && strings.ContainsAny(n.Command[0], "~/") {
+			fix(p, where+": command", &n.Command[0], base)
+		}
+	}
+	if count != 1 {
+		p.add("%s: it needs exactly one of webhook, ntfy or command, but has %d. Use a separate entry for each", where, count)
+	}
+}
