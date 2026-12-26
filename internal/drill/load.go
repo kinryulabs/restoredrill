@@ -68,6 +68,7 @@ var (
 	errorLine = regexp.MustCompile(`(?:^|: )(?:error|ERROR|FATAL|PANIC|fatal):|^ERROR \d+`)
 	// The client never got to load anything, or lost the server.
 	noServer = regexp.MustCompile(`(?:FATAL|PANIC):|connection to server|server closed the connection|^ERROR (?:1044|1045|1049|2002|2003|2005|2006|2013)\b`)
+	tooNew   = regexp.MustCompile(`unsupported version \(.*\) in file header`)
 	// Differences between the drill's database server and the real one, not lost data.
 	// Roles are not recreated here; pg_dumpall drops and creates the database it runs in;
 	// newer dumps name settings and psql commands that older servers do not know.
@@ -99,6 +100,8 @@ func judgeLoad(out string) error {
 		switch {
 		case noServer.MatchString(line):
 			return unproven(claim, "The database client could not work with the database server. Check the database and user in the recipe; run with --verbose to see the message.")
+		case tooNew.MatchString(line):
+			return unproven(claim, "The dump was made by a newer database version than the image in this drill. Set the image to the version of the live server.")
 		case harmless.MatchString(line):
 			ignored++
 		case errorLine.MatchString(line):

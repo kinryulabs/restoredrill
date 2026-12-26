@@ -5,6 +5,7 @@ import (
 	"compress/gzip"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -49,6 +50,8 @@ type fakeEngine struct {
 	running   bool
 	stopAfter int // Running answers true this many times, when set
 	startErr  error
+	httpErr   error
+	execWaits bool
 	execOut   string
 	cleanCtx  error
 }
@@ -68,12 +71,19 @@ func (e *fakeEngine) Running(context.Context, string) (bool, error) {
 	}
 	return e.running, nil
 }
-func (e *fakeEngine) Exec(_ context.Context, _ string, argv []string, _ []byte) (string, error) {
+func (e *fakeEngine) Exec(ctx context.Context, _ string, argv []string, _ []byte) (string, error) {
+	if e.execWaits {
+		<-ctx.Done()
+		return "", ctx.Err()
+	}
 	e.log("exec " + argv[0])
 	return e.execOut + "\nexit=0\n", nil
 }
 func (e *fakeEngine) CopyIn(context.Context, string, string, string) error { return nil }
 func (e *fakeEngine) HTTP(context.Context, string, model.HTTPProbe) (int, string, error) {
+	if e.httpErr != nil {
+		return 0, "", e.httpErr
+	}
 	return 200, "ok", nil
 }
 func (e *fakeEngine) Logs(context.Context, string, int) string { return "SECRET app output" }
@@ -330,6 +340,7 @@ func TestJudgeLoad(t *testing.T) {
 		{"pg_restore owners", "pg_restore: error: could not execute query: ERROR:  role \"app\" does not exist\nCommand was: X\npg_restore: warning: errors ignored on restore: 1\n\nexit=1\n", model.Pass},
 		{"pg_restore cut off", "pg_restore: error: could not read from input file: end of file\n\nexit=1\n", model.Fail},
 		{"unexplained status", "\nexit=3\n", model.Error},
+		{"image too old", "pg_restore: error: unsupported version (1.16) in file header\n\nexit=1\n", model.Error},
 		{"notice", "psql:/tmp/x:14: NOTICE:  table \"error\" does not exist, skipping\n\nexit=0\n", model.Pass},
 	}
 	for _, c := range cases {
@@ -401,6 +412,25 @@ func TestAppThatStopsLaterFails(t *testing.T) {
 	res := (&Runner{WorkDir: t.TempDir(), Source: good(), Engine: eng}).Run(context.Background(), appDrill())
 	if res.Status != model.Fail {
 		t.Fatalf("%+v", res)
+	}
+}
+
+func TestReadinessTroubleIsNotBlamedOnTheBackup(t *testing.T) {
+	http := appDrill()
+	http.Loaded.Services[0].Ready = model.Probe{HTTP: &model.HTTPProbe{URL: "http://app/"}, Timeout: model.Duration(time.Millisecond)}
+	for _, c := range []struct {
+		name string
+		d    model.Drill
+		eng  *fakeEngine
+		want model.Status
+	}{
+		{"helper broken", http, &fakeEngine{running: true, httpErr: fmt.Errorf("x: %w", model.ErrEngine)}, model.Error},
+		{"app silent", http, &fakeEngine{running: true, httpErr: errors.New("refused")}, model.Fail},
+		{"slow command", appDrill(), &fakeEngine{running: true, execWaits: true}, model.Error},
+	} {
+		if res := (&Runner{WorkDir: t.TempDir(), Source: good(), Engine: c.eng}).Run(context.Background(), c.d); res.Status != c.want {
+			t.Errorf("%s: %+v", c.name, res)
+		}
 	}
 }
 

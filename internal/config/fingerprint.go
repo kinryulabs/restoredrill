@@ -10,13 +10,13 @@ import (
 	"github.com/kinryulabs/restoredrill/internal/source"
 )
 
-// fingerprint identifies what a drill proves: which backup, and by which recipe.
+// fingerprint identifies what a drill proves: which backup, how fresh, and by which recipe.
 // Where the password is kept does not matter to that.
 func fingerprint(d *model.Drill) (string, error) {
 	sorted := func(list []string) []string { return slices.Sorted(slices.Values(list)) }
 	// Maps are written in key order, so the same drill always gives the same text.
 	text, err := json.Marshal([]any{
-		d.Source.Type, source.WithoutCredentials(d.Source.Repo), d.Source.Host, d.Source.Path,
+		d.Source.Type, source.WithoutCredentials(d.Source.Repo), d.Source.Host, d.Source.Path, d.Source.DatedBy, d.MaxAge,
 		sorted(d.Source.Tags), sorted(d.Source.Include), d.Loaded,
 	})
 	if err != nil {

@@ -2,7 +2,7 @@
 
 Proves your backups work, by restoring them and checking that the app comes back.
 
-On a schedule, it restores your newest backup to a throwaway folder, starts the real app and its database on it in sealed-off containers, checks the data, and deletes everything. You find out today, not on the day the disk dies.
+On a schedule, it restores your newest backup to a throwaway folder, starts the real app and its database on it in sealed-off containers, checks the data, and deletes everything. You find out in time, not on the day the disk dies.
 
 ```
 PASS   vault came back: restored and checked in 14s.
@@ -18,7 +18,7 @@ ERROR  wiki could not be tested: the password in password_file does not open thi
 
 - the database and the files disagree: attachments or photos the database lists were never backed up, or were cut short
 - the database dump is empty, cut off, or does not load
-- the backup job stopped weeks ago and nobody noticed
+- the backup job stopped weeks ago and nobody noticed (for plain folders, see [Limits](#limits))
 - the app does not start on the restored data
 - the disk was not mounted, and you have been backing up an empty folder
 
@@ -84,14 +84,14 @@ With cron, once a night. `--due` skips drills that passed recently:
 30 4 * * *  restoredrill run --due -c /etc/restoredrill.yaml --html /var/lib/restoredrill/status.html
 ```
 
-Exit status: 0 all good, 1 a backup failed or is overdue, 2 could not be tested. A monitor that expects a regular ping is worth having too: no tool can report that it was never started.
+Exit status: 0 all good, 1 a backup failed or is overdue, 2 could not be tested. `notify` reports drills that ran. A run that could not start, because of a mistake in the config or because another one is still going, only shows in the exit status, so have cron or your monitoring watch that too.
 
 ## Safety
 
 - Backups are only read. restic runs with `--no-lock`, and only its `snapshots`, `stats` and `restore` commands are used.
 - The live app is never touched. Containers get the throwaway copy.
 - A restored app holds real passwords and may want to send mail or run jobs. Its network has no way out, and no ports are published. Images are downloaded beforehand.
-- The copy is deleted after every drill, also after a failure or Ctrl-C. After a power cut, the next run clears up, or `restoredrill clean`.
+- The copy is deleted after every drill, also after a failure or Ctrl-C. After a power cut, the next run with the same `work_dir` clears up, or `restoredrill clean`.
 - Results name a few missing files, but never hold file contents, passwords or app output. `--verbose` does print app output.
 
 During a drill your data exists a second time, unencrypted, in `work_dir`. Put that on a disk you trust, with room for the largest restore.
@@ -100,6 +100,8 @@ During a drill your data exists a second time, unencrypted, in `work_dir`. Put t
 
 - Young software. Every built-in recipe was tested against the real app, with good backups and with ones broken on purpose, on rootless podman. **Docker and rootful podman are supported in the code but have not been tested yet.** Reports are welcome.
 - A pass proves what the recipe checks and nothing more.
+- Each container gets at most 2 GB of memory. An app that needs more will fail its drill.
+- A plain folder has no backup date, so its newest file stands in for it. If nothing in it changes for days, name a file your backup job always writes, with `dated_by`.
 - restic and plain folders only. Borg and Kopia are wanted.
 - The image version has to match your live app, and you have to keep it up to date in the config.
 

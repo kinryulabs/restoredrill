@@ -60,5 +60,9 @@ func addressSecrets(repo string) []string {
 	return out
 }
 
+// quotedAddress matches the address in "parse" errors. Go may have cut it, so that
+// looking for the whole password finds nothing.
+var quotedAddress = regexp.MustCompile(`parse "(?:[^"\\]|\\.)*"`)
+
 // quotedPiece matches Go's address errors, which quote the part they stumble over.
 var quotedPiece = regexp.MustCompile(`(invalid (?:URL escape|port|character)) "(?:[^"\\]|\\.)*"`)

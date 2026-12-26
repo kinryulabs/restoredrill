@@ -57,8 +57,12 @@ type SourceSpec struct {
 	EnvFile      string   `yaml:"env_file"` // KEY=VALUE, for cloud credentials
 	Host         string   `yaml:"host"`
 	Tags         []string `yaml:"tags"`
-	Path         string   `yaml:"path"`    // dir: folder to copy. restic: snapshot path filter
-	Include      []string `yaml:"include"` // restore only these paths
+	Path         string   `yaml:"path"` // dir: folder to copy. restic: snapshot path filter
+	// DatedBy, for dir, names a file whose date says when the backup ran, such as a log
+	// the backup job writes. Globs allowed, newest match wins. Without it, the newest
+	// file of all counts, which is wrong when nothing changes for a while.
+	DatedBy string   `yaml:"dated_by"`
+	Include []string `yaml:"include"` // restore only these paths
 }
 
 type Notify struct {

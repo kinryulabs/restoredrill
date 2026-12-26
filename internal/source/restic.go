@@ -179,6 +179,7 @@ func redact(s string, env []string) string {
 			s = strings.ReplaceAll(s, "//"+secret+"@", "//***@")
 		}
 	}
+	s = quotedAddress.ReplaceAllString(s, "parse the address")
 	return quotedPiece.ReplaceAllString(s, "$1")
 }
 

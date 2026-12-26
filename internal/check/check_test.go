@@ -491,8 +491,9 @@ func TestJudgeNewestLimits(t *testing.T) {
 		"2026-03-09 11:59:59":  model.Error, // may be local time
 		"2026-03-08 23:59:59":  model.Fail,  // too old in any zone
 		"2026-03-10T12:09:00Z": model.Pass,  // clocks differ a little
-		"2026-03-10T12:11:00Z": model.Error, // cannot be in this backup
-		"1773144660":           model.Error, // the same moment
+		"2026-03-10T12:11:00Z": model.Pass,  // written during a long backup
+		"1773144660":           model.Pass,  // the same moment
+		"2026-03-11T00:20:00Z": model.Error, // longer than any backup should take
 		"2026-03-10 20:00:00":  model.Pass,  // may be a zone ahead of UTC
 		"2026-03-11 12:00:01":  model.Error,
 		"2099-01-01T00:00:00Z": model.Error, // proves nothing

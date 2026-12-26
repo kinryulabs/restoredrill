@@ -482,7 +482,7 @@ func TestFingerprint(t *testing.T) {
 	}
 	for _, same := range [][]string{
 		{"name: a", "name: b"},
-		{"max_age: 1d", "max_age: 3d, every: 2d, timeout: 5m"},
+		{"max_age: 1d", "max_age: 1d, every: 2d, timeout: 5m"},
 		{"drills:", "notify: [{command: [x]}]\ndrills:"},
 		{"u:pw@", "other:%zz@"},
 		{"u:pw@", ""},

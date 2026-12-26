@@ -168,6 +168,9 @@ func validateSource(p *problems, where string, s *model.SourceSpec, base string)
 				p.add("%s: include must list full paths as they were backed up, such as /srv/app/data, got %q", where, inc)
 			}
 		}
+		if s.DatedBy != "" {
+			p.add("%s: dated_by is only for type dir; restic keeps its own dates. Remove it", where)
+		}
 		if slices.Contains(s.Tags, "") {
 			p.add("%s: tags has an empty item. Fill it in or remove it", where)
 		}
@@ -179,6 +182,9 @@ func validateSource(p *problems, where string, s *model.SourceSpec, base string)
 			p.add("%s: it needs path, the backup folder to test", where)
 		}
 		fix(p, where+": path", &s.Path, base)
+		if s.DatedBy != "" && !filepath.IsLocal(s.DatedBy) {
+			p.add("%s: dated_by must be a file inside the backup folder, such as backup.log, got %q", where, s.DatedBy)
+		}
 		for _, inc := range s.Include {
 			if !filepath.IsLocal(inc) {
 				p.add("%s: include must list paths inside the backup folder, such as data/photos, without a leading / or \"..\", got %q", where, inc)

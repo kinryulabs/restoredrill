@@ -57,8 +57,10 @@ const (
 	// A time without a zone may be local time. Zones run from UTC-12 to UTC+14, so
 	// read as UTC it can look up to 12 hours older than it is.
 	zoneSlack = 12 * time.Hour
-	// A backup cannot hold real activity from later than itself. Clocks differ a
-	// little, and a time without a zone may come from one ahead of UTC.
+	// A snapshot is dated when the backup began, and a long one catches rows written
+	// after that. Nothing real is later than now, give or take a clock. A time without
+	// a zone may come from one ahead of UTC.
+	longBackup     = 12 * time.Hour
 	clockSlack     = 10 * time.Minute
 	zoneAheadSlack = 24 * time.Hour
 )
@@ -72,7 +74,7 @@ func judgeNewest(text string, snapshot time.Time, limit time.Duration) verdict {
 		return unproven("The query did not return a time that restoredrill can read.")
 	}
 	age := snapshot.Sub(t)
-	note, ahead := "", clockSlack
+	note, ahead := "", max(clockSlack, min(longBackup, time.Since(snapshot)+clockSlack))
 	if slack > 0 {
 		ahead = zoneAheadSlack
 		note = " (stored without a time zone, so read as UTC)"

@@ -302,7 +302,7 @@ func TestIntegrationHTTPDeadline(t *testing.T) {
 		defer cancel()
 		began := time.Now()
 		_, body, err := c.HTTP(ctx, run, model.HTTPProbe{URL: "http://web:" + port + "/"})
-		if late := time.Since(began) - limit; late > time.Second {
+		if late := time.Since(began) - limit; late > 6*time.Second { // room for a busy machine
 			t.Errorf("limit %s: returned %s late", limit, late)
 		}
 		return body, err

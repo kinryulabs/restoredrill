@@ -20,10 +20,14 @@ import (
 type dir struct {
 	path    string
 	include []string // clean, relative
+	datedBy string
 }
 
 func newDir(spec model.SourceSpec) (*dir, error) {
-	d := &dir{path: spec.Path}
+	d := &dir{path: spec.Path, datedBy: spec.DatedBy}
+	if d.datedBy != "" && !filepath.IsLocal(d.datedBy) {
+		return nil, fmt.Errorf("dated_by %q must be a path inside the backup folder", d.datedBy)
+	}
 	for _, inc := range spec.Include {
 		if !filepath.IsLocal(inc) {
 			return nil, fmt.Errorf("include %q must be a path inside the backup folder", inc)
@@ -111,6 +115,9 @@ func (d *dir) Latest(ctx context.Context) (model.Snapshot, error) {
 	if err != nil {
 		return model.Snapshot{}, err
 	}
+	if d.datedBy != "" {
+		return d.dated(root)
+	}
 	var newest time.Time
 	err = d.walk(ctx, root, func(_ string, info fs.FileInfo) error {
 		if info.Mode().IsRegular() && info.ModTime().After(newest) {
@@ -123,6 +130,25 @@ func (d *dir) Latest(ctx context.Context) (model.Snapshot, error) {
 	}
 	if newest.IsZero() {
 		return model.Snapshot{}, explain(ErrNoSnapshot, "the backup folder %s has no files in it", d.path)
+	}
+	return model.Snapshot{ID: newest.UTC().Format("20060102T150405Z"), Time: newest}, nil
+}
+
+// dated reads the time of the backup from the file the user named.
+func (d *dir) dated(root string) (model.Snapshot, error) {
+	matches, err := fs.Glob(os.DirFS(root), filepath.Clean(d.datedBy))
+	if err != nil {
+		return model.Snapshot{}, fmt.Errorf("dated_by %q is not a valid pattern", d.datedBy)
+	}
+	var newest time.Time
+	for _, m := range matches {
+		info, err := os.Lstat(filepath.Join(root, m))
+		if err == nil && info.Mode().IsRegular() && info.ModTime().After(newest) {
+			newest = info.ModTime()
+		}
+	}
+	if newest.IsZero() {
+		return model.Snapshot{}, explain(ErrNotInBackup, "the backup has no file %s, which dated_by asks for", d.datedBy)
 	}
 	return model.Snapshot{ID: newest.UTC().Format("20060102T150405Z"), Time: newest}, nil
 }

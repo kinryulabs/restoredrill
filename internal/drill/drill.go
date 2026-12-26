@@ -239,6 +239,9 @@ func (r *Runner) run(ctx context.Context, d model.Drill, runDir string, res *mod
 		age := time.Since(snap.Time)
 		c := model.CheckResult{Name: "The newest backup is recent", Type: "age", Status: model.Pass,
 			Detail: fmt.Sprintf("The newest backup is %s old; the limit is %s.", human(age), human(limit))}
+		if d.Source.Type == "dir" && d.Source.DatedBy == "" {
+			c.Detail = fmt.Sprintf("The newest file in the backup is %s old; the limit is %s. If files can stay unchanged for longer, use dated_by.", human(age), human(limit))
+		}
 		switch {
 		case age < -24*time.Hour:
 			c.Status = model.Error
@@ -440,8 +443,11 @@ func (r *Runner) startService(ctx context.Context, drill string, env *model.Env,
 
 	if err := r.waitReady(ctx, env, svc, id); err != nil {
 		r.logf("--- last output from %s ---\n%s\n---", svc.Name, r.containerLogs(ctx, id))
-		if errors.Is(err, errEngine) {
+		if errors.Is(err, model.ErrEngine) {
 			return unproven(claim, "The container engine had a problem while %s was starting. Run with --verbose to see it.", svc.Name)
+		}
+		if errors.Is(err, errTooSlow) {
+			return unproven(claim, "The readiness command of %s did not finish in time. Raise ready.timeout in the recipe.", svc.Name)
 		}
 		// A service that has seen no restored data yet cannot speak against the backup.
 		if len(svc.Mounts) == 0 && len(env.Services) == 1 {
@@ -467,8 +473,7 @@ func (r *Runner) startService(ctx context.Context, drill string, env *model.Env,
 	return nil
 }
 
-// errEngine means podman or docker had trouble, which says nothing about the backup.
-var errEngine = errors.New("the container engine had a problem")
+var errTooSlow = errors.New("the readiness command did not finish")
 
 func (r *Runner) containerLogs(ctx context.Context, id string) string {
 	if id == "" {
@@ -485,21 +490,30 @@ func (r *Runner) waitReady(ctx context.Context, env *model.Env, svc model.Servic
 		up, err := r.Engine.Running(ctx, id)
 		if err != nil {
 			r.logf("--- %v ---", err)
-			return errEngine
+			return model.ErrEngine
 		}
 		if !up {
 			return errors.New("it stopped by itself")
 		}
-		// One request that hangs must not use up the whole drill.
-		pctx, cancel := context.WithTimeout(ctx, min(probeTimeout, max(time.Until(deadline), time.Second)))
+		// One request that hangs must not use up the whole time. A command may need
+		// longer, and would go on running in the container if it were cut off.
+		limit := max(time.Until(deadline), time.Second)
+		if len(svc.Ready.Exec) == 0 {
+			limit = min(limit, probeTimeout)
+		}
+		pctx, cancel := context.WithTimeout(ctx, limit)
 		last = r.probe(pctx, env.RunID, svc, id)
+		slow := pctx.Err() != nil && len(svc.Ready.Exec) > 0
 		cancel()
+		if slow && ctx.Err() == nil {
+			return errTooSlow
+		}
 		if last == nil {
 			return nil
 		}
 		if time.Now().After(deadline) {
-			if errors.Is(last, errEngine) {
-				return errEngine
+			if errors.Is(last, model.ErrEngine) {
+				return model.ErrEngine
 			}
 			return fmt.Errorf("not ready after %s (%v)", limit, last)
 		}
@@ -516,7 +530,7 @@ func (r *Runner) probe(ctx context.Context, runID string, svc model.Service, id 
 		if _, err := r.Engine.Exec(ctx, id, svc.Ready.Exec, nil); err != nil {
 			if _, ran := model.ExitCode(err); !ran && ctx.Err() == nil {
 				r.logf("--- %v ---", err)
-				return errEngine
+				return model.ErrEngine
 			}
 			return errors.New("its readiness command fails")
 		}
@@ -524,6 +538,10 @@ func (r *Runner) probe(ctx context.Context, runID string, svc model.Service, id 
 	if p := svc.Ready.HTTP; p != nil {
 		status, body, err := r.Engine.HTTP(ctx, runID, *p)
 		if err != nil {
+			if errors.Is(err, model.ErrEngine) && ctx.Err() == nil {
+				r.logf("--- %v ---", err)
+				return model.ErrEngine
+			}
 			return errors.New("it does not answer")
 		}
 		want := p.Status

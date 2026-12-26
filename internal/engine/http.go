@@ -32,7 +32,7 @@ func (c *cli) HTTP(ctx context.Context, runID string, p model.HTTPProbe) (int, s
 	}
 	id, err := c.helper(ctx, runID)
 	if err != nil {
-		return 0, "", fmt.Errorf("http probe helper: %w", err)
+		return 0, "", fmt.Errorf("http probe helper: %w: %w", model.ErrEngine, err)
 	}
 	// Counted from here, since the first probe also starts the helper. Curl gives up
 	// by itself: killing the client would leave it running in the helper.
@@ -55,7 +55,7 @@ func (c *cli) HTTP(ctx context.Context, runID string, p model.HTTPProbe) (int, s
 			c.mu.Lock()
 			delete(c.helpers, runID)
 			c.mu.Unlock()
-			return 0, "", fmt.Errorf("http probe: %w: %v %s", perr, err, tail(errOut, stderrTail))
+			return 0, "", fmt.Errorf("http probe: %w: %w: %v %s", model.ErrEngine, perr, err, tail(errOut, stderrTail))
 		}
 		return 0, "", perr
 	}
