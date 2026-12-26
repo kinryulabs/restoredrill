@@ -1,0 +1,34 @@
+# Design
+
+restoredrill answers one question: if this machine died now, would the app come back?
+
+A drill: find the newest snapshot, check its age and the free disk space, restore it to a
+throwaway folder, start the app and its database on a network with no way out, run the
+checks, record the result, delete everything.
+
+## Rules
+
+1. Never write to a backup, and never touch the live app. Only the throwaway copy is mounted.
+2. A restored app has real credentials in it. It must not reach the internet or the LAN.
+   Images are pulled before the drill network exists. No ports are published.
+3. Always clean up: on success, failure, timeout, Ctrl-C. After a hard kill, the next run or
+   `restoredrill clean` removes what was left, found by label and by run folder.
+4. `fail` means the backup is not good enough. `error` means nothing was proven. Never
+   report `pass` when a check did not run. A recipe with no checks is invalid.
+5. Backups are untrusted input: paths and symlinks must not lead outside the restored tree.
+6. Secrets never appear in output, history, notifications or process arguments.
+
+## Packages
+
+| Package | Job |
+|---|---|
+| `model` | shared types and interfaces |
+| `config` | read YAML strictly, fill `${var}`, validate, built-in recipes |
+| `source` | restic and plain folders |
+| `engine` | podman and docker, through their command lines |
+| `check` | the check types, and safe path lookup in the restored tree |
+| `drill` | runs one drill from start to clean-up |
+| `report` | terminal, JSON, HTML, history, overdue |
+| `notify` | webhook, ntfy, command |
+
+Exit status: 0 all passed, 1 a backup failed or is overdue, 2 a drill could not be carried out.

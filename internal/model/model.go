@@ -1,0 +1,220 @@
+// Package model holds the types and interfaces shared by every other package.
+// It has no logic beyond small helpers, and imports nothing from this module.
+package model
+
+import (
+	"context"
+	"time"
+)
+
+// Status is the outcome of a check or a whole drill.
+type Status string
+
+const (
+	Pass  Status = "pass"  // proven to work
+	Fail  Status = "fail"  // the backup is not good enough
+	Error Status = "error" // the drill could not be carried out; nothing was proven
+)
+
+// Worst returns the more serious of two statuses. Fail outranks Error: a proven
+// problem must not be hidden by an infrastructure one.
+func Worst(a, b Status) Status {
+	rank := map[Status]int{Pass: 0, Error: 1, Fail: 2}
+	if rank[b] > rank[a] {
+		return b
+	}
+	return a
+}
+
+// Config is the user's restoredrill.yaml.
+type Config struct {
+	StateDir string   `yaml:"state_dir"` // history and reports
+	WorkDir  string   `yaml:"work_dir"`  // restores land here, then are deleted
+	Engine   string   `yaml:"engine"`    // podman | docker | "" (auto, podman first)
+	Drills   []Drill  `yaml:"drills"`
+	Notify   []Notify `yaml:"notify"`
+}
+
+type Drill struct {
+	Name    string            `yaml:"name"`
+	Every   Duration          `yaml:"every"`   // overdue after this long without a pass
+	MaxAge  Duration          `yaml:"max_age"` // newest snapshot must be younger
+	Timeout Duration          `yaml:"timeout"`
+	Source  SourceSpec        `yaml:"source"`
+	Recipe  string            `yaml:"recipe"` // built-in name, or path relative to the config file
+	Vars    map[string]string `yaml:"vars"`
+
+	Loaded *Recipe `yaml:"-"` // filled by config: vars substituted, validated
+}
+
+type SourceSpec struct {
+	Type         string   `yaml:"type"` // restic | dir
+	Repo         string   `yaml:"repo"`
+	PasswordFile string   `yaml:"password_file"`
+	EnvFile      string   `yaml:"env_file"` // KEY=VALUE, for cloud credentials
+	Host         string   `yaml:"host"`
+	Tags         []string `yaml:"tags"`
+	Path         string   `yaml:"path"`    // dir: folder to copy. restic: snapshot path filter
+	Include      []string `yaml:"include"` // restore only these paths
+}
+
+type Notify struct {
+	On      string   `yaml:"on"`      // failure (default) | always
+	Webhook string   `yaml:"webhook"` // POST JSON
+	Ntfy    string   `yaml:"ntfy"`    // POST plain text to an ntfy topic URL
+	Command []string `yaml:"command"` // JSON on stdin
+}
+
+// Recipe says how to bring one app back and how to tell that it is really back.
+type Recipe struct {
+	Name        string         `yaml:"name"`
+	Description string         `yaml:"description"`
+	Vars        map[string]Var `yaml:"vars"`
+	Services    []Service      `yaml:"services"` // started in order
+	Checks      []Check        `yaml:"checks"`   // run in order after all services are ready
+}
+
+type Var struct {
+	Help     string `yaml:"help"`
+	Default  string `yaml:"default"`
+	Required bool   `yaml:"required"`
+}
+
+// Service is one throwaway container. Its name is its hostname on the drill network.
+type Service struct {
+	Name    string            `yaml:"name"`
+	Image   string            `yaml:"image"`
+	Command []string          `yaml:"command"`
+	Env     map[string]string `yaml:"env"`
+	User    string            `yaml:"user"`
+	Mounts  []Mount           `yaml:"mounts"`
+	Ready   Probe             `yaml:"ready"`
+	Load    *Load             `yaml:"load"`  // after ready: load a database dump
+	Setup   [][]string        `yaml:"setup"` // after load: commands run in the container
+}
+
+// Mount exposes restored data, writable, to a container. It is always the
+// throwaway copy, never the backup or the live app.
+type Mount struct {
+	From string `yaml:"from"` // path inside the restored tree; globs allowed, newest match wins
+	To   string `yaml:"to"`
+}
+
+type Load struct {
+	Engine   string `yaml:"engine"` // postgres | mysql
+	Dump     string `yaml:"dump"`   // path inside the restored tree; globs allowed, newest match wins
+	Database string `yaml:"database"`
+	User     string `yaml:"user"`
+	Password string `yaml:"password"`
+}
+
+// Probe is repeated until it succeeds or Timeout passes. Set Exec or HTTP.
+type Probe struct {
+	Exec    []string   `yaml:"exec"` // exit status 0
+	HTTP    *HTTPProbe `yaml:"http"`
+	Timeout Duration   `yaml:"timeout"`
+}
+
+type HTTPProbe struct {
+	URL      string            `yaml:"url"` // host is the service name
+	Headers  map[string]string `yaml:"headers"`
+	Status   int               `yaml:"status"` // default 200
+	Contains string            `yaml:"contains"`
+}
+
+// Check is one claim about the restored app. Type decides which fields apply.
+type Check struct {
+	Type string `yaml:"type"` // files | sqlite | sql | http | exec | files_match
+	Name string `yaml:"name"` // plain-language claim, shown in reports
+
+	// files: Path exists; MinFiles / MinBytes / Newest apply to what is under it.
+	Path     string   `yaml:"path"`
+	MinFiles int      `yaml:"min_files"`
+	MinBytes int64    `yaml:"min_bytes"`
+	Newest   Duration `yaml:"newest"` // newest file (or, for sql/sqlite, the returned time) is within this of the snapshot time
+
+	// sqlite (Path is the database; integrity is always checked first) and
+	// sql (Service + Load credentials of that service).
+	Service string `yaml:"service"`
+	Query   string `yaml:"query"` // one row, one column, except files_match
+	Min     *int64 `yaml:"min"`   // result, as an integer, is at least this
+
+	// http, exec
+	HTTP    *HTTPProbe `yaml:"http"`
+	Command []string   `yaml:"command"` // exec: run in Service, exit status 0
+
+	// files_match: Query (against Service, or the SQLite file at Path) returns one
+	// file path per row. Each, after StripPrefix, must exist under Root.
+	Root        string `yaml:"root"`
+	StripPrefix string `yaml:"strip_prefix"`
+	MaxMissing  int    `yaml:"max_missing"`
+}
+
+// Snapshot identifies what was restored.
+type Snapshot struct {
+	ID   string    `json:"id"`
+	Time time.Time `json:"time"`
+}
+
+// Source reads backups. Implementations must never write to the backup.
+type Source interface {
+	Latest(ctx context.Context) (Snapshot, error)
+	// Size estimates restored bytes, for the disk space check. 0 means unknown.
+	Size(ctx context.Context, s Snapshot) (int64, error)
+	// Restore writes the snapshot's tree under dest, so that a file backed up as
+	// /srv/app/x lands at dest/srv/app/x (dir: relative to Path).
+	Restore(ctx context.Context, s Snapshot, dest string) error
+}
+
+// Engine runs throwaway containers. Everything it creates carries the run ID as
+// a label, so Cleanup can remove it even after a crash.
+type Engine interface {
+	Name() string
+	// Start creates the run's isolated network when needed (no route out) and starts svc.
+	// binds maps absolute host path to container path.
+	Start(ctx context.Context, runID string, svc Service, binds map[string]string) (containerID string, err error)
+	Running(ctx context.Context, containerID string) (bool, error)
+	Exec(ctx context.Context, containerID string, argv []string, stdin []byte) (stdout string, err error)
+	// CopyIn places a host file inside the container.
+	CopyIn(ctx context.Context, containerID, hostPath, containerPath string) error
+	// HTTP makes a GET from inside the run's network, using a helper container.
+	HTTP(ctx context.Context, runID string, p HTTPProbe) (status int, body string, err error)
+	Logs(ctx context.Context, containerID string, lines int) string
+	// Pull fetches an image if missing. It is the only step that uses the network.
+	Pull(ctx context.Context, image string) error
+	// Cleanup removes containers, volumes and network of runID ("" = every stale run).
+	Cleanup(ctx context.Context, runID string) error
+	// RemoveTree deletes a restored tree, including files owned by container users.
+	RemoveTree(ctx context.Context, dir string) error
+}
+
+// Env is what checks get to work with.
+type Env struct {
+	RunID      string
+	Root       string // restored tree on the host
+	Snapshot   Snapshot
+	Engine     Engine
+	Services   map[string]Service
+	Containers map[string]string // service name -> container ID
+}
+
+type CheckResult struct {
+	Name    string  `json:"name"`
+	Type    string  `json:"type"`
+	Status  Status  `json:"status"`
+	Detail  string  `json:"detail"` // plain language; never file contents or secrets
+	Seconds float64 `json:"seconds"`
+}
+
+type Result struct {
+	Drill          string        `json:"drill"`
+	RunID          string        `json:"run_id"`
+	Status         Status        `json:"status"`
+	Summary        string        `json:"summary"` // one plain sentence
+	Snapshot       Snapshot      `json:"snapshot"`
+	Started        time.Time     `json:"started"`
+	Seconds        float64       `json:"seconds"`
+	RestoreSeconds float64       `json:"restore_seconds"`
+	RestoredBytes  int64         `json:"restored_bytes"`
+	Checks         []CheckResult `json:"checks"`
+}

@@ -1,0 +1,5 @@
+/restoredrill
+/dist/
+/bin/
+*.test
+.env
