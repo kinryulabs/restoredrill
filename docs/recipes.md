@@ -76,6 +76,24 @@ Checks that the dump loads with its extensions, is recent and holds accounts; th
 - Machine learning is not started, and neither are Immich's background jobs.
 - Not checked: profile pictures, and the sidecar files with edited details, which are in the database as well.
 
+### forgejo
+
+```yaml
+recipe: forgejo
+vars:
+  data: srv/forgejo        # mounted at /data; holds git and gitea
+  version: 17.0.5
+```
+
+Checks that the database is undamaged, has users and was in use shortly before the backup; that every repository is there, undamaged by `git fsck`, and at the commits the database knows; that attachments, LFS files and packages are there with the right size; and that Forgejo runs on the data.
+
+- For the default SQLite database and the normal image only, not the rootless one, whose folders are laid out differently.
+- Stopping Forgejo during the backup is safest. If you copy the folder while it runs, include `gitea.db-wal`: the newest changes are in there. For a backup made while people push, raise `max_branches_off` a little.
+- If the drill reports branches that disagree although nobody pushed, Forgejo's own list may be out of date. Under *Site administration*, run "Sync missed branches from Git data to database".
+- `git fsck` reads every object. With many large repositories, raise `timeout` in the drill.
+- Commits that `git fsck` finds oddly written are accepted, as old projects have them.
+- Not checked: avatars, the files of Actions, and storage moved elsewhere in `app.ini`, such as S3. For attachments, LFS files or packages kept elsewhere the check fails.
+
 ### postgres
 
 ```yaml
