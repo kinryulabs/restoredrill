@@ -54,6 +54,23 @@ Checks that the dump loads, is recent and holds accounts; that every file the da
 - `dump_age` is used twice: for the time the dump was written, and for the last background job recorded in it. That second one finds a fresh dump of an old database. If your background jobs only run when somebody opens a page (the AJAX setting), raise it.
 - Not checked: files in the trash, old versions, group folders, external storage, and object storage as the main storage. With server-side encryption, the keys must be in the backup too: `data/files_encryption` and the folder of the same name in each user's folder.
 
+### nextcloud-mysql
+
+As `nextcloud`, for MariaDB and MySQL:
+
+```yaml
+recipe: nextcloud-mysql
+vars:
+  html: srv/nextcloud/html
+  data: srv/nextcloud/html/data
+  dump: srv/nextcloud/dump-*.sql
+  version: 34.0.7
+  image: docker.io/library/mariadb:11.8.10
+```
+
+- Make the dump with `mariadb-dump` or `mysqldump`, with `--single-transaction --default-character-set=utf8mb4`, as the manual says. Without the second, file names with emoji can get lost.
+- For MySQL, set `image`: dumps of one are not made for the other.
+
 ### immich
 
 ```yaml

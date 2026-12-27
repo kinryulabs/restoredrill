@@ -204,7 +204,7 @@ func listRecipes(names []string, out io.Writer) (int, error) {
 	}
 	if len(names) == 0 {
 		for _, r := range all {
-			fmt.Fprintf(out, "%-14s %s\n", r.Name, r.Description)
+			fmt.Fprintf(out, "%-15s %s\n", r.Name, r.Description)
 		}
 		return 0, nil
 	}

@@ -77,7 +77,7 @@ notify:
 | Recipe | Proves |
 |---|---|
 | `vaultwarden` | users and items are there, every attachment is there in full, the server runs on the data |
-| `nextcloud` | with PostgreSQL: the dump loads, every file users stored is there in full, Nextcloud starts |
+| `nextcloud`, `nextcloud-mysql` | with PostgreSQL, or MariaDB and MySQL: the dump loads, every file users stored is there in full, Nextcloud starts |
 | `immich` | the dump loads, every original photo and video is there and matches its checksum, the server starts |
 | `forgejo` | with SQLite: every repository is there, undamaged and at the commit the database knows, attachments and packages are complete, the server runs |
 | `paperless` | with PostgreSQL: the dump loads, every document is there and matches its checksum, the server starts |
