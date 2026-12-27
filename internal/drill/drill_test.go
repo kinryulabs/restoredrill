@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -52,6 +53,7 @@ type fakeEngine struct {
 	startErr  error
 	httpErr   error
 	execWaits bool
+	oom       bool
 	execOut   string
 	cleanCtx  error
 }
@@ -71,6 +73,7 @@ func (e *fakeEngine) Running(context.Context, string) (bool, error) {
 	}
 	return e.running, nil
 }
+func (e *fakeEngine) OutOfMemory(context.Context, string) bool { return e.oom }
 func (e *fakeEngine) Exec(ctx context.Context, _ string, argv []string, _ []byte) (string, error) {
 	if e.execWaits {
 		<-ctx.Done()
@@ -273,6 +276,68 @@ func gz(s string) string {
 	return b.String()
 }
 
+func pack(t *testing.T, tool, s string) string {
+	t.Helper()
+	cmd := exec.Command(tool, "--stdout")
+	cmd.Stdin = strings.NewReader(s)
+	out, err := cmd.Output()
+	if err != nil {
+		t.Skipf("%s: %v", tool, err)
+	}
+	return string(out)
+}
+
+func TestShrunk(t *testing.T) {
+	size := func(files, bytes int64) *model.Result {
+		return &model.Result{RestoredFiles: files, RestoredBytes: bytes}
+	}
+	pct := func(n int64) *int64 { return &n }
+	for _, c := range []struct {
+		name        string
+		before, now *model.Result
+		limit       *int64
+		want        model.Status // "" for no check
+	}{
+		{"first drill", nil, size(1, 1), nil, ""},
+		{"same", size(100, 5e6), size(100, 5e6), nil, model.Pass},
+		{"grown", size(100, 5e6), size(900, 5e9), nil, model.Pass},
+		{"a little less", size(100, 5e6), size(90, 3e6), nil, model.Pass},
+		{"far fewer bytes", size(100, 5e6), size(100, 2e6), nil, model.Fail},
+		{"far fewer files", size(100, 5e6), size(40, 5e6), nil, model.Fail},
+		{"tiny", size(3, 5000), size(1, 10), nil, model.Pass},
+		{"stricter", size(100, 5e6), size(90, 5e6), pct(5), model.Fail},
+		{"switched off", size(100, 5e6), size(0, 0), pct(100), ""},
+	} {
+		got, ok := shrunk(model.Drill{MaxShrink: c.limit}, c.before, c.now)
+		if got.Status != c.want || ok != (c.want != "") {
+			t.Errorf("%s: %q %v: %s", c.name, got.Status, ok, got.Detail)
+		}
+	}
+}
+
+// An app that needs more memory than it gets says nothing about the backup.
+func TestOutOfMemoryIsNotTheBackup(t *testing.T) {
+	d := appDrill()
+	for _, e := range []*fakeEngine{{oom: true}, {oom: true, running: true, stopAfter: 1}} {
+		res := (&Runner{WorkDir: t.TempDir(), Source: good(), Engine: e}).Run(context.Background(), d)
+		if res.Status != model.Error || !strings.Contains(res.Summary, "memory") {
+			t.Errorf("%s: %s", res.Status, res.Summary)
+		}
+	}
+}
+
+func TestProgressOfLongRestore(t *testing.T) {
+	defer func(d time.Duration) { watchEvery = d }(watchEvery)
+	watchEvery = 5 * time.Millisecond
+	src := good()
+	src.onRestore = func() { time.Sleep(60 * time.Millisecond) }
+	var steps bytes.Buffer
+	(&Runner{WorkDir: t.TempDir(), Source: src, Engine: &fakeEngine{running: true}, Steps: &steps}).Run(context.Background(), appDrill())
+	if !strings.Contains(steps.String(), "still restoring") {
+		t.Errorf("no progress in:\n%s", steps.String())
+	}
+}
+
 func TestUnpack(t *testing.T) {
 	filler := strings.Repeat("INSERT INTO t VALUES (1);\n", 5000)
 	pg := "--\n-- PostgreSQL database dump\n--\n" + filler
@@ -294,7 +359,11 @@ func TestUnpack(t *testing.T) {
 		{"custom", "PGDMPxyz", 1 << 30, true, model.Pass},
 		{"empty", "", 1 << 30, false, model.Fail},
 		{"empty gzip", gz(""), 1 << 30, false, model.Fail},
-		{"zstd", "\x28\xb5\x2f\xfdxxxx", 1 << 30, false, model.Error},
+		{"zstd", pack(t, "zstd", whole), 1 << 30, false, model.Pass},
+		{"xz", pack(t, "xz", whole), 1 << 30, false, model.Pass},
+		{"zstd of a cut-off dump", pack(t, "zstd", pg), 1 << 30, false, model.Fail},
+		{"cut-off zstd", pack(t, "zstd", whole)[:40], 1 << 30, false, model.Fail},
+		{"too big zstd", pack(t, "zstd", whole), 100, false, model.Error},
 		{"tar", strings.Repeat("x", 257) + "ustar" + strings.Repeat("x", 500), 1 << 30, false, model.Error},
 		{"too big", gz(whole), 100, false, model.Error},
 	}
@@ -305,7 +374,7 @@ func TestUnpack(t *testing.T) {
 			if err := os.WriteFile(src, []byte(c.body), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			custom, err := unpack(context.Background(), src, filepath.Join(dir, "dst"), c.limit)
+			d, err := unpack(context.Background(), src, filepath.Join(dir, "dst"), c.limit)
 			got := model.Pass
 			var o *outcome
 			if errors.As(err, &o) {
@@ -313,8 +382,8 @@ func TestUnpack(t *testing.T) {
 			} else if err != nil {
 				t.Fatal(err)
 			}
-			if got != c.want || custom != c.custom {
-				t.Fatalf("got %s custom=%v (%v)", got, custom, err)
+			if got != c.want || d.custom != c.custom {
+				t.Fatalf("got %s custom=%v (%v)", got, d.custom, err)
 			}
 		})
 	}
@@ -324,31 +393,39 @@ func TestJudgeLoad(t *testing.T) {
 	cases := []struct {
 		name, out string
 		want      model.Status
+		version   string
 	}{
-		{"clean", "\nexit=0\n", model.Pass},
-		{"client missing", "sh: psql: not found\n\nexit=127\n", model.Error},
-		{"killed", "\nexit=137\n", model.Error},
-		{"no status", "", model.Error},
-		{"wrong database", "psql: error: connection to server on socket failed: FATAL:  database \"app\" does not exist\n\nexit=2\n", model.Error},
-		{"wrong role", "psql: error: FATAL:  role \"app\" does not exist\n\nexit=2\n", model.Error},
-		{"mysql wrong database", "ERROR 1049 (42000): Unknown database 'x'\n\nexit=1\n", model.Error},
-		{"mysql bad row", "ERROR 1062 (23000) at line 9: Duplicate entry 'secret' for key 'x'\n\nexit=1\n", model.Fail},
-		{"owner missing", "psql:/tmp/x:12: ERROR:  role \"app\" does not exist\n\nexit=0\n", model.Pass},
-		{"newer dump", "psql:/tmp/x:5: error: invalid command \\restrict\npsql:/tmp/x:9: ERROR:  unrecognized configuration parameter \"transaction_timeout\"\n\nexit=0\n", model.Pass},
-		{"table missing", "psql:/tmp/x:12: ERROR:  relation \"secret\" does not exist\n\nexit=0\n", model.Fail},
-		{"harmless text inside another error", "psql:/tmp/x:1: ERROR:  invalid input: \"role \"a\" does not exist\"\n\nexit=0\n", model.Fail},
-		{"pg_restore owners", "pg_restore: error: could not execute query: ERROR:  role \"app\" does not exist\nCommand was: X\npg_restore: warning: errors ignored on restore: 1\n\nexit=1\n", model.Pass},
-		{"pg_restore cut off", "pg_restore: error: could not read from input file: end of file\n\nexit=1\n", model.Fail},
-		{"unexplained status", "\nexit=3\n", model.Error},
-		{"image too old", "pg_restore: error: unsupported version (1.16) in file header\n\nexit=1\n", model.Error},
-		{"notice", "psql:/tmp/x:14: NOTICE:  table \"error\" does not exist, skipping\n\nexit=0\n", model.Pass},
+		{name: "extension missing", out: "ERROR:  extension \"vector\" is not available\nERROR:  type \"vector\" does not exist\n\nexit=0\n", want: model.Error},
+		{name: "older image, errors", out: "server=16.4 (Debian)\nERROR:  syntax error at or near \"NEW\"\n\nexit=0\n", want: model.Error, version: "18"},
+		{name: "older image, clean", out: "server=16.4\n\nexit=0\n", want: model.Pass, version: "18"},
+		{name: "same image, errors", out: "server=18.1\nERROR:  syntax error at or near \"NEW\"\n\nexit=0\n", want: model.Fail, version: "18"},
+		{name: "custom from newer", out: "server=16.4\n;     Dumped from database version: 18.7\npg_restore: error: could not execute query: ERROR:  oops\n\nexit=1\n", want: model.Error},
+		{name: "unknown parameter", out: "server=18.1\nERROR:  unrecognized parameter \"pg_attver\"\n\nexit=0\n", want: model.Error, version: "18"},
+		{name: "unknown parameter and a real error", out: "server=18.1\nERROR:  unrecognized parameter \"pg_attver\"\nERROR:  relation \"x\" does not exist\n\nexit=0\n", want: model.Fail, version: "18"},
+		{"clean", "\nexit=0\n", model.Pass, ""},
+		{"client missing", "sh: psql: not found\n\nexit=127\n", model.Error, ""},
+		{"killed", "\nexit=137\n", model.Error, ""},
+		{"no status", "", model.Error, ""},
+		{"wrong database", "psql: error: connection to server on socket failed: FATAL:  database \"app\" does not exist\n\nexit=2\n", model.Error, ""},
+		{"wrong role", "psql: error: FATAL:  role \"app\" does not exist\n\nexit=2\n", model.Error, ""},
+		{"mysql wrong database", "ERROR 1049 (42000): Unknown database 'x'\n\nexit=1\n", model.Error, ""},
+		{"mysql bad row", "ERROR 1062 (23000) at line 9: Duplicate entry 'secret' for key 'x'\n\nexit=1\n", model.Fail, ""},
+		{"owner missing", "psql:/tmp/x:12: ERROR:  role \"app\" does not exist\n\nexit=0\n", model.Pass, ""},
+		{"newer dump", "psql:/tmp/x:5: error: invalid command \\restrict\npsql:/tmp/x:9: ERROR:  unrecognized configuration parameter \"transaction_timeout\"\n\nexit=0\n", model.Pass, ""},
+		{"table missing", "psql:/tmp/x:12: ERROR:  relation \"secret\" does not exist\n\nexit=0\n", model.Fail, ""},
+		{"harmless text inside another error", "psql:/tmp/x:1: ERROR:  invalid input: \"role \"a\" does not exist\"\n\nexit=0\n", model.Fail, ""},
+		{"pg_restore owners", "pg_restore: error: could not execute query: ERROR:  role \"app\" does not exist\nCommand was: X\npg_restore: warning: errors ignored on restore: 1\n\nexit=1\n", model.Pass, ""},
+		{"pg_restore cut off", "pg_restore: error: could not read from input file: end of file\n\nexit=1\n", model.Fail, ""},
+		{"unexplained status", "\nexit=3\n", model.Error, ""},
+		{"image too old", "pg_restore: error: unsupported version (1.16) in file header\n\nexit=1\n", model.Error, ""},
+		{"notice", "psql:/tmp/x:14: NOTICE:  table \"error\" does not exist, skipping\n\nexit=0\n", model.Pass, ""},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			if got := statusOf(t, judgeLoad(c.out)); got != c.want {
+			if got := statusOf(t, judgeLoad(c.out, c.version)); got != c.want {
 				t.Fatalf("got %s, want %s", got, c.want)
 			}
-			if err := judgeLoad(c.out); err != nil && strings.Contains(err.Error(), "secret") {
+			if err := judgeLoad(c.out, c.version); err != nil && strings.Contains(err.Error(), "secret") {
 				t.Fatalf("row contents leaked: %v", err)
 			}
 		})

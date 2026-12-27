@@ -37,14 +37,17 @@ Usage:
   undisaster run [drill ...]       run all drills, or the ones named
   undisaster status                when each backup was last proven to restore
   undisaster clean                 remove leftovers of interrupted drills
+  undisaster selftest              prove that undisaster notices broken backups
   undisaster version
 
 Options:
   -c, --config FILE   config file (default undisaster.yaml)
   --json              print JSON (run, status)
-  --verbose           show progress and app output (run); it may contain private data
+  --verbose           show every step and app output (run); it may contain private data
   --due               run only drills that are due (run)
+  --accept-shrink     let the backup be much smaller than last time, once (run)
   --html FILE         also write a status page (run, status)
+  --metrics FILE      also write metrics for Prometheus (run, status)
 
 Exit status: 0 all good, 1 a backup failed or is overdue, 2 could not be tested.
 `
@@ -71,8 +74,8 @@ drills:
 `
 
 type options struct {
-	config, html       string
-	json, verbose, due bool
+	config, html, metrics      string
+	json, verbose, due, shrink bool
 }
 
 func main() {
@@ -98,6 +101,8 @@ func dispatch(ctx context.Context, args []string, stdout, stderr io.Writer) (int
 	fs.StringVar(&o.config, "config", "undisaster.yaml", "")
 	fs.StringVar(&o.config, "c", "undisaster.yaml", "")
 	fs.StringVar(&o.html, "html", "", "")
+	fs.StringVar(&o.metrics, "metrics", "", "")
+	fs.BoolVar(&o.shrink, "accept-shrink", false, "")
 	fs.BoolVar(&o.json, "json", false, "")
 	fs.BoolVar(&o.verbose, "verbose", false, "")
 	fs.BoolVar(&o.due, "due", false, "")
@@ -123,6 +128,8 @@ func dispatch(ctx context.Context, args []string, stdout, stderr io.Writer) (int
 	case "version", "--version":
 		fmt.Fprintln(stdout, version)
 		return 0, nil
+	case "selftest":
+		return selftest(ctx, stdout)
 	case "init":
 		return initConfig(o.config, stdout)
 	case "recipes":
@@ -144,7 +151,15 @@ func dispatch(ctx context.Context, args []string, stdout, stderr io.Writer) (int
 		fmt.Fprintf(stdout, "%s is valid: %d drills.\n", o.config, len(cfg.Drills))
 		return 0, nil
 	case "run":
-		return run(ctx, cfg, o, names, stdout, stderr)
+		code, err := run(ctx, cfg, o, names, stdout, stderr)
+		// Without a ping the monitor raises the alarm by itself. That is right when
+		// another run is still going, and for a drill started by hand.
+		if len(names) == 0 && !errors.Is(err, drill.ErrRunning) {
+			if err := notify.Ping(context.WithoutCancel(ctx), cfg.Notify, code == 0 && err == nil); err != nil {
+				fmt.Fprintln(stderr, "undisaster: could not send a notification:", err)
+			}
+		}
+		return code, err
 	case "clean":
 		return clean(ctx, cfg, stdout)
 	}
@@ -224,14 +239,16 @@ func run(ctx context.Context, cfg *model.Config, o options, names []string, stdo
 			drills = append(drills, cfg.Drills[i])
 		}
 	}
+	states, err := report.Status(cfg, time.Now())
+	if err != nil {
+		return 2, err
+	}
+	stateOf := func(d model.Drill) report.State {
+		return states[slices.IndexFunc(states, func(s report.State) bool { return s.Drill.Name == d.Name })]
+	}
 	if o.due {
-		states, err := report.Status(cfg, time.Now())
-		if err != nil {
-			return 2, err
-		}
 		drills = slices.DeleteFunc(slices.Clone(drills), func(d model.Drill) bool {
-			i := slices.IndexFunc(states, func(s report.State) bool { return s.Drill.Name == d.Name })
-			return i >= 0 && !isDue(states[i], time.Now())
+			return !isDue(stateOf(d), time.Now())
 		})
 	}
 
@@ -251,9 +268,11 @@ func run(ctx context.Context, cfg *model.Config, o options, names []string, stdo
 		fmt.Fprintln(stderr, "undisaster: could not clear an earlier run:", err)
 	}
 
-	var progress io.Writer
+	var steps, output io.Writer
 	if o.verbose {
-		progress = stderr
+		steps, output = stderr, stderr
+	} else if isTerminal(stderr) {
+		steps = stderr
 	}
 	code := 0
 	results := []model.Result{}
@@ -266,7 +285,10 @@ func run(ctx context.Context, cfg *model.Config, o options, names []string, stdo
 		if src, err := source.New(d.Source); err != nil {
 			res = model.Result{Drill: d.Name, Fingerprint: d.Fingerprint, Started: time.Now(), Status: model.Error, Summary: d.Name + " could not be tested: " + err.Error()}
 		} else {
-			r := &drill.Runner{WorkDir: cfg.WorkDir, Source: src, Log: progress}
+			r := &drill.Runner{WorkDir: cfg.WorkDir, Source: src, Steps: steps, Log: output}
+			if !o.shrink {
+				r.Before = stateOf(d).LastPass
+			}
 			if eng != nil {
 				r.Engine, r.Helpers = eng, engine.HelperImages()
 			}
@@ -290,16 +312,28 @@ func run(ctx context.Context, cfg *model.Config, o options, names []string, stdo
 			return 2, err
 		}
 	}
-	if o.html != "" {
+	if o.html != "" || o.metrics != "" {
 		states, err := report.Status(cfg, time.Now())
 		if err != nil {
 			return 2, err
 		}
-		if err := writeHTML(o.html, states); err != nil {
+		if err := writePages(o, states); err != nil {
 			return 2, err
 		}
 	}
 	return code, nil
+}
+
+func writePages(o options, states []report.State) error {
+	var errs []error
+	if o.html != "" {
+		errs = append(errs, writeFile(o.html, 0o600, func(w io.Writer) error { return report.HTML(w, states, time.Now()) }))
+	}
+	if o.metrics != "" {
+		// Prometheus runs as another user. The metrics name drills, and nothing in them.
+		errs = append(errs, writeFile(o.metrics, 0o644, func(w io.Writer) error { return report.Metrics(w, states, time.Now()) }))
+	}
+	return errors.Join(errs...)
 }
 
 // isDue leaves a little slack, so a daily timer does not skip every other day.
@@ -328,10 +362,8 @@ func status(cfg *model.Config, o options, stdout io.Writer) (int, error) {
 	if err != nil {
 		return 2, err
 	}
-	if o.html != "" {
-		if err := writeHTML(o.html, states); err != nil {
-			return 2, err
-		}
+	if err := writePages(o, states); err != nil {
+		return 2, err
 	}
 	if o.json {
 		type row struct {
@@ -392,17 +424,17 @@ func writeJSON(w io.Writer, v any) error {
 	return e.Encode(v)
 }
 
-func writeHTML(path string, states []report.State) error {
-	f, err := os.CreateTemp(filepath.Dir(path), ".undisaster-*.html")
+func writeFile(path string, mode os.FileMode, write func(io.Writer) error) error {
+	f, err := os.CreateTemp(filepath.Dir(path), ".undisaster-*")
 	if err != nil {
 		return err
 	}
 	defer os.Remove(f.Name())
-	// Private by default, since it can name files. A page made readable stays readable.
+	// A page made readable for others stays readable.
 	if old, err := os.Stat(path); err == nil && old.Mode().IsRegular() {
-		_ = f.Chmod(old.Mode().Perm())
+		mode = old.Mode().Perm()
 	}
-	if err := errors.Join(report.HTML(f, states, time.Now()), f.Close()); err != nil {
+	if err := errors.Join(f.Chmod(mode), write(f), f.Close()); err != nil {
 		return err
 	}
 	return os.Rename(f.Name(), path)

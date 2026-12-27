@@ -141,7 +141,7 @@ func TestLoadErrors(t *testing.T) {
 		"no name":         {"drills: [{" + src + "}]\n", []string{"drill number 1", "name"}},
 		"bad name":        {"drills: [{name: My App, " + src + "}]\n", []string{"small letters"}},
 		"same name":       {"drills: [{name: a, " + src + "}, {name: a, " + src + "}]\n", []string{"two drills"}},
-		"no source type":  {drill("source: {path: /b}, recipe: tiny"), []string{"restic or dir"}},
+		"no source type":  {drill("source: {path: /b}, recipe: tiny"), []string{"it needs a type"}},
 		"bad source type": {drill("source: {type: borg}, recipe: tiny"), []string{"borg"}},
 		"dir no path":     {drill("source: {type: dir}, recipe: tiny"), []string{"needs path"}},
 		"dir with repo":   {drill("source: {type: dir, path: /b, repo: /r}, recipe: tiny"), []string{"only for type restic"}},
@@ -162,7 +162,7 @@ func TestLoadErrors(t *testing.T) {
 		"notify two":      {drill(src) + "notify: [{ntfy: 'https://h/t', command: [x]}]\n", []string{"exactly one", "has 2"}},
 		"notify on":       {drill(src) + "notify: [{on: never, command: [x]}]\n", []string{"failure or always"}},
 		"notify command":  {drill(src) + "notify: [{command: []}]\n", []string{"needs a command"}},
-		"several at once": {"engine: lxc\ndrills: [{name: a}]\n", []string{"engine", "restic or dir", "no recipe"}},
+		"several at once": {"engine: lxc\ndrills: [{name: a}]\n", []string{"engine", "it needs a type", "no recipe"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := Load(write(t, t.TempDir(), "c.yaml", tc.yaml))

@@ -39,7 +39,10 @@ type Runner struct {
 	Source  model.Source
 	Engine  model.Engine
 	Helpers []string  // images the engine needs for itself
-	Log     io.Writer // progress and container logs; may contain app output, so it is never stored
+	Steps   io.Writer // what is going on, one line per step
+	// Before is the last result that passed, which the size of this one is compared with.
+	Before *model.Result
+	Log    io.Writer // container logs; they may contain app output, so they are never stored
 }
 
 func (r *Runner) logf(format string, a ...any) {
@@ -47,6 +50,15 @@ func (r *Runner) logf(format string, a ...any) {
 		fmt.Fprintln(r.Log, engine.Clean(fmt.Sprintf(format, a...)))
 	}
 }
+
+func (r *Runner) stepf(format string, a ...any) {
+	if r.Steps != nil {
+		fmt.Fprintln(r.Steps, engine.Clean(fmt.Sprintf(format, a...)))
+	}
+}
+
+// ErrRunning means that another undisaster holds the lock.
+var ErrRunning = errors.New("another undisaster is already running")
 
 // Lock takes the work folder for this process, so that clearing stale runs can
 // never remove a drill that is still going. The engine's scope is tied to the same folder.
@@ -60,7 +72,7 @@ func Lock(workDir string) (unlock func(), err error) {
 	}
 	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		f.Close()
-		return nil, errors.New("another undisaster is already running")
+		return nil, ErrRunning
 	}
 	return func() { f.Close() }, nil
 }
@@ -195,9 +207,12 @@ func summary(res model.Result) string {
 	case model.Pass:
 		return fmt.Sprintf("%s came back: restored and checked in %s.", res.Drill, time.Duration(res.Seconds*float64(time.Second)).Round(time.Second))
 	case model.Fail:
-		for _, c := range res.Checks {
-			if c.Status == model.Fail {
-				return fmt.Sprintf("%s would not fully come back: %s (Check: %s)", res.Drill, c.Detail, c.Name)
+		// That the backup shrank says less than what is missing from it.
+		for _, shrink := range []bool{false, true} {
+			for _, c := range res.Checks {
+				if c.Status == model.Fail && (c.Type == "shrink") == shrink {
+					return fmt.Sprintf("%s would not fully come back: %s (Check: %s)", res.Drill, c.Detail, c.Name)
+				}
 			}
 		}
 	}
@@ -229,7 +244,7 @@ func (r *Runner) run(ctx context.Context, d model.Drill, runDir string, res *mod
 		return unproven("The app started", "This recipe starts containers, and neither podman nor docker was found.")
 	}
 
-	r.logf("%s: looking for the newest snapshot", d.Name)
+	r.stepf("%s: looking for the newest snapshot", d.Name)
 	snap, err := r.Source.Latest(ctx)
 	if err != nil {
 		return sourceError("The backup can be opened", "", err)
@@ -272,7 +287,7 @@ func (r *Runner) run(ctx context.Context, d model.Drill, runDir string, res *mod
 			images = append(images, s.Image)
 		}
 		for _, img := range images {
-			r.logf("%s: getting image %s", d.Name, img)
+			r.stepf("%s: getting image %s", d.Name, img)
 			if err := r.Engine.Pull(ctx, img); err != nil {
 				return unproven("The app started", "Could not get the image %s: %v", img, err)
 			}
@@ -283,15 +298,22 @@ func (r *Runner) run(ctx context.Context, d model.Drill, runDir string, res *mod
 	if err := os.Mkdir(root, 0o755); err != nil {
 		return err
 	}
-	r.logf("%s: restoring %s", d.Name, disk.Text(size))
+	r.stepf("%s: restoring %s", d.Name, disk.Text(size))
 	began := time.Now()
-	if err := r.Source.Restore(ctx, snap, root); err != nil {
+	stop := r.watch(d.Name, root, size)
+	err = r.Source.Restore(ctx, snap, root)
+	stop()
+	if err != nil {
 		return sourceError("The backup restores", "The restore did not finish: ", err)
 	}
 	res.RestoreSeconds = time.Since(began).Seconds()
-	res.RestoredBytes = treeBytes(root)
+	res.RestoredFiles, res.RestoredBytes = treeSize(root)
 	add(res, model.CheckResult{Name: "The backup restores", Type: "restore", Status: model.Pass, Seconds: res.RestoreSeconds,
 		Detail: fmt.Sprintf("Restored %s in %s.", disk.Text(res.RestoredBytes), time.Since(began).Round(100*time.Millisecond))})
+
+	if c, ok := shrunk(d, r.Before, res); ok {
+		add(res, c)
+	}
 
 	env := &model.Env{RunID: res.RunID, Root: root, Snapshot: snap, Engine: r.Engine,
 		Services: map[string]model.Service{}, Containers: map[string]string{}}
@@ -345,7 +367,7 @@ func (r *Runner) checks(ctx context.Context, d model.Drill, env *model.Env, res 
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		r.logf("%s: checking: %s", d.Name, c.Name)
+		r.stepf("%s: checking: %s", d.Name, c.Name)
 		result := check.Run(ctx, env, c)
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -374,6 +396,9 @@ func (r *Runner) stillUp(ctx context.Context, services []model.Service, env *mod
 		}
 		if !up {
 			r.logf("--- last output from %s ---\n%s\n---", svc.Name, r.containerLogs(ctx, env.Containers[svc.Name]))
+			if r.Engine.OutOfMemory(ctx, env.Containers[svc.Name]) {
+				return unproven(claim, "%s ran out of memory. Raise memory for this service in the recipe.", svc.Name)
+			}
 			return failed(claim, "%s started and then stopped by itself. Run with --verbose to see its output.", svc.Name)
 		}
 	}
@@ -382,9 +407,9 @@ func (r *Runner) stillUp(ctx context.Context, services []model.Service, env *mod
 
 // plan is what a service needs from the restored tree.
 type plan struct {
-	binds  map[string]string
-	dump   string
-	custom bool // pg_dump's own archive format
+	binds map[string]string
+	file  string // the unpacked dump
+	dump
 }
 
 // prepare looks everything up before any container runs. Afterwards an app could swap
@@ -419,8 +444,8 @@ func prepare(ctx context.Context, runDir, root string, services []model.Service)
 			continue
 		}
 		var err error
-		plans[i].dump = filepath.Join(runDir, fmt.Sprintf("dump-%d", i))
-		if plans[i].custom, err = findDump(ctx, root, svc.Load.Dump, plans[i].dump); err != nil {
+		plans[i].file = filepath.Join(runDir, fmt.Sprintf("dump-%d", i))
+		if plans[i].dump, err = findDump(ctx, root, svc.Load.Dump, plans[i].file); err != nil {
 			return nil, err
 		}
 	}
@@ -433,7 +458,7 @@ func inside(child, parent string) bool {
 
 func (r *Runner) startService(ctx context.Context, drill string, env *model.Env, svc model.Service, p plan) error {
 	claim := fmt.Sprintf("%s starts with the restored data", svc.Name)
-	r.logf("%s: starting %s", drill, svc.Name)
+	r.stepf("%s: starting %s", drill, svc.Name)
 	id, err := r.Engine.Start(ctx, env.RunID, svc, p.binds)
 	if err != nil {
 		r.logf("--- %s: %v ---\n%s\n---", svc.Name, err, r.containerLogs(ctx, id))
@@ -453,25 +478,95 @@ func (r *Runner) startService(ctx context.Context, drill string, env *model.Env,
 		if len(svc.Mounts) == 0 && len(env.Services) == 1 {
 			return unproven(claim, "%s did not start: %v", svc.Name, err)
 		}
+		if r.Engine.OutOfMemory(ctx, id) {
+			return unproven(claim, "%s ran out of memory while starting. Raise memory for this service in the recipe.", svc.Name)
+		}
 		return failed(claim, "%s did not start properly on the restored data: %v. Run with --verbose to see its output.", svc.Name, err)
 	}
+	if err := r.commands(ctx, svc, id, claim, "preparation", svc.Prepare); err != nil {
+		return err
+	}
 	if svc.Load != nil {
-		r.logf("%s: loading the database dump", drill)
+		r.stepf("%s: loading the database dump", drill)
 		if err := r.load(ctx, svc, id, p); err != nil {
 			return err
 		}
 	}
-	for _, argv := range svc.Setup {
+	return r.commands(ctx, svc, id, claim, "set-up", svc.Setup)
+}
+
+func (r *Runner) commands(ctx context.Context, svc model.Service, id, claim, kind string, list [][]string) error {
+	for _, argv := range list {
 		if _, err := r.Engine.Exec(ctx, id, argv, nil); err != nil {
-			r.logf("--- set-up command in %s: %v ---", svc.Name, err)
-			if _, ran := model.ExitCode(err); !ran {
-				return unproven(claim, "The set-up command %q could not be run in %s. Run with --verbose to see why.", argv[0], svc.Name)
+			r.logf("--- %s command in %s: %v ---", kind, svc.Name, err)
+			// Before a dump is loaded, no restored data can be at fault.
+			if _, ran := model.ExitCode(err); !ran || (kind == "preparation" && len(svc.Mounts) == 0) {
+				return unproven(claim, "The %s command %q could not be run in %s. Run with --verbose to see why.", kind, argv[0], svc.Name)
 			}
-			return failed(claim, "The set-up command %q did not work in %s. Run with --verbose to see why.", argv[0], svc.Name)
+			return failed(claim, "The %s command %q did not work in %s. Run with --verbose to see why.", kind, argv[0], svc.Name)
 		}
 	}
 	return nil
 }
+
+// shrunk compares the backup with the one that last passed. A backup that is suddenly
+// much smaller has lost a folder or a disk, even when every other check is content.
+func shrunk(d model.Drill, before *model.Result, now *model.Result) (model.CheckResult, bool) {
+	limit := int64(model.DefaultMaxShrink)
+	if d.MaxShrink != nil {
+		limit = *d.MaxShrink
+	}
+	if before == nil || limit >= 100 {
+		return model.CheckResult{}, false
+	}
+	c := model.CheckResult{Name: "The backup has not suddenly shrunk", Type: "shrink", Status: model.Pass,
+		Detail: fmt.Sprintf("It held %s when it last passed.", holds(before))}
+	// Small backups halve for no reason worth an alarm.
+	less := func(was, is, floor int64) bool {
+		return was >= floor && float64(was-is)*100 > float64(was)*float64(limit)
+	}
+	if less(before.RestoredBytes, now.RestoredBytes, 1<<20) || less(before.RestoredFiles, now.RestoredFiles, 20) {
+		c.Status = model.Fail
+		c.Detail = fmt.Sprintf("It holds %s, and held %s when it last passed. If that much was deleted on purpose, run this drill once with --accept-shrink.",
+			holds(now), holds(before))
+	}
+	return c, true
+}
+
+func holds(r *model.Result) string {
+	if r.RestoredFiles == 1 {
+		return disk.Text(r.RestoredBytes) + " in 1 file"
+	}
+	return fmt.Sprintf("%s in %d files", disk.Text(r.RestoredBytes), r.RestoredFiles)
+}
+
+// watch says now and then how far a long restore has come.
+func (r *Runner) watch(drill, root string, size int64) (stop func()) {
+	if r.Steps == nil {
+		return func() {}
+	}
+	done, ended := make(chan struct{}), make(chan struct{})
+	began := time.Now()
+	go func() {
+		defer close(ended)
+		for wait := watchEvery; ; wait = min(2*wait, 5*time.Minute) { // counting takes time too
+			select {
+			case <-done:
+				return
+			case <-time.After(wait):
+			}
+			_, n := treeSize(root)
+			of := ""
+			if size > 0 {
+				of = " of " + disk.Text(size)
+			}
+			r.stepf("%s: still restoring, %s%s after %s", drill, disk.Text(n), of, time.Since(began).Round(time.Second))
+		}
+	}()
+	return func() { close(done); <-ended }
+}
+
+var watchEvery = 10 * time.Second // a variable for tests
 
 var errTooSlow = errors.New("the readiness command did not finish")
 
@@ -558,16 +653,17 @@ func (r *Runner) probe(ctx context.Context, runID string, svc model.Service, id 
 	return nil
 }
 
-func treeBytes(root string) (n int64) {
+func treeSize(root string) (files, bytes int64) {
 	_ = filepath.WalkDir(root, func(_ string, e os.DirEntry, err error) error {
 		if err == nil && e.Type().IsRegular() {
 			if i, err := e.Info(); err == nil {
-				n += i.Size()
+				files++
+				bytes += i.Size()
 			}
 		}
 		return nil
 	})
-	return n
+	return files, bytes
 }
 
 func human(d time.Duration) string {

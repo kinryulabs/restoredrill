@@ -17,7 +17,8 @@ func fingerprint(d *model.Drill) (string, error) {
 	// Maps are written in key order, so the same drill always gives the same text.
 	text, err := json.Marshal([]any{
 		d.Source.Type, source.WithoutCredentials(d.Source.Repo), d.Source.Host, d.Source.Path, d.Source.DatedBy, d.MaxAge,
-		sorted(d.Source.Tags), sorted(d.Source.Include), d.Loaded,
+		sorted(d.Source.Tags), sorted(d.Source.Include),
+		d.Source.Command, d.Source.TimeCommand, d.Loaded,
 	})
 	if err != nil {
 		return "", err

@@ -66,6 +66,8 @@ func Run(ctx context.Context, env *model.Env, c model.Check) (res model.CheckRes
 		switch c.Type {
 		case "files":
 			v = files(ctx, env, c)
+		case "file_types":
+			v = fileTypes(ctx, env, c)
 		case "sqlite":
 			v = sqliteCheck(ctx, env, c)
 		case "sql":
@@ -88,6 +90,8 @@ func defaultName(c model.Check) string {
 	switch c.Type {
 	case "files":
 		return "The files in " + c.Path + " are there"
+	case "file_types":
+		return "The files in " + c.Path + " are what their names say"
 	case "sqlite":
 		return "The database " + filepath.Base(c.Path) + " is intact"
 	case "sql":

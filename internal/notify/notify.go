@@ -10,6 +10,7 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"net/url"
 	"os/exec"
 	"strings"
 	"sync"
@@ -41,6 +42,9 @@ func Send(ctx context.Context, ns []model.Notify, r model.Result) error {
 	var targets []target
 	var errs []error
 	for i, n := range ns {
+		if n.Ping != "" {
+			continue
+		}
 		switch n.On {
 		case "", "failure":
 			if r.Status == model.Pass {
@@ -92,9 +96,53 @@ func Send(ctx context.Context, ns []model.Notify, r model.Result) error {
 	return errors.Join(append(errs, results...)...)
 }
 
-func post(ctx context.Context, url string, body []byte, headers map[string]string) error {
+// Ping tells every ping target that a whole run has ended, and whether all was well.
+func Ping(ctx context.Context, ns []model.Notify, ok bool) error {
+	var errs []error
+	for i, n := range ns {
+		if n.Ping == "" {
+			continue
+		}
+		tctx, cancel := context.WithTimeout(ctx, timeout)
+		address, err := pingAddress(n.Ping, ok)
+		if err == nil {
+			err = send(tctx, http.MethodGet, address, nil, nil)
+		}
+		cancel()
+		if err != nil {
+			errs = append(errs, fmt.Errorf("notification %d (ping): %w", i+1, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// pingAddress is where to report. healthchecks.io and those like it take failures at
+// /fail; Uptime Kuma's push monitors take a status.
+func pingAddress(raw string, ok bool) (string, error) {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "", errors.New("the address is not a valid URL")
+	}
+	kuma := strings.Contains(u.Path, "/api/push/")
+	switch {
+	case kuma:
+		q := u.Query()
+		q.Set("status", map[bool]string{true: "up", false: "down"}[ok])
+		q.Set("msg", map[bool]string{true: "OK", false: "a drill did not pass"}[ok])
+		u.RawQuery = q.Encode()
+	case !ok:
+		u = u.JoinPath("fail")
+	}
+	return u.String(), nil
+}
+
+func post(ctx context.Context, address string, body []byte, headers map[string]string) error {
+	return send(ctx, http.MethodPost, address, body, headers)
+}
+
+func send(ctx context.Context, method, address string, body []byte, headers map[string]string) error {
 	// The errors of net/http contain the URL, so none of them is passed on.
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, method, address, bytes.NewReader(body))
 	if err != nil {
 		return errors.New("the address is not a valid URL")
 	}

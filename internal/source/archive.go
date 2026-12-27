@@ -1,0 +1,99 @@
+package source
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/kinryulabs/undisaster/internal/model"
+)
+
+// archive reads the newest of the tar files that match a pattern.
+type archive struct {
+	pattern string
+	file    string
+	info    fs.FileInfo
+}
+
+func (a *archive) Latest(context.Context) (model.Snapshot, error) {
+	matches, err := filepath.Glob(a.pattern)
+	if err != nil {
+		return model.Snapshot{}, fmt.Errorf("path %q is not a valid pattern", a.pattern)
+	}
+	a.file, a.info = "", nil
+	for _, m := range matches {
+		info, err := os.Stat(m) // "latest" is often a link
+		if err == nil && info.Mode().IsRegular() && (a.info == nil || info.ModTime().After(a.info.ModTime())) {
+			a.file, a.info = m, info
+		}
+	}
+	if a.info == nil {
+		dir := filepath.Dir(a.pattern)
+		if _, err := os.Stat(dir); err != nil && !strings.ContainsAny(dir, `*?[`) {
+			return model.Snapshot{}, fmt.Errorf("the folder %s cannot be opened. If it is on another disk or a network share, check that it is mounted", dir)
+		}
+		return model.Snapshot{}, explain(ErrNoSnapshot, "there is no archive at %s", a.pattern)
+	}
+	return model.Snapshot{ID: filepath.Base(a.file), Time: a.info.ModTime()}, nil
+}
+
+// Size is that of the archive itself, which for a compressed one is less than needed.
+func (a *archive) Size(context.Context, model.Snapshot) (int64, error) { return a.info.Size(), nil }
+
+var (
+	// tar and the programs it uses to decompress say it in these ways.
+	brokenArchive = regexp.MustCompile(`(?i)unexpected eof|unexpected end of|not in \w+ format|does not look like a tar|crc error|premature|corrupt|invalid compressed|data integrity error|checksum|cannot be read|compressed data|trailing garbage|skipping to next header|decoding error|format not recognized`)
+	noUnpacker    = regexp.MustCompile(`(\w+): Cannot exec`)
+)
+
+func (a *archive) Restore(ctx context.Context, _ model.Snapshot, dest string) error {
+	if err := emptyDest(dest); err != nil {
+		return err
+	}
+	bin, err := exec.LookPath("tar")
+	if err != nil {
+		return errors.New("tar is not installed, or not where it can be found")
+	}
+	file, err := filepath.Abs(a.file)
+	if err != nil {
+		return err
+	}
+	// GNU tar never writes outside the target: it strips a leading / and refuses "..",
+	// and creates links that lead outside only at the end. --force-local: a colon in
+	// the name does not mean another machine.
+	env := append(os.Environ(), "LC_ALL=C", "TAR_OPTIONS=")
+	_, stderr, err := runTool(ctx, "", env, bin, "--extract", "--force-local", "--file="+file, "--directory="+dest)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	now, statErr := os.Stat(a.file)
+	if statErr != nil || now.Size() != a.info.Size() || !now.ModTime().Equal(a.info.ModTime()) {
+		return errors.New("the archive changed while it was being read. Run the drill when no backup is being written")
+	}
+	if err == nil {
+		return nil
+	}
+	short := shorten(stderr)
+	switch {
+	case strings.Contains(stderr, "No space left on device"):
+		return errors.New("the disk is full")
+	case strings.Contains(stderr, "Input/output error"):
+		return errors.New("the disk with the archive or work_dir has read or write errors")
+	case noUnpacker.MatchString(stderr):
+		return fmt.Errorf("%s, which this archive is compressed with, is not installed", noUnpacker.FindStringSubmatch(stderr)[1])
+	case strings.Contains(stderr, "Cannot mknod"):
+		return errors.New("the archive holds device files, which only root can restore")
+	case brokenArchive.MatchString(stderr):
+		return explain(ErrDamaged, "the archive %s is damaged or cut off: %s", filepath.Base(a.file), short)
+	case time.Since(a.info.ModTime()) < time.Minute:
+		return fmt.Errorf("tar could not read the archive, which may still be being written: %s", short)
+	}
+	return fmt.Errorf("tar could not unpack the archive: %s", short)
+}

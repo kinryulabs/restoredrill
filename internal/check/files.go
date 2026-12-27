@@ -2,6 +2,9 @@ package check
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"io"
 	"io/fs"
 	"net/url"
 	"path/filepath"
@@ -22,6 +25,11 @@ func files(ctx context.Context, env *model.Env, c model.Check) verdict {
 	start, err := Resolve(env.Root, c.Path)
 	if err != nil {
 		return missingPath(c.Path, err)
+	}
+	if c.SHA256 != "" {
+		if v := sameSum(ctx, start, c); v.status != model.Pass {
+			return v
+		}
 	}
 	needTime := c.Newest > 0
 	if needTime && env.Snapshot.Time.IsZero() {
@@ -93,4 +101,28 @@ func files(ctx context.Context, env *model.Env, c model.Check) verdict {
 		return unproven("The only recent files in %s were changed after the backup was made, probably by the app during this drill, so its age cannot be judged.", show(c.Path))
 	}
 	return short("The newest file in %s was changed %s before the backup; the limit is %s.", show(c.Path), span(age), span(c.Newest.D()))
+}
+
+// sameSum compares one file, which the user knows never changes, with its checksum.
+func sameSum(ctx context.Context, file string, c model.Check) verdict {
+	f, err := OpenFile(file)
+	if err != nil {
+		return unproven("%s could not be read as a file, so its checksum is not known.", show(c.Path))
+	}
+	defer f.Close()
+	h := sha256.New()
+	for {
+		if ctx.Err() != nil {
+			return unproven("The drill was stopped during this check.")
+		}
+		if _, err := io.CopyN(h, f, 64<<20); err == io.EOF {
+			break
+		} else if err != nil {
+			return unproven("%s could not be read to its end.", show(c.Path))
+		}
+	}
+	if hex.EncodeToString(h.Sum(nil)) != c.SHA256 {
+		return fail("%s is not the file it should be: its content has changed. It may be damaged, or somebody may have tampered with the files.", show(c.Path))
+	}
+	return pass("The checksum is right.")
 }

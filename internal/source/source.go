@@ -1,5 +1,6 @@
-// Package source reads backups: restic repositories and plain folders.
-// Nothing in it ever writes to a backup.
+// Package source reads backups: restic repositories, plain folders, tar
+// files, and anything else through commands. Nothing in it ever writes to a backup; what
+// the user's own commands do is up to them.
 package source
 
 import (
@@ -48,8 +49,15 @@ func New(spec model.SourceSpec) (model.Source, error) {
 			return nil, errors.New("a dir source needs path")
 		}
 		return newDir(spec)
+	case "archive":
+		if spec.Path == "" {
+			return nil, errors.New("an archive source needs path")
+		}
+		return &archive{pattern: spec.Path}, nil
+	case "command":
+		return newCommand(spec)
 	}
-	return nil, fmt.Errorf("unknown source type %q: use restic or dir", spec.Type)
+	return nil, fmt.Errorf("unknown source type %q: use restic, dir, archive or command", spec.Type)
 }
 
 // emptyDest makes sure dest is an empty folder, so that a restore can neither

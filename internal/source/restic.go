@@ -11,10 +11,8 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"slices"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/kinryulabs/undisaster/internal/model"
@@ -53,27 +51,15 @@ func (r *restic) run(ctx context.Context, sub string, args ...string) ([]byte, e
 
 	// --no-cache: a local cache could hide that the repository itself has lost data.
 	argv := append([]string{sub, "--no-lock", "--no-cache", "--password-file=" + r.spec.PasswordFile}, args...)
-	cmd := exec.CommandContext(ctx, bin, argv...)
-	cmd.Env = env
-	// restic may start ssh or rclone; stopping has to reach those too.
-	cmd.SysProcAttr = childAttr()
-	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
-	cmd.WaitDelay = 5 * time.Second
-	var stdout bytes.Buffer
-	stderr := &headBuffer{room: 64 << 10}
-	cmd.Stdout, cmd.Stderr = &stdout, stderr
 	before := r.indexFiles()
-	// childAttr ties restic's life to this OS thread, so the thread has to last as long.
-	runtime.LockOSThread()
-	err = cmd.Run()
-	runtime.UnlockOSThread()
+	out, stderr, err := runTool(ctx, "", env, bin, argv...)
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
 	if err != nil {
-		return nil, explainRestic(err, redact(stderr.String(), env), before != "" && before == r.indexFiles())
+		return nil, explainRestic(err, redact(stderr, env), before != "" && before == r.indexFiles())
 	}
-	return stdout.Bytes(), nil
+	return out, nil
 }
 
 // indexFiles names a local repository's index files. A prune replaces them before it
@@ -97,17 +83,9 @@ func (r *restic) indexFiles() string {
 // environ is this process's environment plus env_file. The repository goes in here
 // because its address can hold a password.
 func (r *restic) environ() ([]string, error) {
-	vars := os.Environ()
-	if r.spec.EnvFile != "" {
-		data, err := os.ReadFile(r.spec.EnvFile)
-		if err != nil {
-			return nil, fmt.Errorf("cannot read env_file: %w", err)
-		}
-		more, err := parseEnv(string(data))
-		if err != nil {
-			return nil, fmt.Errorf("env_file %s: %w", r.spec.EnvFile, err)
-		}
-		vars = append(vars, more...)
+	vars, err := withEnvFile(r.spec.EnvFile)
+	if err != nil {
+		return nil, err
 	}
 	var env []string
 	for _, kv := range vars {
@@ -121,40 +99,6 @@ func (r *restic) environ() ([]string, error) {
 		env = append(env, kv)
 	}
 	return append(env, "RESTIC_REPOSITORY="+r.spec.Repo), nil
-}
-
-func parseEnv(s string) ([]string, error) {
-	var out []string
-	for i, line := range strings.Split(s, "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" || line[0] == '#' {
-			continue
-		}
-		name, value, ok := strings.Cut(strings.TrimPrefix(line, "export "), "=")
-		name = strings.TrimSpace(name)
-		if !ok || name == "" || strings.ContainsAny(name, " \t") {
-			return nil, fmt.Errorf("line %d must look like NAME=value", i+1)
-		}
-		value = strings.TrimSpace(value)
-		if n := len(value); n >= 2 && (value[0] == '"' || value[0] == '\'') && value[n-1] == value[0] {
-			value = value[1 : n-1]
-		}
-		out = append(out, name+"="+value)
-	}
-	return out, nil
-}
-
-// headBuffer keeps the start of what is written to it and drops the rest.
-type headBuffer struct {
-	bytes.Buffer
-	room int
-}
-
-func (h *headBuffer) Write(p []byte) (int, error) {
-	n := min(len(p), h.room)
-	h.room -= n
-	h.Buffer.Write(p[:n])
-	return len(p), nil
 }
 
 var secretName = regexp.MustCompile(`(?i)key|secret|token|pass|auth|cred`)

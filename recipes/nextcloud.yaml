@@ -10,6 +10,7 @@ vars:
   min_users: {help: "fewest accounts you would expect; 0 if they all come from LDAP or a single sign-on", default: "1"}
   min_files: {help: "fewest files you would expect, all users together", default: "1"}
   max_missing: {help: "files that may be missing or have another size, for backups made while people were working", default: "0"}
+  max_damaged: {help: "percent of photos, documents and the like that may hold something else than their name says; many more point to ransomware or a failing disk", default: "5"}
   dump_age: {help: "the dump was written, and holds data, from at most this long before the backup; empty to skip", default: "2d"}
 services:
   - name: database
@@ -70,6 +71,10 @@ checks:
     name: Nextcloud's settings are in the backup
     path: "${html}/config/config.php"
     min_bytes: 1
+  - type: file_types
+    name: Photos, documents and the like hold what their names say
+    path: "${data}"
+    max_damaged: "${max_damaged}"
   - type: files
     name: The dump was written shortly before the backup
     path: "${dump}"

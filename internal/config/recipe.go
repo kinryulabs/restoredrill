@@ -207,12 +207,18 @@ func substitute(s string, values map[string]string) (string, error) {
 	return out, errors.Join(errs...)
 }
 
+var (
+	sha256Text = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	memoryText = regexp.MustCompile(`^[1-9][0-9]{0,6}[mg]$`)
+)
+
 var hostname = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 
 // checkFields lists, per check type, the settings that mean something. Others are
 // refused: an ignored "min" would let a check pass without testing what was asked.
 var checkFields = map[string][]string{
-	"files":       {"path", "min_files", "min_bytes", "newest"},
+	"files":       {"path", "min_files", "min_bytes", "newest", "sha256"},
+	"file_types":  {"path", "min", "max_damaged"},
 	"sqlite":      {"path", "query", "min", "newest"},
 	"sql":         {"service", "query", "min", "newest"},
 	"http":        {"http"},
@@ -300,15 +306,21 @@ func validateService(p *problems, where string, s model.Service, services map[st
 			p.add("%s: load needs user, the database user to load as", where)
 		}
 	}
+	for _, argv := range s.Prepare {
+		command(p, where+": prepare", argv)
+	}
 	for _, argv := range s.Setup {
 		command(p, where+": setup", argv)
+	}
+	if s.Memory != "" && !memoryText.MatchString(s.Memory) {
+		p.add("%s: memory must be a number with m or g, such as 512m or 4g, got %q", where, s.Memory)
 	}
 }
 
 func validateCheck(p *problems, where string, c *model.Check, services map[string]model.Service) {
 	allowed, ok := checkFields[c.Type]
 	if !ok {
-		p.add("%s: type must be one of files, sqlite, sql, http, exec or files_match, got %q", where, c.Type)
+		p.add("%s: type must be one of files, file_types, sqlite, sql, http, exec or files_match, got %q", where, c.Type)
 		return
 	}
 	v := reflect.ValueOf(*c)
@@ -321,7 +333,13 @@ func validateCheck(p *problems, where string, c *model.Check, services map[strin
 	if c.MinFiles < 0 || c.MinBytes < 0 || c.MaxMissing < 0 {
 		p.add("%s: min_files, min_bytes and max_missing cannot be negative", where)
 	}
-	if c.Query == "" && c.Type != "files" {
+	if c.MaxDamaged < 0 || c.MaxDamaged > 99 {
+		p.add("%s: max_damaged is a percentage from 0 to 99", where)
+	}
+	if c.SHA256 = strings.ToLower(c.SHA256); c.SHA256 != "" && !sha256Text.MatchString(c.SHA256) {
+		p.add("%s: sha256 must be the 64 digits that sha256sum prints", where)
+	}
+	if c.Query == "" && c.Type != "files" && c.Type != "file_types" {
 		if c.Min != nil {
 			p.add("%s: min needs a query whose result it can be compared with", where)
 		}
@@ -341,7 +359,7 @@ func validateCheck(p *problems, where string, c *model.Check, services map[strin
 		}
 	}
 	switch c.Type {
-	case "files", "sqlite":
+	case "files", "file_types", "sqlite":
 		inTree(p, where+": path", c.Path)
 	case "sql":
 		database()

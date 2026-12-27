@@ -8,7 +8,7 @@ checks, record the result, delete everything.
 
 ## Rules
 
-1. Never write to a backup, and never touch the live app. Only the throwaway copy is mounted.
+1. Never write to a backup (what a `command` source does is up to its author), and never touch the live app. Only the throwaway copy is mounted.
 2. A restored app has real credentials in it. It must not reach the internet or the LAN.
    Images are pulled before the drill network exists. No ports are published.
 3. Always clean up: on success, failure, timeout, Ctrl-C. After a hard kill, the next run or
@@ -25,11 +25,11 @@ checks, record the result, delete everything.
 |---|---|
 | `model` | shared types and interfaces |
 | `config` | read YAML strictly, fill `${var}`, validate, built-in recipes |
-| `source` | restic and plain folders |
+| `source` | restic, plain folders, tar files, commands |
 | `engine` | podman and docker, through their command lines |
 | `check` | the check types, and safe path lookup in the restored tree |
 | `drill` | runs one drill from start to clean-up |
 | `report` | terminal, JSON, HTML, history, overdue |
-| `notify` | webhook, ntfy, command |
+| `notify` | webhook, ntfy, command, ping |
 
 Exit status: 0 all passed, 1 a backup failed or is overdue, 2 a drill could not be carried out.

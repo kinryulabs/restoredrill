@@ -195,6 +195,9 @@ func (c *cli) Start(ctx context.Context, runID string, svc model.Service, binds 
 	if svc.User != "" {
 		args = append(args, "--user="+svc.User)
 	}
+	if svc.Memory != "" { // after the general limit, so it wins
+		args = append(args, "--memory="+svc.Memory, "--memory-swap="+svc.Memory)
+	}
 	// The env-file is a pipe on stdin: unlike a file on disk, it cannot be left
 	// behind by a crash.
 	args = append(args, "--env-file=/dev/stdin")
@@ -531,6 +534,15 @@ func (c *cli) Running(ctx context.Context, id string) (bool, error) {
 	}
 	out, err := c.run(ctx, nil, nil, "container", "inspect", "--format={{.State.Running}}", id)
 	return strings.TrimSpace(out) == "true", err
+}
+
+// OutOfMemory reports whether a stopped container was killed at its memory limit.
+func (c *cli) OutOfMemory(ctx context.Context, id string) bool {
+	if !ctrRe.MatchString(id) {
+		return false
+	}
+	out, err := c.run(ctx, nil, nil, "container", "inspect", "--format={{.State.OOMKilled}}", id)
+	return err == nil && strings.TrimSpace(out) == "true"
 }
 
 // Exec implements model.Engine. argv is visible in the host's process list, so

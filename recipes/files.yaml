@@ -1,12 +1,17 @@
 name: files
-description: A folder of files. Proves they restore and that recent ones are there. Starts no app.
+description: A folder of files. Proves they restore, are not scrambled, and that recent ones are there. Starts no app.
 vars:
   path: {help: "folder inside the backup", default: "."}
   min_files: {help: "fewest files you would expect", default: "1"}
   newest: {help: "the newest file should be at most this old when the backup ran", default: "3650d"}
+  max_damaged: {help: "percent of photos, documents, archives and the like that may hold something else than their name says; many more point to ransomware or a failing disk", default: "5"}
 checks:
   - type: files
     name: The files are there and recent enough
     path: "${path}"
     min_files: "${min_files}"
     newest: "${newest}"
+  - type: file_types
+    name: Photos, documents and the like hold what their names say
+    path: "${path}"
+    max_damaged: "${max_damaged}"

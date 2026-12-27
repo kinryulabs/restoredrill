@@ -21,12 +21,14 @@ ERROR  wiki could not be tested: the password in password_file does not open thi
 - the backup job stopped weeks ago and nobody noticed (for plain folders, see [Limits](#limits))
 - the app does not start on the restored data
 - the disk was not mounted, and you have been backing up an empty folder
+- the backup is suddenly less than half of what it was
+- photos and documents hold scrambled data, as after ransomware or on a failing disk
 
 `FAIL` means the backup is not good enough. `ERROR` means the drill could not be carried out, so nothing is proven either way.
 
 ## Start
 
-Needs Linux and [restic](https://restic.net), or a plain folder copy. Recipes that start an app also need podman (rootless is best) or docker.
+Needs Linux. Reads [restic](https://restic.net) repositories, plain folders, tar files, and through your own commands [Borg, Kopia and anything else](docs/sources.md). Recipes that start an app also need podman (rootless is best) or docker.
 
 Download a binary from [releases](https://github.com/kinryulabs/undisaster/releases), or build it with Go 1.24 or newer:
 
@@ -63,6 +65,7 @@ drills:
 
 notify:
   - ntfy: https://ntfy.sh/your-long-random-topic
+  - ping: https://hc-ping.com/your-id   # see below
 ```
 
 ## Recipes
@@ -72,7 +75,7 @@ notify:
 | `vaultwarden` | users and items are there, every attachment is there in full, the server runs on the data |
 | `nextcloud` | with PostgreSQL: the dump loads, every file users stored is there in full, Nextcloud starts |
 | `postgres`, `mysql` | a dump loads into a real server, and your own query finds enough data |
-| `files` | a folder restores, with enough files and recent ones |
+| `files` | a folder restores, with enough files, recent ones, and photos and documents that are not scrambled |
 
 For anything else, [write one](docs/recipes.md): it is one YAML file. Recipes for more apps are the most useful thing you can contribute.
 
@@ -84,11 +87,15 @@ With cron, once a night. `--due` skips drills that passed recently:
 30 4 * * *  undisaster run --due -c /etc/undisaster.yaml --html /var/lib/undisaster/status.html
 ```
 
-Exit status: 0 all good, 1 a backup failed or is overdue, 2 could not be tested. `notify` reports drills that ran. A run that could not start, because of a mistake in the config or because another one is still going, only shows in the exit status, so have cron or your monitoring watch that too.
+Exit status: 0 all good, 1 a backup failed or is overdue, 2 could not be tested.
+
+**Who checks the checker?** A program that has stopped running sends no alarm. So have something else wait for it: `ping` calls an address after every scheduled run, for a monitor such as [healthchecks.io](https://healthchecks.io) or an Uptime Kuma push monitor that raises the alarm when the call stays away. `--metrics FILE` writes the same for Prometheus. And `undisaster selftest` breaks a made-up backup in nine ways and shows that each is noticed.
+
+A backup less than half the size of the one that last passed is a `FAIL`. If you deleted that much on purpose, run the drill once with `--accept-shrink`, or set `max_shrink` (percent) in the drill.
 
 ## Safety
 
-- Backups are only read. restic runs with `--no-lock`, and only its `snapshots`, `stats` and `restore` commands are used.
+- Backups are only read, unless a `command` you wrote does otherwise. restic runs with `--no-lock`, and only its `snapshots`, `stats` and `restore` commands are used.
 - The live app is never touched. Containers get the throwaway copy.
 - A restored app holds real passwords and may want to send mail or run jobs. Its network has no way out, and no ports are published. Images are downloaded beforehand.
 - The copy is deleted after every drill, also after a failure or Ctrl-C. After a power cut, the next run with the same `work_dir` clears up, or `undisaster clean`.
@@ -100,13 +107,13 @@ During a drill your data exists a second time, unencrypted, in `work_dir`. Put t
 
 - Young software. Every built-in recipe was tested against the real app, with good backups and with ones broken on purpose, on rootless podman. **Docker and rootful podman are supported in the code but have not been tested yet.** Reports are welcome.
 - A pass proves what the recipe checks and nothing more.
-- Each container gets at most 2 GB of memory. An app that needs more will fail its drill.
-- A plain folder has no backup date, so its newest file stands in for it. If nothing in it changes for days, name a file your backup job always writes, with `dated_by`.
-- restic and plain folders only. Borg and Kopia are wanted.
+- Each container gets at most 2 GB of memory, unless the recipe says otherwise.
+- A plain folder has no backup date, so its newest file stands in for it. See [`dated_by`](docs/sources.md#dir).
+- Scrambled content is only noticed in files whose type is known by their name, and in databases.
 - The image version has to match your live app, and you have to keep it up to date in the config.
 
 ## Similar tools
 
-[Restorable](https://github.com/restorable-dev/restorable) (restic) and [backup-restore-tester](https://github.com/heetdalsania/backup-restore-tester) (restic, Borg, Kopia, archives) also test restores. undisaster's focus is the whole app: database and app running together, and the files compared with what the database lists.
+[Homebutler](https://github.com/Higangssh/homebutler) drills the backups it makes itself. [Databasus](https://github.com/databasus/databasus) does the same for its PostgreSQL dumps. [PVE Backup Proofing](https://github.com/Breadth-Security/PVE-Backup-Proofing) boots whole Proxmox guests. undisaster works with the backups you already have, and compares the files with what the database lists.
 
 Apache-2.0. [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Design](docs/DESIGN.md)

@@ -84,6 +84,9 @@ func Load(file string) (*model.Config, error) {
 		if d.MaxAge == 0 {
 			p.add("%s: it needs max_age. Without it, a backup job that stopped long ago would still pass. Allow a little more than the time between two backups, such as max_age: 2d for a nightly backup", where)
 		}
+		if d.MaxShrink != nil && (*d.MaxShrink < 1 || *d.MaxShrink > 100) {
+			p.add("%s: max_shrink is a percentage from 1 to 100, where 100 allows anything, got %d", where, *d.MaxShrink)
+		}
 		validateSource(p, where, &d.Source, base)
 		keepApart(p, where, c, d.Source)
 		if d.Loaded, err = LoadRecipe(d.Recipe, base, d.Vars); err != nil {
@@ -140,6 +143,9 @@ func fix(p *problems, where string, s *string, base string) {
 
 func validateSource(p *problems, where string, s *model.SourceSpec, base string) {
 	where += ": source"
+	if s.Type != "command" && (len(s.Command) > 0 || len(s.TimeCommand) > 0) {
+		p.add("%s: command and time_command are only for type command. Remove them, or change the type", where)
+	}
 	switch s.Type {
 	case "restic":
 		switch {
@@ -190,10 +196,30 @@ func validateSource(p *problems, where string, s *model.SourceSpec, base string)
 				p.add("%s: include must list paths inside the backup folder, such as data/photos, without a leading / or \"..\", got %q", where, inc)
 			}
 		}
+	case "archive":
+		if s.Repo != "" || s.PasswordFile != "" || s.EnvFile != "" || s.Host != "" || len(s.Tags) > 0 || s.DatedBy != "" || len(s.Include) > 0 {
+			p.add("%s: type archive takes only path. Remove the other settings, or change the type", where)
+		}
+		if s.Path == "" {
+			p.add("%s: it needs path, the tar files to test, such as /mnt/backup/app-*.tar.gz. The newest is used", where)
+		}
+		fix(p, where+": path", &s.Path, base)
+	case "command":
+		if s.Repo != "" || s.PasswordFile != "" || s.Host != "" || len(s.Tags) > 0 || s.DatedBy != "" || len(s.Include) > 0 || s.Path != "" {
+			p.add("%s: type command takes only command, time_command and env_file. Remove the other settings, or change the type", where)
+		}
+		fix(p, where+": env_file", &s.EnvFile, base)
+		command(p, where+": command", s.Command)
+		command(p, where+": time_command", s.TimeCommand)
+		for _, argv := range [][]string{s.Command, s.TimeCommand} {
+			if len(argv) > 0 && strings.ContainsAny(argv[0], "~/") {
+				fix(p, where+": command", &argv[0], base)
+			}
+		}
 	case "":
-		p.add("%s: it needs a type, either restic or dir (a plain folder)", where)
+		p.add("%s: it needs a type: restic, dir (a plain folder), archive (tar files) or command (anything else)", where)
 	default:
-		p.add("%s: type must be restic or dir (a plain folder), got %q", where, s.Type)
+		p.add("%s: type must be restic, dir (a plain folder), archive (tar files) or command (anything else), got %q", where, s.Type)
 	}
 }
 
@@ -201,8 +227,11 @@ func validateSource(p *problems, where string, s *model.SourceSpec, base string)
 // delete one while clearing its work folder.
 func keepApart(p *problems, where string, c *model.Config, s model.SourceSpec) {
 	backup := s.Path
-	if s.Type == "restic" {
+	switch s.Type {
+	case "restic":
 		backup = s.Repo
+	case "archive":
+		backup = filepath.Dir(s.Path)
 	}
 	if !filepath.IsAbs(backup) {
 		return
@@ -225,6 +254,9 @@ func within(p, dir string) bool {
 }
 
 func validateNotify(p *problems, where string, n *model.Notify, base string) {
+	if n.Ping != "" && n.On != "" {
+		p.add("%s: on does nothing with ping, which is called after every run. Remove it", where)
+	}
 	if n.On == "" {
 		n.On = "failure"
 	}
@@ -233,7 +265,7 @@ func validateNotify(p *problems, where string, n *model.Notify, base string) {
 	}
 	count := 0
 	// The addresses often hold a secret, so messages do not repeat them.
-	for _, dest := range [][2]string{{"webhook", n.Webhook}, {"ntfy", n.Ntfy}} {
+	for _, dest := range [][2]string{{"webhook", n.Webhook}, {"ntfy", n.Ntfy}, {"ping", n.Ping}} {
 		name, u := dest[0], dest[1]
 		if u == "" {
 			continue
@@ -251,6 +283,6 @@ func validateNotify(p *problems, where string, n *model.Notify, base string) {
 		}
 	}
 	if count != 1 {
-		p.add("%s: it needs exactly one of webhook, ntfy or command, but has %d. Use a separate entry for each", where, count)
+		p.add("%s: it needs exactly one of webhook, ntfy, command or ping, but has %d. Use a separate entry for each", where, count)
 	}
 }

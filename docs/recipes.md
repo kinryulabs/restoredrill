@@ -68,7 +68,7 @@ vars:
 Checks that the dump is complete, recent and loads without errors, that the database has tables, and that your query returns at least `min`.
 
 - **The query decides how much is proven.** Count something that grows, and only the recent part of it, as above. `SELECT 1` proves next to nothing.
-- Plain SQL from `pg_dump` or `pg_dumpall` and `pg_dump --format=custom` work; plain SQL may be compressed with gzip or bzip2. The directory and tar formats do not work: `pg_restore` can load half of a cut-off tar file without complaint.
+- Plain SQL from `pg_dump` or `pg_dumpall` and `pg_dump --format=custom` work; plain SQL may be compressed with gzip, bzip2, zstd or xz. The directory and tar formats do not work: `pg_restore` can load half of a cut-off tar file without complaint.
 - For a `pg_dumpall` or `pg_dump --create` dump, set `database` to the name of the database inside it.
 - For extensions such as PostGIS or pgvector, set `image` to one that has them.
 - Missing roles do not matter: ownership and grants are not part of the claim.
@@ -180,6 +180,8 @@ Unknown settings are refused, so a typing error cannot switch off a check. Times
 | `user` | user inside the container, if not the image's own |
 | `mounts` | list of `from`, a path in the backup, and `to`, a folder in the container. A service may not mount a folder inside, or around, one that another service mounts; the same folder is fine |
 | `ready` | required. Repeated until it works: `exec`, a command that must succeed, or `http`, as in the http check. `timeout` is 3m if left out |
+| `memory` | limit such as `4g`; `2g` if left out |
+| `prepare` | list of commands to run in the container before the dump is loaded, for example to create an extension |
 | `load` | loads a database dump once the service is ready |
 | `setup` | list of commands to run in the container after that; each must succeed |
 
@@ -193,7 +195,8 @@ Every check has a `type` and a `name`. Write the name as a claim that somebody w
 
 | Type | Passes when | Settings |
 |---|---|---|
-| `files` | `path` exists and is not an empty folder | `min_files`, `min_bytes`; `newest`: the newest file was changed at most this long before the backup |
+| `files` | `path` exists and is not an empty folder | `min_files`, `min_bytes`; `newest`: the newest file was changed at most this long before the backup; `sha256`: the checksum of the one file at `path`, for a file that never changes |
+| `file_types` | files under `path` with an ending like `.jpg`, `.pdf` or `.zip` hold something of the kind, and not scrambled data as after ransomware | `max_damaged`: percent that may not, 0 if left out; `min`: fewest such files |
 | `sqlite` | the SQLite file at `path` is undamaged and has tables | `query`, `min`, `newest` |
 | `sql` | `query` finds something in the database of `service`, which needs a `load` section | `min`, `newest` |
 | `files_match` | every file the database lists is in the backup | see below |
@@ -215,7 +218,7 @@ For `sqlite` and `sql`, the query returns one row with one column. With `min` it
 
 ### When checks run
 
-As early as possible: `files`, `sqlite` and `files_match` on a `path` before anything starts, `sql` and `files_match` on a `service` as soon as its dump has loaded, `http` and `exec` when everything runs. So an app that writes when it starts cannot make an old backup look fresh.
+As early as possible: `files`, `file_types`, `sqlite` and `files_match` on a `path` before anything starts, `sql` and `files_match` on a `service` as soon as its dump has loaded, `http` and `exec` when everything runs. So an app that writes when it starts cannot make an old backup look fresh.
 
 ### pass, fail, error
 

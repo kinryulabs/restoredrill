@@ -1,0 +1,150 @@
+package check
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"io/fs"
+	"path/filepath"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/kinryulabs/undisaster/internal/model"
+)
+
+// typed lists endings of files that always begin with one of the marks below.
+var typed = func() map[string]bool {
+	m := map[string]bool{}
+	for _, e := range strings.Fields(`jpg jpeg png gif webp heic heif avif tif tiff bmp psd
+		pdf docx xlsx pptx odt ods odp epub doc xls ppt
+		zip gz tgz bz2 xz zst 7z rar
+		mp4 m4v mov m4a mkv webm avi mp3 flac ogg opus wav
+		sqlite sqlite3`) {
+		m[e] = true
+	}
+	return m
+}()
+
+// wrapped lists endings added by programs that encrypt files on purpose.
+var wrapped = map[string]bool{"gpg": true, "pgp": true, "asc": true, "age": true, "enc": true, "aes": true, "crypt": true, "crypt8": true, "crypt12": true, "crypt14": true, "crypt15": true, "p7m": true, "kdbx": true}
+
+type mark struct {
+	at   int
+	text string
+}
+
+var marks = []mark{
+	{0, "\xff\xd8\xff"}, {0, "\x89PNG"}, {0, "GIF8"}, {0, "RIFF"}, {0, "II*\x00"}, {0, "MM\x00*"}, {0, "II+\x00"}, {0, "MM\x00+"},
+	{0, "BM"}, {0, "8BPS"}, {0, "PK"}, {0, "\xd0\xcf\x11\xe0"}, {0, "\x1f\x8b"}, {0, "BZh"}, {0, "\xfd7zXZ"}, {0, "\x28\xb5\x2f\xfd"},
+	{0, "7z\xbc\xaf"}, {0, "Rar!"}, {0, "\x1aE\xdf\xa3"}, {0, "ID3"}, {0, "fLaC"}, {0, "OggS"}, {0, "SQLite format 3\x00"},
+	{0, "\x00\x00\x01\xba"}, {0, "\x00\x00\x01\xb3"}, {0, "FORM"}, {0, "\xff\x0a"}, {0, "\x00\x00\x00\x0cJXL"},
+	{4, "ftyp"}, {4, "moov"}, {4, "mdat"}, {4, "wide"}, {4, "free"}, {4, "skip"}, {4, "pnot"},
+	// Nextcloud encrypts files itself when told to, under their own names.
+	{0, "HBEGIN:"},
+}
+
+const headSize = 1024
+
+// sound tells whether a file that starts with head can be a real one. It is lenient: a
+// PNG called .jpg, or a saved error page, was like that on the live system too. What is
+// left is what encryption, a failing disk and lost blocks leave behind.
+func sound(head []byte) bool {
+	for _, m := range marks {
+		if len(head) >= m.at && bytes.HasPrefix(head[m.at:], []byte(m.text)) {
+			return true
+		}
+	}
+	if bytes.Contains(head, []byte("%PDF-")) {
+		return true
+	}
+	if len(head) > 1 && head[0] == 0xff && head[1]&0xe0 == 0xe0 { // MP3 without a tag
+		return true
+	}
+	return isText(head)
+}
+
+func isText(head []byte) bool {
+	// The last letter can be cut in two.
+	for i := 0; i < utf8.UTFMax && len(head) > 0 && !utf8.Valid(head); i++ {
+		head = head[:len(head)-1]
+	}
+	return len(head) > 0 && utf8.Valid(head) && !bytes.ContainsRune(head, 0)
+}
+
+// kind returns whether the name promises a certain content. Ransomware often adds an
+// ending of its own, so for an unknown one the ending before it counts.
+func kind(name string) bool {
+	parts := strings.Split(strings.ToLower(name), ".")
+	n := len(parts)
+	if n < 2 || strings.HasPrefix(name, "._") { // macOS puts notes in files called ._photo.jpg
+		return false
+	}
+	if typed[parts[n-1]] {
+		return true
+	}
+	return n > 2 && !wrapped[parts[n-1]] && typed[parts[n-2]]
+}
+
+func fileTypes(ctx context.Context, env *model.Env, c model.Check) verdict {
+	start, err := Resolve(env.Root, c.Path)
+	if err != nil {
+		return missingPath(c.Path, err)
+	}
+	var known, damaged, unreadable int64
+	var examples []string
+	head := make([]byte, headSize)
+	err = filepath.WalkDir(start, func(p string, d fs.DirEntry, err error) error {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if err != nil {
+			unreadable++
+			return nil
+		}
+		if !d.Type().IsRegular() || !kind(d.Name()) {
+			return nil
+		}
+		f, err := OpenFile(p)
+		if err != nil {
+			unreadable++
+			return nil
+		}
+		n, err := io.ReadFull(f, head)
+		f.Close()
+		if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
+			unreadable++
+			return nil
+		}
+		known++
+		if !sound(head[:n]) {
+			if damaged++; len(examples) < maxExamples {
+				rel, _ := filepath.Rel(env.Root, p)
+				examples = append(examples, show(rel))
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return unproven("The files in %s could not be read.", show(c.Path))
+	}
+	least := int64(0)
+	if c.Min != nil {
+		least = *c.Min
+	}
+	files := plural(known, "file of a known type", "files of known types, such as photos and documents,")
+	switch {
+	case damaged*100 > known*c.MaxDamaged:
+		return fail("%s of %s in %s %s not hold what the name says%s. They may be damaged, empty, or encrypted by ransomware.",
+			count(damaged), files, show(c.Path), verb(damaged, "does", "do"), such(damaged, examples))
+	case unreadable > 0:
+		return unproven("%s in %s could not be read.", plural(unreadable, "file or folder", "files or folders"), show(c.Path))
+	case known < least:
+		return fail("%s holds %s of a known type, such as a photo or document; at least %s expected.", show(c.Path), plural(known, "file", "files"), plural(least, "was", "were"))
+	case known == 0:
+		return pass("There are no files in %s whose content can be judged by their name.", show(c.Path))
+	case damaged > 0:
+		return pass("%s of %s %s not hold what the name says, within the %d%% the recipe allows.", count(damaged), files, verb(damaged, "does", "do"), c.MaxDamaged)
+	}
+	return pass("Looked into %s of known types; all hold what their names say.", plural(known, "file", "files"))
+}

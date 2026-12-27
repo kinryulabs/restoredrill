@@ -43,6 +43,9 @@ type Drill struct {
 	Source  SourceSpec        `yaml:"source"`
 	Recipe  string            `yaml:"recipe"` // built-in name, or path relative to the config file
 	Vars    map[string]string `yaml:"vars"`
+	// MaxShrink is how many percent smaller, in bytes or in files, the backup may be than
+	// the one that last passed. nil means DefaultMaxShrink; 100 switches it off.
+	MaxShrink *int64 `yaml:"max_shrink"`
 
 	Loaded *Recipe `yaml:"-"` // filled by config: vars substituted, validated
 	// Fingerprint changes when the source or the recipe does. Older results then no
@@ -50,19 +53,26 @@ type Drill struct {
 	Fingerprint string `yaml:"-"`
 }
 
+const DefaultMaxShrink = 50
+
 type SourceSpec struct {
-	Type         string   `yaml:"type"` // restic | dir
+	Type         string   `yaml:"type"` // restic | dir | archive | command
 	Repo         string   `yaml:"repo"`
 	PasswordFile string   `yaml:"password_file"`
 	EnvFile      string   `yaml:"env_file"` // KEY=VALUE, for cloud credentials
 	Host         string   `yaml:"host"`
 	Tags         []string `yaml:"tags"`
-	Path         string   `yaml:"path"` // dir: folder to copy. restic: snapshot path filter
+	Path         string   `yaml:"path"` // dir: folder to copy. archive: tar files, globs allowed. restic: snapshot path filter
 	// DatedBy, for dir, names a file whose date says when the backup ran, such as a log
 	// the backup job writes. Globs allowed, newest match wins. Without it, the newest
 	// file of all counts, which is wrong when nothing changes for a while.
 	DatedBy string   `yaml:"dated_by"`
 	Include []string `yaml:"include"` // restore only these paths
+	// Command, for type command, restores the newest backup into the folder it is
+	// started in ($UNDISASTER_DEST). TimeCommand prints when that backup was made, and
+	// optionally its name, which Command then finds in $UNDISASTER_SNAPSHOT.
+	Command     []string `yaml:"command"`
+	TimeCommand []string `yaml:"time_command"`
 }
 
 type Notify struct {
@@ -70,6 +80,9 @@ type Notify struct {
 	Webhook string   `yaml:"webhook"` // POST JSON
 	Ntfy    string   `yaml:"ntfy"`    // POST plain text to an ntfy topic URL
 	Command []string `yaml:"command"` // JSON on stdin
+	// Ping is called after every complete run, so that a monitor such as healthchecks.io
+	// can raise the alarm when undisaster itself has stopped running.
+	Ping string `yaml:"ping"`
 }
 
 // Recipe says how to bring one app back and how to tell that it is really back.
@@ -96,8 +109,10 @@ type Service struct {
 	User    string            `yaml:"user"`
 	Mounts  []Mount           `yaml:"mounts"`
 	Ready   Probe             `yaml:"ready"`
-	Load    *Load             `yaml:"load"`  // after ready: load a database dump
-	Setup   [][]string        `yaml:"setup"` // after load: commands run in the container
+	Memory  string            `yaml:"memory"`  // limit, such as 4g; 2g if empty
+	Prepare [][]string        `yaml:"prepare"` // after ready, before load: commands run in the container
+	Load    *Load             `yaml:"load"`    // after that: load a database dump
+	Setup   [][]string        `yaml:"setup"`   // after load: commands run in the container
 }
 
 // Mount exposes restored data, writable, to a container. It is always the
@@ -131,7 +146,7 @@ type HTTPProbe struct {
 
 // Check is one claim about the restored app. Type decides which fields apply.
 type Check struct {
-	Type string `yaml:"type"` // files | sqlite | sql | http | exec | files_match
+	Type string `yaml:"type"` // files | file_types | sqlite | sql | http | exec | files_match
 	Name string `yaml:"name"` // plain-language claim, shown in reports
 
 	// files: Path exists; MinFiles / MinBytes / Newest apply to what is under it.
@@ -139,6 +154,12 @@ type Check struct {
 	MinFiles int      `yaml:"min_files"`
 	MinBytes int64    `yaml:"min_bytes"`
 	Newest   Duration `yaml:"newest"` // newest file (or, for sql/sqlite, the returned time) is within this of the snapshot time
+
+	// files: SHA256 is the checksum of the one file at Path.
+	SHA256 string `yaml:"sha256"`
+	// file_types: how many percent of the files under Path may hold something else than
+	// their name says.
+	MaxDamaged int64 `yaml:"max_damaged"`
 
 	// sqlite (Path is the database; integrity is always checked first) and
 	// sql (Service + Load credentials of that service).
@@ -181,6 +202,8 @@ type Engine interface {
 	// binds maps absolute host path to container path.
 	Start(ctx context.Context, runID string, svc Service, binds map[string]string) (containerID string, err error)
 	Running(ctx context.Context, containerID string) (bool, error)
+	// OutOfMemory reports whether a stopped container was killed at its memory limit.
+	OutOfMemory(ctx context.Context, containerID string) bool
 	// Exec returns stdout untrimmed. When the command itself fails, the error works with ExitCode.
 	Exec(ctx context.Context, containerID string, argv []string, stdin []byte) (stdout string, err error)
 	// CopyIn places a host file inside the container.
@@ -226,5 +249,6 @@ type Result struct {
 	Seconds        float64       `json:"seconds"`
 	RestoreSeconds float64       `json:"restore_seconds"`
 	RestoredBytes  int64         `json:"restored_bytes"`
+	RestoredFiles  int64         `json:"restored_files"`
 	Checks         []CheckResult `json:"checks"`
 }
