@@ -166,13 +166,19 @@ func execCheck(ctx context.Context, env *model.Env, c model.Check) verdict {
 		return unproven("%s stopped running, so the test command could not be run.", show(c.Service))
 	}
 	code, ok := model.ExitCode(err)
+	said := ""
+	if c.Show {
+		said = firstLines(out, 3)
+	}
 	switch {
+	case !ok && code == 126 && said != "":
+		return unproven("This could not be tested: %s.", said)
 	case !ok && (code == 126 || code == 127):
 		return unproven("The test command does not exist in the %s container, or cannot be run there.", show(c.Service))
 	case !ok:
 		return unproven("The test command could not be run.")
 	}
-	if said := firstLines(out, 3); c.Show && said != "" {
+	if said != "" {
 		return fail("The test command reported a problem: %s.", said)
 	}
 	return fail("The test command reported a problem (exit status %d).", code)

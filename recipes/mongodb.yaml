@@ -1,0 +1,72 @@
+name: mongodb
+description: Any MongoDB dump made with mongodump --archive. Proves that it loads into a real server and that a collection of your choice holds enough.
+vars:
+  folder: {help: "the folder inside the backup that holds the dump", required: true}
+  dump: {help: "name of the dump in that folder, made by mongodump --archive, with or without --gzip; with * the newest match is used", required: true}
+  database: {help: "the database to look into", required: true}
+  collection: {help: "the collection to count, such as orders", required: true}
+  min: {help: "the fewest documents it must hold", default: "1"}
+  version: {help: "MongoDB version; its first number must match the live server, never older", default: "8.0.40"}
+  dump_age: {help: "the dump was written at most this long before the backup; empty to skip", default: "2d"}
+services:
+  # On its own, without restored files: when it cannot start, for instance on a processor
+  # without AVX, that says nothing about the backup.
+  - name: mongo
+    image: "docker.io/library/mongo:${version}"
+    command: [mongod, --bind_ip_all, --wiredTigerCacheSizeGB=0.5]
+    ready:
+      exec: [mongosh, --quiet, --eval, "db.adminCommand('ping')"]
+      timeout: 3m
+  - name: tools
+    image: "docker.io/library/mongo:${version}"
+    command: [sleep, infinity]
+    mounts:
+      - {from: "${folder}", to: /dump}
+    ready:
+      exec: ["true"]
+checks:
+  - type: files
+    name: The dump was written shortly before the backup
+    path: "${folder}/${dump}"
+    min_bytes: 1
+    newest: "${dump_age}"
+  - type: exec
+    name: The dump loads in full
+    service: tools
+    show: true
+    # Messages of mongorestore can quote documents, so only their meaning is passed on.
+    command:
+      - bash
+      - -c
+      - |
+        mongosh --quiet --host=mongo --eval 1 >/dev/null 2>&1 || exit 126 # nothing was tested
+        cd /dump || exit 126
+        file=$(find . -type f -path "./$1" -printf '%T@ %p\n' | sort -n | tail -n 1 | cut -d' ' -f2-)
+        [ -n "$file" ] || { echo "no dump of that name"; exit 1; }
+        gzip=
+        [ "$(head -c 2 "$file" | od -An -tx1 | tr -d ' ')" = 1f8b ] && gzip=--gzip
+        mongorestore --host=mongo --archive="$file" $gzip > /tmp/log 2>&1
+        code=$?
+        if grep -q 'unsupported\|not supported\|Unrecognized\|unknown.*option' /tmp/log && [ $code != 0 ]; then
+          echo "the server did not accept it: check that version matches the live server"; exit 126
+        fi
+        [ $code = 0 ] || { echo "the dump is damaged or cut off, or not made with --archive"; exit 1; }
+        grep -q ' 0 document(s) failed to restore' /tmp/log || { echo "some documents did not load"; exit 1; }
+      - bash
+      - "${dump}"
+  - type: exec
+    name: The collection holds enough documents
+    service: tools
+    show: true
+    command:
+      - bash
+      - -c
+      - |
+        n=$(DB="$1" COLL="$2" mongosh --quiet --host=mongo --eval \
+          'print("n=" + db.getSiblingDB(process.env.DB).getCollection(process.env.COLL).countDocuments({}))' | sed -n 's/^n=//p')
+        [ -n "$n" ] || exit 126 # nothing was tested
+        [ "$n" -ge "$3" ] || { echo "it holds $n, and at least $3 were expected"; exit 1; }
+      - bash
+      - "${database}"
+      - "${collection}"
+      - "${min}"

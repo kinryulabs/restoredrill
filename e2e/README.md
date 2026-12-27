@@ -8,7 +8,7 @@ go test -tags e2e ./e2e -v -timeout 60m -run Postgres   # one app
 go test -tags e2e ./e2e -v -timeout 60m -run 'Vaultwarden/healthy$'
 ```
 
-`-run` takes `Vaultwarden`, `Postgres`, `MySQL`, `MariaDB`, `Nextcloud`, `Immich`, `Forgejo`, `Paperless` or `App`.
+`-run` takes `Vaultwarden`, `Postgres`, `MySQL`, `MariaDB`, `MongoDB`, `Nextcloud`, `Immich`, `Forgejo`, `Paperless` or `App`.
 
 - Needs rootless podman and restic (on the PATH, or in `RESTIC_BINARY`), and downloads the apps' images.
 - Tests can run side by side, also in several terminals. The apps are prepared at the same time; the drills take turns, to keep the load down.

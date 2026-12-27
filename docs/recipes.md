@@ -130,6 +130,25 @@ Checks that the dump loads, is recent and holds accounts and documents; that the
 - Keep `PAPERLESS_SECRET_KEY` and your other settings too. They are in your compose files, not in these folders, and the drill cannot check them.
 - Not for the folder that `document_exporter` writes.
 
+### mongodb
+
+```yaml
+recipe: mongodb
+vars:
+  folder: srv/dumps
+  dump: shop-*.archive.gz    # from mongodump --archive=FILE --gzip
+  database: shop
+  collection: orders
+  min: "1000"
+  version: 8.0.40
+```
+
+Checks that the dump is recent and loads in full, and that the collection holds enough documents.
+
+- Only for `mongodump --archive`, not for the folder that `mongodump` writes without it.
+- MongoDB 5 and newer need a processor with AVX. Without it the drill is an `ERROR`.
+- Not checked: how old the newest document is. An old dump copied into a new file is only noticed if it holds fewer documents than `min`.
+
 ### postgres
 
 ```yaml
@@ -277,7 +296,7 @@ Every check has a `type` and a `name`. Write the name as a claim that somebody w
 | `sql` | `query` finds something in the database of `service`, which needs a `load` section | `min`, `newest` |
 | `files_match` | every file the database lists is in the backup | see below |
 | `http` | the app answers | `http` with `url`; `status`, 200 if left out; `contains`, a text the page must hold; `headers` |
-| `exec` | `command`, a list, succeeds inside `service` | `show: true` puts the first three lines it prints into the result when it fails. Results are stored and sent out, so print names only, never contents |
+| `exec` | `command`, a list, succeeds inside `service` | `show: true` puts the first three lines it prints into the result when it fails. Results are stored and sent out, so print names only, never contents. Exit status 126 means that nothing could be tested, which is an `ERROR` |
 
 For `sqlite` and `sql`, the query returns one row with one column. With `min` it must be at least that number. With `newest` it must be a time, at most this long before the backup. Return it in UTC with a time zone, or as seconds since 1970; without a zone, a borderline result is an error.
 

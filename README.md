@@ -81,7 +81,7 @@ notify:
 | `immich` | the dump loads, every original photo and video is there and matches its checksum, the server starts |
 | `forgejo` | with SQLite: every repository is there, undamaged and at the commit the database knows, attachments and packages are complete, the server runs |
 | `paperless` | with PostgreSQL: the dump loads, every document is there and matches its checksum, the server starts |
-| `postgres`, `mysql` | a dump loads into a real server, and your own query finds enough data |
+| `postgres`, `mysql`, `mongodb` | a dump loads into a real server, and your own query or collection holds enough data |
 | `files` | a folder restores, with enough files, recent ones, and photos and documents that are not scrambled |
 
 For anything else, [write one](docs/recipes.md): it is one YAML file. Recipes for more apps are the most useful thing you can contribute.
@@ -99,6 +99,8 @@ With cron, once a night, after the backup. Cron needs full paths, and the folder
 **As which user?** Best as an ordinary one, with rootless podman. It has to be able to read the repository and the password. If root makes your backups, give that user read access, for example with `setfacl -R -m u:me:rX,d:u:me:rX /mnt/backup/restic`.
 
 Exit status: 0 all good, 1 a backup failed or is overdue, 2 could not be tested.
+
+Several drills run side by side when there is memory for it (`jobs` in the config). One that cannot be tested in such company is tried again by itself before you hear about it.
 
 **Who checks the checker?** A program that has stopped running sends no alarm. So have something else wait for it: `ping` calls an address after every scheduled run, for a monitor such as [healthchecks.io](https://healthchecks.io) or an Uptime Kuma push monitor that raises the alarm when the call stays away. `--metrics FILE` writes the same for Prometheus. And `undisaster selftest` breaks a made-up backup in nine ways and shows that each is noticed.
 
@@ -118,7 +120,7 @@ During a drill your data exists a second time, unencrypted, in `work_dir`. Put t
 
 ## Limits
 
-- Young software. Every built-in recipe was tested against the real app, with good backups and with ones broken on purpose, on rootless podman. **Docker and rootful podman are supported in the code but have not been tested yet.** Reports are welcome.
+- Young software. Every built-in recipe was tested against the real app, with good backups and with ones broken on purpose, on rootless podman. With Docker, a database and a web server are tested on every change, but not every recipe. **Rootful podman has not been tested yet.** Reports are welcome.
 - A pass proves what the recipe checks and nothing more.
 - Each container gets at most 2 GB of memory, unless the recipe says otherwise.
 - A plain folder has no backup date, so its newest file stands in for it. See [`dated_by`](docs/sources.md#dir).
