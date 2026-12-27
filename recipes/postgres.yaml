@@ -12,6 +12,7 @@ services:
     image: "${image}"
     env:
       POSTGRES_PASSWORD: undisaster
+      POSTGRES_INITDB_ARGS: "-N" # do not wait for the disk: this copy is deleted soon
       POSTGRES_DB: "${database}"
     ready:
       # Over TCP: the image's first-start server, which goes away again, has only a socket.

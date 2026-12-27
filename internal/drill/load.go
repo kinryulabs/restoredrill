@@ -44,6 +44,13 @@ $c --user="$1" -N -e "SELECT CONCAT('server=', VERSION())" 2>/dev/null`
 	// Only a superuser may choose the language of messages.
 	postgresEnv = `export LC_ALL=C
 [ "$(psql -X -tAq -U "$1" -d "$2" -c 'show is_superuser' 2>/dev/null)" != on ] || export PGOPTIONS='-c lc_messages=C'
+# This copy is deleted in a moment, so nothing in it has to survive a power cut.
+psql -X -q -U "$1" -d "$2" >/dev/null 2>&1 <<'END' || true
+ALTER SYSTEM SET fsync = off;
+ALTER SYSTEM SET synchronous_commit = off;
+ALTER SYSTEM SET full_page_writes = off;
+SELECT pg_reload_conf();
+END
 printf 'server='; psql -X -tAq -U "$1" -d "$2" -c 'show server_version' 2>/dev/null; echo
 `
 	psqlLoad  = postgresEnv + `psql -X -q -U "$1" -d "$2" -f ` + dumpInContainer + ` 2>&1 >/dev/null` + report + pgElsewhere + done
@@ -51,8 +58,12 @@ printf 'server='; psql -X -tAq -U "$1" -d "$2" -c 'show server_version' 2>/dev/n
 pg_restore --no-owner --no-acl -U "$1" -d "$2" ` + dumpInContainer + ` 2>&1 >/dev/null` + report + pgElsewhere + done
 	mysqlLoad = `read -r MYSQL_PWD; export MYSQL_PWD LC_ALL=C
 c=mariadb; command -v $c >/dev/null 2>&1 || c=mysql
-# Rows of many megabytes load on the live server, and have to here.
-$c --user="$1" -e 'SET GLOBAL max_allowed_packet=1073741824' >/dev/null 2>&1
+# Rows of many megabytes load on the live server, and have to here. The others save time:
+# this copy is deleted in a moment, so nothing in it has to survive a power cut.
+for q in 'SET GLOBAL max_allowed_packet=1073741824' 'SET GLOBAL innodb_flush_log_at_trx_commit=0' \
+	'SET GLOBAL sync_binlog=0' 'ALTER INSTANCE DISABLE INNODB REDO_LOG'; do
+	$c --user="$1" -e "$q" >/dev/null 2>&1
+done
 $c --max-allowed-packet=1G --user="$1" "$2" < ` + dumpInContainer + ` 2>&1 >/dev/null` + report + mysqlElsewhere + done
 )
 

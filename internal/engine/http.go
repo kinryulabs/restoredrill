@@ -143,14 +143,21 @@ func (c *cli) helper(ctx context.Context, runID string) (string, error) {
 	if !runIDRe.MatchString(runID) {
 		return "", fmt.Errorf("bad run ID %q", runID)
 	}
+	defer c.lockRun(runID)()
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	if id := c.helpers[runID]; id != "" {
+	id := c.helpers[runID]
+	c.mu.Unlock()
+	if id != "" {
 		return id, nil
+	}
+	keep := func(id string) {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		c.helpers[runID] = id
 	}
 	name := c.helperName(runID)
 	if up, err := c.Running(ctx, name); err == nil && up {
-		c.helpers[runID] = name
+		keep(name)
 		return name, nil
 	}
 	// An earlier probe may have run out of time while creating it.
@@ -164,11 +171,11 @@ func (c *cli) helper(ctx context.Context, runID string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	id, err := c.launch(ctx, runID, c.helperArgs(runID, ref), nil, nil)
+	id, err = c.launch(ctx, runID, c.helperArgs(runID, ref), nil, nil)
 	if err != nil {
 		return "", err
 	}
-	c.helpers[runID] = id
+	keep(id)
 	return id, nil
 }
 

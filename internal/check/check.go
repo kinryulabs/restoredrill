@@ -158,7 +158,7 @@ func execCheck(ctx context.Context, env *model.Env, c model.Check) verdict {
 	if len(c.Command) == 0 {
 		return unproven("The recipe does not say which command to run.")
 	}
-	_, err := env.Engine.Exec(ctx, id, c.Command, nil)
+	out, err := env.Engine.Exec(ctx, id, c.Command, nil)
 	if err == nil {
 		return pass("The test command worked.")
 	}
@@ -172,7 +172,29 @@ func execCheck(ctx context.Context, env *model.Env, c model.Check) verdict {
 	case !ok:
 		return unproven("The test command could not be run.")
 	}
+	if said := firstLines(out, 3); c.Show && said != "" {
+		return fail("The test command reported a problem: %s.", said)
+	}
 	return fail("The test command reported a problem (exit status %d).", code)
+}
+
+// firstLines quotes the first lines of a command's output. Names in it come from the
+// backup, so they are shown as untrusted text.
+func firstLines(out string, most int) string {
+	var said []string
+	n := 0
+	for _, line := range strings.Split(out, "\n") {
+		if line = strings.TrimSpace(line); line == "" {
+			continue
+		}
+		if n++; n <= most {
+			said = append(said, show(line))
+		}
+	}
+	if n > most {
+		said = append(said, fmt.Sprintf("and %s more", count(int64(n-most))))
+	}
+	return strings.Join(said, ", ")
 }
 
 // stoppedService returns name when it is a service of this run known to have exited.

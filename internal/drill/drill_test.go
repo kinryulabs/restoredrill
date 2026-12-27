@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kinryulabs/undisaster/internal/disk"
 	"github.com/kinryulabs/undisaster/internal/model"
 	"github.com/kinryulabs/undisaster/internal/source"
 )
@@ -49,7 +50,7 @@ func (f *fakeSource) Restore(_ context.Context, _ model.Snapshot, dest string) e
 type fakeEngine struct {
 	calls      []string
 	running    bool
-	stopAfter  int // Running answers true this many times, when set
+	execErr    error
 	startErr   error
 	httpErr    error
 	httpStatus int
@@ -67,12 +68,6 @@ func (e *fakeEngine) Start(_ context.Context, _ string, s model.Service, b map[s
 	return "id-" + s.Name, e.startErr
 }
 func (e *fakeEngine) Running(context.Context, string) (bool, error) {
-	if e.stopAfter > 0 {
-		if e.stopAfter--; e.stopAfter == 0 {
-			e.running = false
-			return true, nil
-		}
-	}
 	return e.running, nil
 }
 func (e *fakeEngine) OutOfMemory(context.Context, string) bool { return e.oom }
@@ -80,6 +75,9 @@ func (e *fakeEngine) Exec(ctx context.Context, _ string, argv []string, _ []byte
 	if e.execWaits {
 		<-ctx.Done()
 		return "", ctx.Err()
+	}
+	if e.execErr != nil {
+		return "", e.execErr
 	}
 	e.log("exec " + argv[0])
 	return e.execOut + "\nexit=0\n", nil
@@ -176,7 +174,7 @@ func TestCancelledDrillIsErrorAndCleansUp(t *testing.T) {
 
 func TestAppThatDiesFailsWithoutLeakingItsOutput(t *testing.T) {
 	var log bytes.Buffer
-	res := (&Runner{WorkDir: t.TempDir(), Source: good(), Engine: &fakeEngine{}, Log: &log}).Run(context.Background(), appDrill())
+	res := (&Runner{WorkDir: t.TempDir(), Source: good(), Engine: &fakeEngine{execErr: errors.New("it is not running")}, Log: &log}).Run(context.Background(), appDrill())
 	if res.Status != model.Fail {
 		t.Fatalf("%+v", res)
 	}
@@ -325,7 +323,7 @@ func TestShrunk(t *testing.T) {
 // An app that needs more memory than it gets says nothing about the backup.
 func TestOutOfMemoryIsNotTheBackup(t *testing.T) {
 	d := appDrill()
-	for _, e := range []*fakeEngine{{oom: true}, {oom: true, running: true, stopAfter: 1}} {
+	for _, e := range []*fakeEngine{{oom: true, execErr: errors.New("it is not running")}, {oom: true}} {
 		res := (&Runner{WorkDir: t.TempDir(), Source: good(), Engine: e}).Run(context.Background(), d)
 		if res.Status != model.Error || !strings.Contains(res.Summary, "memory") {
 			t.Errorf("%s: %s", res.Status, res.Summary)
@@ -548,7 +546,7 @@ func TestNestedMountsAreRefused(t *testing.T) {
 }
 
 func TestAppThatStopsLaterFails(t *testing.T) {
-	eng := &fakeEngine{running: true, stopAfter: 1}
+	eng := &fakeEngine{} // answers once, and is gone after that
 	res := (&Runner{WorkDir: t.TempDir(), Source: good(), Engine: eng}).Run(context.Background(), appDrill())
 	if res.Status != model.Fail {
 		t.Fatalf("%+v", res)
@@ -586,4 +584,24 @@ func TestFutureSnapshotIsNotProof(t *testing.T) {
 func TestMain(m *testing.M) {
 	settle = 10 * time.Millisecond
 	os.Exit(m.Run())
+}
+
+func TestDrillsDoNotCountOnTheSameSpace(t *testing.T) {
+	dir := t.TempDir()
+	free, err := disk.Free(dir)
+	if err != nil || free < 3*disk.Margin {
+		t.Skip("too little space on this machine to tell")
+	}
+	most := (free - disk.Margin) * 2 / 3
+	b := &Budget{}
+	if err := b.claim("a", dir, most); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.claim("b", dir, most); !errors.Is(err, disk.ErrFull) {
+		t.Errorf("a second drill was promised the same space: %v", err)
+	}
+	b.free("a")
+	if err := b.claim("b", dir, most); err != nil {
+		t.Errorf("the space was not given back: %v", err)
+	}
 }

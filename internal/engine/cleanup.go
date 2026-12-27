@@ -43,13 +43,16 @@ func (c *cli) Cleanup(ctx context.Context, runID string) error {
 	if runID != "" && !runIDRe.MatchString(runID) {
 		return fmt.Errorf("bad run ID %q", runID)
 	}
+	defer c.lockRun(runID)()
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	if runID == "" {
 		clear(c.helpers)
+		c.nets.Clear()
 	} else {
 		delete(c.helpers, runID)
+		c.nets.Delete(runID)
 	}
+	c.mu.Unlock()
 	var errs []error
 	for _, kind := range []string{"container", "volume", "network"} {
 		ids, err := c.list(ctx, kind, runID)

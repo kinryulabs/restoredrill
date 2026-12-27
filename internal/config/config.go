@@ -67,6 +67,10 @@ func Load(file string) (*model.Config, error) {
 		p.add("engine must be podman or docker, or left out to use whichever is installed, got %q", c.Engine)
 	}
 
+	if c.Jobs < 0 || c.Jobs > 32 {
+		p.add("jobs is how many drills may run at the same time, from 1 to 32, or left out to decide by memory and processors, got %d", c.Jobs)
+	}
+
 	if len(c.Drills) == 0 {
 		p.add("there are no drills. Add at least one under drills")
 	}

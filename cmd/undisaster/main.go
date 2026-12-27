@@ -2,6 +2,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -49,6 +50,7 @@ Options:
   --json              print JSON (run, status)
   --verbose           show every step and app output (run); it may contain private data
   --due               run only drills that are due (run)
+  --jobs N            drills at the same time; decided by memory and processors if left out (run)
   --accept-shrink     let the backup be much smaller than last time, once (run)
   --html FILE         also write a status page (run, status)
   --metrics FILE      also write metrics for Prometheus (run, status)
@@ -84,6 +86,7 @@ drills:
 type options struct {
 	config, html, metrics      string
 	json, verbose, due, shrink bool
+	jobs                       int
 }
 
 func main() {
@@ -116,6 +119,7 @@ func dispatch(ctx context.Context, args []string, stdout, stderr io.Writer) (int
 	fs.BoolVar(&o.json, "json", false, "")
 	fs.BoolVar(&o.verbose, "verbose", false, "")
 	fs.BoolVar(&o.due, "due", false, "")
+	fs.IntVar(&o.jobs, "jobs", 0, "")
 	// The flag package stops at the first name; allow options after names too.
 	var names []string
 	for rest := args[1:]; len(rest) > 0; {
@@ -389,27 +393,37 @@ func run(ctx context.Context, cfg *model.Config, o options, names []string, stdo
 	} else if isTerminal(stderr) {
 		steps = stderr
 	}
+	jobs := cmp.Or(o.jobs, cfg.Jobs)
+	if jobs == 0 {
+		jobs = defaultJobs()
+	}
+	if o.verbose { // or the output of several apps would mix
+		jobs = 1
+	}
+	if steps != nil {
+		steps = &lines{w: steps}
+	}
 	code := 0
-	results := []model.Result{}
-	for _, d := range drills {
-		if ctx.Err() != nil {
-			code = max(code, 2)
-			break
-		}
-		var res model.Result
+	results := make([]*model.Result, len(drills))
+	budget := &drill.Budget{}
+	one := func(i int) model.Result {
+		d := drills[i]
 		if src, err := source.New(d.Source); err != nil {
-			res = model.Result{Drill: d.Name, Fingerprint: d.Fingerprint, Started: time.Now(), Status: model.Error, Summary: d.Name + " could not be tested: " + err.Error()}
+			return model.Result{Drill: d.Name, Fingerprint: d.Fingerprint, Started: time.Now(), Status: model.Error, Summary: d.Name + " could not be tested: " + err.Error()}
 		} else {
-			r := &drill.Runner{WorkDir: cfg.WorkDir, Source: src, Steps: steps, Log: output, NoEngine: noEngine}
+			r := &drill.Runner{WorkDir: cfg.WorkDir, Source: src, Steps: steps, Log: output, NoEngine: noEngine, Budget: budget}
 			if !o.shrink {
 				r.Before = stateOf(d).LastPass
 			}
 			if eng != nil {
 				r.Engine, r.Helpers = eng, engine.HelperImages()
 			}
-			res = r.Run(ctx, d)
+			return r.Run(ctx, d)
 		}
-		results = append(results, res)
+	}
+	runAll(ctx, len(drills), jobs, one, func(i int, res model.Result) {
+		d := drills[i]
+		results[i] = &res
 		if err := report.Append(cfg.StateDir, res); err != nil {
 			fmt.Fprintln(stderr, "undisaster: could not save the result:", err)
 			code = 2
@@ -425,9 +439,12 @@ func run(ctx context.Context, cfg *model.Config, o options, names []string, stdo
 			}
 		}
 		code = worstCode(code, res.Status)
+	})
+	if slices.Contains(results, nil) { // stopped before all had their turn
+		code = max(code, 2)
 	}
 	if o.json {
-		if err := writeJSON(stdout, results); err != nil {
+		if err := writeJSON(stdout, slices.DeleteFunc(results, func(r *model.Result) bool { return r == nil })); err != nil {
 			return 2, err
 		}
 	}

@@ -13,7 +13,9 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -26,7 +28,7 @@ import (
 
 const (
 	marker         = ".undisaster-run"
-	cleanupTimeout = 3 * time.Minute
+	cleanupTimeout = 10 * time.Minute // a busy machine can take long, and giving up leaves data behind
 	defaultReady   = 3 * time.Minute
 	probeTimeout   = 10 * time.Second
 )
@@ -44,8 +46,10 @@ type Runner struct {
 	Engine  model.Engine
 	// NoEngine says why there is no Engine.
 	NoEngine string
-	Helpers  []string  // images the engine needs for itself
-	Steps    io.Writer // what is going on, one line per step
+	// Budget is shared by drills that run at the same time.
+	Budget  *Budget
+	Helpers []string  // images the engine needs for itself
+	Steps   io.Writer // what is going on, one line per step
 	// Before is the last result that passed, which the size of this one is compared with.
 	Before *model.Result
 	Log    io.Writer // container logs; they may contain app output, so they are never stored
@@ -193,6 +197,7 @@ func (r *Runner) Run(parent context.Context, d model.Drill) (res model.Result) {
 	go r.guardDisk(ctx, full)
 
 	runDir := filepath.Join(r.WorkDir, res.RunID)
+	defer func() { r.Budget.free(res.RunID) }() // once the files are gone
 	defer func() {
 		if p := recover(); p != nil {
 			add(&res, model.CheckResult{Name: "The drill ran", Type: "drill", Status: model.Error, Detail: fmt.Sprintf("undisaster hit a bug: %v", p)})
@@ -224,6 +229,40 @@ func (r *Runner) Run(parent context.Context, d model.Drill) (res model.Result) {
 		add(&res, model.CheckResult{Name: o.claim, Type: "drill", Status: o.status, Detail: o.detail})
 	}
 	return res
+}
+
+// Budget keeps drills that run at the same time from counting on the same free space.
+type Budget struct {
+	mu   sync.Mutex
+	held map[string]int64
+}
+
+func (b *Budget) claim(run, dir string, size int64) error {
+	if b == nil {
+		return disk.Room(dir, size)
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	need := size
+	for _, n := range b.held { // partly on the disk already, so this errs on the safe side
+		need += n
+	}
+	if err := disk.Room(dir, need); err != nil {
+		return err
+	}
+	if b.held == nil {
+		b.held = map[string]int64{}
+	}
+	b.held[run] = size
+	return nil
+}
+
+func (b *Budget) free(run string) {
+	if b != nil {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		delete(b.held, run)
+	}
 }
 
 // guardDisk stops the drill before it fills a disk that live apps also use. A small dump
@@ -333,7 +372,7 @@ func (r *Runner) run(ctx context.Context, d model.Drill, runDir string, res *mod
 	if err != nil {
 		return sourceError("There is room to restore", "Could not work out how large the restore is: ", err)
 	}
-	if err := disk.Room(runDir, size); err != nil {
+	if err := r.Budget.claim(res.RunID, runDir, size); err != nil {
 		return unproven("There is room to restore", "The restore does not fit: %v. Set work_dir to a larger disk, or list just the folders the recipe needs under include in the source.", err)
 	}
 
@@ -438,10 +477,14 @@ func (r *Runner) stillUp(ctx context.Context, services []model.Service, env *mod
 	if len(services) == 0 {
 		return nil
 	}
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-time.After(time.Until(started.Add(settle))):
+	// A database that has taken in its dump and answered does not die of it later. An
+	// app that runs on restored files might.
+	if slices.ContainsFunc(services, func(s model.Service) bool { return len(s.Mounts) > 0 }) {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(time.Until(started.Add(settle))):
+		}
 	}
 	for _, svc := range services {
 		claim := svc.Name + " keeps running"
@@ -650,15 +693,7 @@ func (r *Runner) waitReady(ctx context.Context, env *model.Env, svc model.Servic
 	limit := svc.Ready.Timeout.Or(defaultReady)
 	deadline := time.Now().Add(limit)
 	last := errors.New("no answer yet")
-	for {
-		up, err := r.Engine.Running(ctx, id)
-		if err != nil {
-			r.logf("--- %v ---", err)
-			return model.ErrEngine
-		}
-		if !up {
-			return errors.New("it stopped by itself")
-		}
+	for pause := 200 * time.Millisecond; ; pause = min(pause*3/2, time.Second) {
 		// One request that hangs must not use up the whole time. A command may need
 		// longer, and would go on running in the container if it were cut off.
 		once := max(time.Until(deadline), time.Second)
@@ -675,6 +710,14 @@ func (r *Runner) waitReady(ctx context.Context, env *model.Env, svc model.Servic
 		if last == nil {
 			return nil
 		}
+		up, err := r.Engine.Running(ctx, id)
+		if err != nil {
+			r.logf("--- %v ---", err)
+			return model.ErrEngine
+		}
+		if !up {
+			return errors.New("it stopped by itself")
+		}
 		if time.Now().After(deadline) {
 			if errors.Is(last, model.ErrEngine) {
 				return model.ErrEngine
@@ -687,7 +730,7 @@ func (r *Runner) waitReady(ctx context.Context, env *model.Env, svc model.Servic
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-time.After(time.Second):
+		case <-time.After(pause):
 		}
 	}
 }

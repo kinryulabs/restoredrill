@@ -8,6 +8,7 @@
 | `notify` | list, see below |
 | `state_dir` | history of results; `~/.local/state/undisaster` if left out. Needed when there is no `HOME`, as in a systemd system service |
 | `work_dir` | where backups are restored to for the time of a drill; `work` in `state_dir` if left out. Needs room for the largest restore |
+| `jobs` | how many drills may run at the same time. Left out: up to 4, by free memory and processors. `run --jobs N` overrides it |
 | `engine` | `podman` or `docker`; whichever is there if left out |
 
 ## drills

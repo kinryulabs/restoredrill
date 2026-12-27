@@ -31,6 +31,7 @@ type Config struct {
 	StateDir string   `yaml:"state_dir"` // history and reports
 	WorkDir  string   `yaml:"work_dir"`  // restores land here, then are deleted
 	Engine   string   `yaml:"engine"`    // podman | docker | "" (auto, podman first)
+	Jobs     int      `yaml:"jobs"`      // drills at the same time; 0 = by memory and processors
 	Drills   []Drill  `yaml:"drills"`
 	Notify   []Notify `yaml:"notify"`
 }
@@ -175,6 +176,9 @@ type Check struct {
 	// http, exec
 	HTTP    *HTTPProbe `yaml:"http"`
 	Command []string   `yaml:"command"` // exec: run in Service, exit status 0
+	// Show puts the first lines the command prints into the result when it fails. They
+	// are stored and sent out, so the command must print names only, never contents.
+	Show bool `yaml:"show"`
 
 	// files_match: Query (against Service, or the SQLite file at Path) returns one
 	// file path per row, and optionally its size in bytes as a second column. Each, after StripPrefix, must exist under Root.

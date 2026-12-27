@@ -225,7 +225,7 @@ var checkFields = map[string][]string{
 	"sqlite":      {"path", "query", "min", "newest"},
 	"sql":         {"service", "query", "min", "newest"},
 	"http":        {"http"},
-	"exec":        {"service", "command"},
+	"exec":        {"service", "command", "show"},
 	"files_match": {"service", "path", "query", "min", "root", "strip_prefix", "max_missing"},
 }
 

@@ -277,7 +277,7 @@ Every check has a `type` and a `name`. Write the name as a claim that somebody w
 | `sql` | `query` finds something in the database of `service`, which needs a `load` section | `min`, `newest` |
 | `files_match` | every file the database lists is in the backup | see below |
 | `http` | the app answers | `http` with `url`; `status`, 200 if left out; `contains`, a text the page must hold; `headers` |
-| `exec` | `command`, a list, succeeds inside `service` | |
+| `exec` | `command`, a list, succeeds inside `service` | `show: true` puts the first three lines it prints into the result when it fails. Results are stored and sent out, so print names only, never contents |
 
 For `sqlite` and `sql`, the query returns one row with one column. With `min` it must be at least that number. With `newest` it must be a time, at most this long before the backup. Return it in UTC with a time zone, or as seconds since 1970; without a zone, a borderline result is an error.
 

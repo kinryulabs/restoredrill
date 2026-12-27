@@ -69,6 +69,8 @@ type cli struct {
 
 	mu      sync.Mutex        // guards network and container creation
 	helpers map[string]string // run ID -> probe container
+	locks   sync.Map          // run ID -> *sync.Mutex; mu guards only helpers
+	nets    sync.Map          // run IDs whose network has been made and checked
 }
 
 var _ model.Engine = (*cli)(nil)
@@ -177,8 +179,7 @@ func (c *cli) Start(ctx context.Context, runID string, svc model.Service, binds 
 		return "", fmt.Errorf("service %s: %w", svc.Name, err)
 	}
 
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	defer c.lockRun(runID)()
 	if err := c.ensureNetwork(ctx, runID); err != nil {
 		return "", err
 	}
@@ -517,7 +518,17 @@ func (c *cli) networkArgs(runID string) []string {
 	return append(a, c.netName(runID))
 }
 
+// lockRun lets one thing at a time happen to a run, while other runs go on.
+func (c *cli) lockRun(runID string) (unlock func()) {
+	l, _ := c.locks.LoadOrStore(runID, &sync.Mutex{})
+	l.(*sync.Mutex).Lock()
+	return l.(*sync.Mutex).Unlock
+}
+
 func (c *cli) ensureNetwork(ctx context.Context, runID string) error {
+	if _, ok := c.nets.Load(runID); ok {
+		return nil
+	}
 	name := c.netName(runID)
 	ids, err := c.list(ctx, "network", runID)
 	if err != nil {
@@ -535,6 +546,7 @@ func (c *cli) ensureNetwork(ctx context.Context, runID string) error {
 	if !n.Internal || !c.owned(n.labels()) {
 		return fmt.Errorf("network %s is not an isolated drill network: refusing to use it", name)
 	}
+	c.nets.Store(runID, true)
 	return nil
 }
 
