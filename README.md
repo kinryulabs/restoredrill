@@ -78,6 +78,7 @@ notify:
 |---|---|
 | `vaultwarden` | users and items are there, every attachment is there in full, the server runs on the data |
 | `nextcloud` | with PostgreSQL: the dump loads, every file users stored is there in full, Nextcloud starts |
+| `immich` | the dump loads, every original photo and video is there and matches its checksum, the server starts |
 | `postgres`, `mysql` | a dump loads into a real server, and your own query finds enough data |
 | `files` | a folder restores, with enough files, recent ones, and photos and documents that are not scrambled |
 

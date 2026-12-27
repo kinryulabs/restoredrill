@@ -54,6 +54,28 @@ Checks that the dump loads, is recent and holds accounts; that every file the da
 - `dump_age` is used twice: for the time the dump was written, and for the last background job recorded in it. That second one finds a fresh dump of an old database. If your background jobs only run when somebody opens a page (the AJAX setting), raise it.
 - Not checked: files in the trash, old versions, group folders, external storage, and object storage as the main storage. With server-side encryption, the keys must be in the backup too: `data/files_encryption` and the folder of the same name in each user's folder.
 
+### immich
+
+```yaml
+recipe: immich
+vars:
+  upload: srv/immich/library      # UPLOAD_LOCATION; holds upload and library
+  dump: srv/immich/library/backups/immich-db-backup-*.sql.gz
+  version: v4.0.1
+  postgres: 19-vectorchord1.5.0   # the tag in your compose file
+```
+
+Checks that the dump loads with its extensions, is recent and holds accounts; that every original the database lists is on disk with the right size and the checksum Immich stored for it; and that the server starts and finds its administrator.
+
+- Immich writes a dump into `backups` every night by itself, and the example uses those. One made with `pg_dump` works too.
+- Back up the dump first and the files after it, or both at a quiet time. A photo deleted for good in between counts as missing: raise `max_missing` a little if that happens.
+- `thumbs` and `encoded-video` may be left out of the backup. Immich can make them again.
+- Photos in the trash are checked too, as they are still on disk. External libraries are not: they are somewhere else, so give them a drill of their own with the `files` recipe.
+- Every original is read once to compute its checksum. For a large library, raise `timeout` in the drill.
+- `used_within` looks at the last use by a logged-in device and the last photo added.
+- Machine learning is not started, and neither are Immich's background jobs.
+- Not checked: profile pictures, and the sidecar files with edited details, which are in the database as well.
+
 ### postgres
 
 ```yaml

@@ -1,0 +1,107 @@
+name: immich
+description: Immich. Proves that the server starts, and that its accounts and every original photo and video come back undamaged.
+vars:
+  upload: {help: "UPLOAD_LOCATION inside the backup; the folder that holds upload and library", required: true}
+  dump: {help: "the database dump inside the backup; for the ones Immich makes itself, UPLOAD_LOCATION plus /backups/immich-db-backup-*.sql.gz", required: true}
+  version: {help: "Immich version, as in IMMICH_VERSION; must match the live server, never older", default: v4.0.1}
+  postgres: {help: "tag of ghcr.io/immich-app/postgres; copy it from your compose file, never lower", default: 19-vectorchord1.5.0}
+  valkey: {help: "Valkey version; it starts empty, so it hardly matters", default: "9.2.2"}
+  min_users: {help: "fewest accounts you would expect", default: "1"}
+  min_files: {help: "fewest photos and videos you would expect, all users together, without external libraries", default: "1"}
+  used_within: {help: "someone used Immich or added a photo at most this long before the backup; empty to skip", default: "30d"}
+  max_missing: {help: "originals that may be missing, for backups made while people were working", default: "0"}
+  dump_age: {help: "the dump was written at most this long before the backup; empty to skip", default: "2d"}
+services:
+  - name: database
+    image: "ghcr.io/immich-app/postgres:${postgres}"
+    memory: 4g # building the search indexes of a large library
+    env:
+      POSTGRES_PASSWORD: undisaster
+      POSTGRES_DB: immich
+    ready:
+      # Over TCP: the image's first-start server, which goes away again, has only a socket.
+      exec: [pg_isready, --host=127.0.0.1, --username=postgres]
+      timeout: 3m
+    load:
+      engine: postgres
+      dump: "${dump}"
+      newest: "${dump_age}"
+      database: immich
+      user: postgres
+  - name: redis
+    image: "docker.io/valkey/valkey:${valkey}"
+    ready:
+      exec: [valkey-cli, ping]
+      timeout: 1m
+  - name: immich
+    image: "ghcr.io/immich-app/immich-server:${version}"
+    mounts:
+      - {from: "${upload}", to: /data} # paths of older installs are moved here on start-up
+    env:
+      DB_HOSTNAME: database
+      DB_USERNAME: postgres
+      DB_PASSWORD: undisaster
+      DB_DATABASE_NAME: immich
+      REDIS_HOSTNAME: redis
+      # The other worker runs the background jobs, which could change the restored copy.
+      IMMICH_WORKERS_INCLUDE: api
+      # Thumbnails and converted videos may be left out of a backup: Immich can make them again.
+      IMMICH_IGNORE_MOUNT_CHECK_ERRORS: "true"
+    ready:
+      http: {url: "http://immich:2283/api/server/ping"}
+      timeout: 10m # a newer version first brings the database up to date
+checks:
+  - type: files
+    name: The dump was written shortly before the backup
+    path: "${dump}"
+    min_bytes: 1
+    newest: "${dump_age}"
+  - type: sql
+    name: The database has Immich's tables in it
+    service: database
+    query: SELECT count(*) FROM pg_catalog.pg_tables WHERE tablename = 'asset'
+    min: 1
+  - type: sql
+    name: The user accounts are there
+    service: database
+    query: SELECT count(*) FROM "user" WHERE "deletedAt" IS NULL
+    min: "${min_users}"
+  - type: sql
+    name: Immich was in use shortly before the backup
+    service: database
+    query: SELECT greatest((SELECT max("updatedAt") FROM session), (SELECT max("createdAt") FROM asset))
+    newest: "${used_within}"
+  - type: files_match
+    name: Every original photo and video is there in full
+    service: database
+    # Files in the trash are still on disk. Those with status deleted are being removed.
+    # External libraries are somewhere else. The database holds full paths, which start
+    # with the folder the live server used.
+    query: >-
+      SELECT CASE WHEN starts_with(a."originalPath", m.folder) THEN substr(a."originalPath", length(m.folder) + 1)
+      ELSE a."originalPath" END, e."fileSizeInByte"
+      FROM asset a
+      LEFT JOIN asset_exif e ON e."assetId" = a.id
+      CROSS JOIN (SELECT coalesce((SELECT rtrim(value->>'location', '/') FROM system_metadata
+      WHERE key = 'MediaLocation'), '/data') || '/' AS folder) m
+      WHERE NOT a."isExternal" AND NOT a."isOffline" AND a.status <> 'deleted'
+    root: "${upload}"
+    min: "${min_files}"
+    max_missing: "${max_missing}"
+  - type: http
+    name: Immich runs and knows its administrator
+    http: {url: "http://immich:2283/api/server/config", contains: '"isInitialized":true'} # asks the database
+  - type: exec
+    name: No original photo or video is damaged
+    service: immich
+    # Immich stores the SHA-1 of every original. Missing files are counted above.
+    command:
+      - bash
+      - -c
+      - |
+        export PGHOST=database PGUSER=postgres PGPASSWORD=undisaster PGDATABASE=immich
+        psql -XAtq --set=ON_ERROR_STOP=1 > /tmp/sums <<'END' || exit 126 # nothing was tested
+        SELECT encode(checksum, 'hex') || '  ' || "originalPath" FROM asset
+        WHERE NOT "isExternal" AND NOT "isOffline" AND status <> 'deleted'
+        END
+        [ ! -s /tmp/sums ] || sha1sum --check --quiet --ignore-missing /tmp/sums

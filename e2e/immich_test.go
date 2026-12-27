@@ -1,0 +1,218 @@
+//go:build e2e
+
+package e2e
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"image"
+	"image/jpeg"
+	"math/rand"
+	"mime/multipart"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/kinryulabs/undisaster/internal/model"
+)
+
+// photo makes a real JPEG that is different for every seed.
+func photo(l *lab, seed int64) []byte {
+	l.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, 320, 240))
+	rand.New(rand.NewSource(seed)).Read(img.Pix)
+	var b bytes.Buffer
+	l.must(jpeg.Encode(&b, img, nil))
+	return b.Bytes()
+}
+
+type photos struct {
+	*lab
+	url, token string
+}
+
+func (p *photos) call(method, path string, body, into any) {
+	p.Helper()
+	headers := map[string]string{"Authorization": "Bearer " + p.token}
+	var data []byte
+	if body != nil {
+		var err error
+		data, err = json.Marshal(body)
+		p.must(err)
+		headers["Content-Type"] = "application/json"
+	}
+	out := p.request(method, p.url+"/api"+path, headers, bytes.NewReader(data))
+	if into != nil {
+		p.must(json.Unmarshal([]byte(out), into))
+	}
+}
+
+func (p *photos) logIn(email string) (user string) {
+	p.Helper()
+	var login struct{ AccessToken, UserID string }
+	p.call("POST", "/auth/login", map[string]string{"email": email, "password": fakePassword}, &login)
+	p.token = login.AccessToken
+	return login.UserID
+}
+
+func (p *photos) upload(seed int64) (id string) {
+	p.Helper()
+	var body bytes.Buffer
+	form := multipart.NewWriter(&body)
+	now := time.Now().UTC().Format(time.RFC3339)
+	p.must(form.WriteField("fileCreatedAt", now))
+	p.must(form.WriteField("fileModifiedAt", now))
+	part, err := form.CreateFormFile("assetData", fmt.Sprintf("holiday é %d.jpg", seed))
+	p.must(err)
+	_, err = part.Write(photo(p.lab, seed))
+	p.must(err)
+	p.must(form.Close())
+	var asset struct{ ID string }
+	p.must(json.Unmarshal([]byte(p.request("POST", p.url+"/api/assets",
+		map[string]string{"Content-Type": form.FormDataContentType(), "Authorization": "Bearer " + p.token}, &body)), &asset))
+	return asset.ID
+}
+
+func TestImmich(t *testing.T) {
+	l := newLab(t)
+	l.asRoot("mkdir -p immich/library outside")
+	l.must(l.writeLive("outside/kept.jpg", photo(l, 100)))
+	l.must(l.writeLive("outside/gone.jpg", photo(l, 101)))
+	// The live names and passwords must not matter to the drill.
+	db := l.start("immich-database", "--publish=127.0.0.1::2283",
+		"--env=POSTGRES_DB=livephotos", "--env=POSTGRES_USER=liveuser", "--env=POSTGRES_PASSWORD="+fakePassword,
+		"ghcr.io/immich-app/postgres:"+recipeDefault(t, "immich", "postgres"))
+	l.wait("postgres starts", func() error {
+		_, err := l.try("", "podman", "exec", db, "pg_isready", "--host=127.0.0.1")
+		return err
+	})
+	redis := l.start("immich-redis", "--network=container:"+db, "docker.io/valkey/valkey:"+recipeDefault(t, "immich", "valkey"))
+	app := l.start("immich", "--network=container:"+db, "--volume="+l.live+"/immich/library:/data", "--volume="+l.live+"/outside:/outside",
+		"--env=DB_HOSTNAME=127.0.0.1", "--env=DB_DATABASE_NAME=livephotos", "--env=DB_USERNAME=liveuser", "--env=DB_PASSWORD="+fakePassword,
+		"--env=REDIS_HOSTNAME=127.0.0.1", "ghcr.io/immich-app/immich-server:"+recipeDefault(t, "immich", "version"))
+	p := &photos{lab: l, url: l.address(db, "2283")}
+	l.wait("immich starts", func() error { _, err := request("GET", p.url+"/api/server/ping", nil, nil); return err })
+	query := func(text string) string {
+		l.Helper()
+		return strings.TrimSpace(l.sh(text, "podman", "exec", "--interactive", db, "psql", "--quiet", "--no-align", "--tuples-only",
+			"--set=ON_ERROR_STOP=1", "--username=liveuser", "--dbname=livephotos"))
+	}
+	until := func(what, text, want string) {
+		l.Helper()
+		l.wait(what, func() error {
+			if got := query(text); got != want {
+				return fmt.Errorf("%s returned %s, not %s", text, got, want)
+			}
+			return nil
+		})
+	}
+	// Immich's own dump job. It writes under another name first.
+	dump := func(to string) {
+		l.Helper()
+		l.asRoot("rm -f immich/library/backups/*.sql.gz")
+		p.call("POST", "/jobs", map[string]string{"name": "backup-database"}, nil)
+		l.wait("immich writes a dump", func() error {
+			_, err := l.try("", "sh", "-ec", "ls immich/library/backups/immich-db-backup-*.sql.gz")
+			return err
+		})
+		if to != "" {
+			l.asRoot(`mkdir -p dumps; mv immich/library/backups/*.sql.gz "dumps/$1"`, to)
+		}
+	}
+
+	p.call("POST", "/auth/admin-sign-up", map[string]string{"email": "admin@example.com", "name": "Admin", "password": fakePassword}, nil)
+	admin := p.logIn("admin@example.com")
+	dump("no-photos.sql.gz")
+	p.upload(1)
+	trashed := p.upload(2)
+	until("details are read", `SELECT count("fileSizeInByte") FROM asset_exif`, "2")
+	// A storage template moves photos from upload/ to library/. With it off again, new
+	// ones stay in upload/, so there are some of both.
+	var settings map[string]any
+	p.call("GET", "/admin/config", nil, &settings)
+	settings["storageTemplate"].(map[string]any)["enabled"] = true
+	p.call("PUT", "/admin/config", settings, nil)
+	until("photos are moved", `SELECT count(*) FROM asset WHERE "originalPath" LIKE '/data/library/%'`, "2")
+	settings["storageTemplate"].(map[string]any)["enabled"] = false
+	p.call("PUT", "/admin/config", settings, nil)
+	p.call("POST", "/admin/users", map[string]any{"email": "someone@example.com", "name": "Someone", "password": fakePassword}, nil)
+	p.logIn("someone@example.com")
+	p.upload(3)
+	p.upload(4)
+	p.logIn("admin@example.com")
+	p.call("DELETE", "/assets", map[string]any{"ids": []string{trashed}}, nil)
+	// Files in an external library are not in Immich's folder, and one of them is gone.
+	var library struct{ ID string }
+	p.call("POST", "/libraries", map[string]any{"ownerId": admin, "importPaths": []string{"/outside"}}, &library)
+	p.call("POST", "/libraries/"+library.ID+"/scan", nil, nil)
+	until("the external library is read", `SELECT count(*) FROM asset WHERE "isExternal"`, "2")
+	l.asRoot("rm outside/gone.jpg")
+	p.call("POST", "/libraries/"+library.ID+"/scan", nil, nil)
+	until("a file is noticed to be gone", `SELECT count(*) FROM asset WHERE "isOffline"`, "1")
+	until("a photo is in the trash", `SELECT count(*) FROM asset WHERE status = 'trashed' AND NOT "isExternal"`, "1")
+	until("thumbnails are made", `SELECT count(DISTINCT "assetId") >= 5 FROM asset_file WHERE type = 'thumbnail'`, "t")
+
+	dump("")
+	l.sh("", "sh", "-ec", `mkdir -p dumps; podman exec "$1" pg_dump --username=liveuser livephotos > dumps/plain.sql`, "sh", db)
+	l.sh("", "sh", "-ec", `podman exec "$1" sh -c 'createdb --username=liveuser nothing; pg_dump --username=liveuser nothing' > dumps/empty-database.sql`, "sh", db)
+	l.stop(app)
+	l.stop(redis)
+	// Installs from before version 1.137 kept their photos under another path, and may still do.
+	query(`UPDATE asset SET "originalPath" = replace("originalPath", '/data/', '/usr/src/app/upload/');
+		UPDATE asset_file SET path = replace(path, '/data/', '/usr/src/app/upload/');
+		UPDATE system_metadata SET value = '{"location": "/usr/src/app/upload"}' WHERE key = 'MediaLocation'`)
+	l.sh("", "sh", "-ec", `podman exec "$1" pg_dump --username=liveuser livephotos > dumps/older-install.sql`, "sh", db)
+	query(`UPDATE session SET "updatedAt" = now() - interval '60 days'; UPDATE asset SET "createdAt" = now() - interval '60 days'`)
+	// A trigger sets updatedAt again, so the sessions have to go.
+	query("DELETE FROM session")
+	l.sh("", "sh", "-ec", `podman exec "$1" pg_dump --username=liveuser livephotos > dumps/stale.sql`, "sh", db)
+	query(`DELETE FROM "user"`)
+	l.sh("", "sh", "-ec", `podman exec "$1" pg_dump --username=liveuser livephotos > dumps/no-users.sql`, "sh", db)
+	l.stop(db)
+	l.asRoot(`cd dumps
+		good=$(ls ../immich/library/backups/immich-db-backup-*.sql.gz)
+		head -c $(($(wc -c < "$good") / 2)) "$good" > cut.sql.gz
+		: > empty.sql.gz
+		cp "$good" old.sql.gz
+		touch -d '30 days ago' old.sql.gz`)
+
+	l.backup("healthy")
+	l.backup("only-originals", "--exclude=thumbs", "--exclude=encoded-video")
+	l.backup("uploads-left-out", "--exclude="+l.live+"/immich/library/upload")
+	l.backup("dumps-left-out", "--exclude="+l.live+"/immich/library/backups")
+	broken := func(tag, damage string) {
+		l.asRoot("cp -a immich good; cd immich/library; " + damage)
+		l.backup(tag, "--exclude="+l.live+"/good")
+		l.asRoot("rm -r immich; mv good immich")
+	}
+	one := `f=$(find library -name '*.jpg' | sort | head -n 1); `
+	broken("one-photo-lost", one+`rm "$f"`)
+	broken("one-photo-cut-off", one+`truncate -s 5000 "$f"`)
+	broken("one-photo-damaged", one+`printf damaged | dd of="$f" bs=1 seek=5000 conv=notrunc 2>/dev/null`)
+	broken("newest-dump-empty", `: > backups/immich-db-backup-29990101T020000-v4.0.1-pg19.0.sql.gz`)
+
+	const own = "immich/library/backups/immich-db-backup-*.sql.gz"
+	run := func(name, tag string, want model.Status, dump string, says ...string) {
+		l.drill(drill{name: name, tag: tag, recipe: "immich", want: want, says: says, vars: map[string]string{
+			"upload": "immich/library", "dump": dump, "min_users": "2", "min_files": "4"}})
+	}
+	run("healthy", "healthy", model.Pass, own, "All 4 files")
+	run("healthy-pg_dump", "healthy", model.Pass, "dumps/plain.sql", "All 4 files")
+	run("healthy-only-originals", "only-originals", model.Pass, own, "All 4 files")
+	run("healthy-older-install", "healthy", model.Pass, "dumps/older-install.sql", "All 4 files")
+	run("damaged-older-install", "one-photo-damaged", model.Fail, "dumps/older-install.sql", "No original photo or video is damaged")
+	run("uploads-left-out", "uploads-left-out", model.Fail, own, "2 of 4 files", "missing")
+	run("one-photo-lost", "one-photo-lost", model.Fail, own, "1 of 4 files", "missing")
+	run("one-photo-cut-off", "one-photo-cut-off", model.Fail, own, "1 of 4 files", "wrong size")
+	run("one-photo-damaged", "one-photo-damaged", model.Fail, own, "No original photo or video is damaged")
+	run("dumps-left-out", "dumps-left-out", model.Fail, own, "does not contain")
+	run("newest-dump-empty", "newest-dump-empty", model.Fail, own, "is empty")
+	run("dump-empty", "healthy", model.Fail, "dumps/empty.sql.gz", "is empty")
+	run("dump-cut-off", "healthy", model.Fail, "dumps/cut.sql.gz", "damaged or cut off")
+	run("dump-job-stopped", "healthy", model.Fail, "dumps/old.sql.gz", "shortly before the backup", "30 days")
+	run("old-data-in-a-new-dump", "healthy", model.Fail, "dumps/stale.sql", "Immich was in use", "60 days")
+	run("empty-database", "healthy", model.Fail, "dumps/empty-database.sql", "has Immich's tables in it", "returned 0")
+	run("no-users", "healthy", model.Fail, "dumps/no-users.sql", "user accounts", "returned 0")
+	run("no-photos", "healthy", model.Fail, "dumps/no-photos.sql.gz", "lists no files")
+}

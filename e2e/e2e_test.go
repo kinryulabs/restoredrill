@@ -97,6 +97,10 @@ func (l *lab) must(err error) {
 	}
 }
 
+func (l *lab) writeLive(path string, data []byte) error {
+	return os.WriteFile(filepath.Join(l.live, path), data, 0o644)
+}
+
 func (l *lab) sh(stdin string, argv ...string) string {
 	l.Helper()
 	out, err := l.try(stdin, argv...)
