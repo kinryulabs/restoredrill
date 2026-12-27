@@ -1,7 +1,7 @@
 //go:build e2e
 
 // Package e2e proves the built-in recipes against the real apps: it fills an app with
-// data, backs it up with restic, and runs the compiled restoredrill on that backup and
+// data, backs it up with restic, and runs the compiled undisaster on that backup and
 // on deliberately broken ones. See README.md here for how to run it.
 package e2e
 
@@ -26,7 +26,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"github.com/kinryulabs/restoredrill/internal/model"
+	"github.com/kinryulabs/undisaster/internal/model"
 )
 
 // Obviously fake, and only ever used by throwaway containers.
@@ -42,8 +42,8 @@ func TestMain(m *testing.M) {
 			return 1
 		}
 		defer os.RemoveAll(dir)
-		binary = filepath.Join(dir, "restoredrill")
-		if out, err := exec.Command("go", "build", "-o", binary, "../cmd/restoredrill").CombinedOutput(); err != nil {
+		binary = filepath.Join(dir, "undisaster")
+		if out, err := exec.Command("go", "build", "-o", binary, "../cmd/undisaster").CombinedOutput(); err != nil {
 			fmt.Fprintf(os.Stderr, "build: %v\n%s", err, out)
 			return 1
 		}
@@ -208,7 +208,7 @@ func request(method, url string, headers map[string]string, body io.Reader) (str
 	return string(data), err
 }
 
-// drill is one run of restoredrill, and what it must say.
+// drill is one run of undisaster, and what it must say.
 type drill struct {
 	name   string
 	tag    string // snapshot to use; the drill's name when empty
@@ -250,7 +250,7 @@ func (l *lab) drill(d drill) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		file := filepath.Join(dir, "restoredrill.yaml")
+		file := filepath.Join(dir, "undisaster.yaml")
 		if err := os.WriteFile(file, config, 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -270,7 +270,7 @@ func (l *lab) drill(d drill) {
 			t.Error("the restic repository changed")
 		}
 		for _, kind := range []string{"container", "network", "volume"} {
-			args := []string{kind, "ls", "--quiet", "--filter=label=restoredrill.run=" + res.RunID}
+			args := []string{kind, "ls", "--quiet", "--filter=label=undisaster.run=" + res.RunID}
 			if kind == "container" {
 				args = append(args, "--all")
 			}
@@ -291,7 +291,7 @@ func (l *lab) drill(d drill) {
 	})
 }
 
-// runBinary waits for its turn: restoredrill refuses to run twice at once.
+// runBinary waits for its turn: undisaster refuses to run twice at once.
 func runBinary(t *testing.T, config string) (text, verbose string, code int) {
 	t.Helper()
 	deadline := time.Now().Add(30 * time.Minute)
@@ -305,11 +305,11 @@ func runBinary(t *testing.T, config string) (text, verbose string, code int) {
 		if err != nil && !errors.As(err, &exit) {
 			t.Fatal(err)
 		}
-		if !strings.Contains(errOut.String(), "another restoredrill is already running") {
+		if !strings.Contains(errOut.String(), "another undisaster is already running") {
 			return out.String(), errOut.String(), cmd.ProcessState.ExitCode()
 		}
 		if time.Now().After(deadline) {
-			t.Fatal("another restoredrill kept running")
+			t.Fatal("another undisaster kept running")
 		}
 		time.Sleep(500 * time.Millisecond)
 	}

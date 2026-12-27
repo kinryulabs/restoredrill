@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/kinryulabs/restoredrill/internal/model"
+	"github.com/kinryulabs/undisaster/internal/model"
 )
 
 func urlHost(raw string) string {

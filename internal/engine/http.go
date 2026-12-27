@@ -11,14 +11,14 @@ import (
 	"strings"
 	"time"
 
-	"github.com/kinryulabs/restoredrill/internal/model"
+	"github.com/kinryulabs/undisaster/internal/model"
 )
 
 const (
 	maxBody            = 1 << 20
 	defaultHTTPTimeout = 60 * time.Second
 	httpMargin         = 500 * time.Millisecond // to bring the answer back out
-	statusPrefix       = "restoredrill-status "
+	statusPrefix       = "undisaster-status "
 )
 
 var headerRe = regexp.MustCompile("^[A-Za-z0-9!#$%&'*+.^_`|~-]+$")
@@ -173,6 +173,6 @@ func (c *cli) helper(ctx context.Context, runID string) (string, error) {
 }
 
 func (c *cli) helperArgs(runID, ref string) []string {
-	return append(c.createArgs(runID, c.helperName(runID), "restoredrill-probe"),
+	return append(c.createArgs(runID, c.helperName(runID), "undisaster-probe"),
 		"--read-only", "--entrypoint=sleep", ref, "2147483647")
 }

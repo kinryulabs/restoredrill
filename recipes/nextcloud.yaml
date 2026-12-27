@@ -15,7 +15,7 @@ services:
   - name: database
     image: "docker.io/library/postgres:${postgres}"
     env:
-      POSTGRES_PASSWORD: restoredrill
+      POSTGRES_PASSWORD: undisaster
       POSTGRES_DB: nextcloud
     ready:
       # Over TCP: the image's first-start server, which goes away again, has only a socket.
@@ -39,14 +39,14 @@ services:
       - sh
       - -ec
       - |
-        cat > /var/www/html/config/zz-restoredrill.config.php <<'END'
+        cat > /var/www/html/config/zz-undisaster.config.php <<'END'
         <?php
         $CONFIG = [
           'dbhost' => 'database',
           'dbport' => '',
           'dbname' => 'nextcloud',
           'dbuser' => 'postgres',
-          'dbpassword' => 'restoredrill',
+          'dbpassword' => 'undisaster',
           'datadirectory' => '/var/www/html/data',
           'trusted_domains' => ['nextcloud'],
           'maintenance' => false,

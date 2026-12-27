@@ -1,6 +1,6 @@
 ---
 name: Recipe request
-about: An app restoredrill should know
+about: An app undisaster should know
 ---
 
 **App and link**

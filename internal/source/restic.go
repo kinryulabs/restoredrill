@@ -17,7 +17,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/kinryulabs/restoredrill/internal/model"
+	"github.com/kinryulabs/undisaster/internal/model"
 )
 
 type restic struct {
@@ -352,7 +352,7 @@ func (r *restic) Size(ctx context.Context, s model.Snapshot) (int64, error) {
 	if len(r.spec.Include) > 0 {
 		// stats cannot count part of a snapshot. A dry run can, from restic 0.17 on.
 		// Its target is never created.
-		args := append([]string{"--dry-run", "--json", "--target=" + filepath.Join(os.TempDir(), "restoredrill-dry-run")}, r.includes()...)
+		args := append([]string{"--dry-run", "--json", "--target=" + filepath.Join(os.TempDir(), "undisaster-dry-run")}, r.includes()...)
 		out, err := r.run(ctx, "restore", append(args, s.ID)...)
 		if ctx.Err() != nil {
 			return 0, ctx.Err()

@@ -11,7 +11,7 @@ services:
   - name: mysql
     image: "${image}"
     env: # MariaDB's image understands these names too
-      MYSQL_ROOT_PASSWORD: restoredrill
+      MYSQL_ROOT_PASSWORD: undisaster
       MYSQL_DATABASE: "${database}"
     ready:
       # Over TCP: the image's first-start server, which goes away again, has only a socket.
@@ -25,7 +25,7 @@ services:
       dump: "${dump}"
       database: "${database}"
       user: root
-      password: restoredrill
+      password: undisaster
 checks:
   - type: files
     name: The dump was written shortly before the backup

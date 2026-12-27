@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/kinryulabs/restoredrill/internal/model"
+	"github.com/kinryulabs/undisaster/internal/model"
 )
 
 func TestRowsWrittenDuringALongBackup(t *testing.T) {

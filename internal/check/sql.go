@@ -6,7 +6,7 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/kinryulabs/restoredrill/internal/model"
+	"github.com/kinryulabs/undisaster/internal/model"
 )
 
 // The clients read two things from stdin: the password on the first line, which the
@@ -156,7 +156,7 @@ func queryFailed(ctx context.Context, env *model.Env, service string, err error)
 	if code, ran := model.ExitCode(err); service != "" && !ran {
 		switch {
 		case strings.Contains(err.Error(), "output is larger than"):
-			return unproven("The query returned more data than restoredrill can read at once.")
+			return unproven("The query returned more data than undisaster can read at once.")
 		case code == 126 || code == 127:
 			return unproven("The database client was not found in the container, so the query could not be run.")
 		}

@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/kinryulabs/restoredrill/internal/model"
+	"github.com/kinryulabs/undisaster/internal/model"
 )
 
 var now = time.Date(2026, 3, 10, 12, 0, 0, 0, time.UTC)
@@ -255,9 +255,9 @@ func TestHTML(t *testing.T) {
 
 // TestWriteSample writes a page of made-up data when asked, to look at the design.
 func TestWriteSample(t *testing.T) {
-	out := os.Getenv("RESTOREDRILL_SAMPLE")
+	out := os.Getenv("UNDISASTER_SAMPLE")
 	if out == "" {
-		t.Skip("RESTOREDRILL_SAMPLE is not set")
+		t.Skip("UNDISASTER_SAMPLE is not set")
 	}
 	dir := t.TempDir()
 	const day = 24 * time.Hour

@@ -1,4 +1,4 @@
-// Package config reads restoredrill.yaml and recipes, and explains what is wrong with them.
+// Package config reads undisaster.yaml and recipes, and explains what is wrong with them.
 package config
 
 import (
@@ -13,11 +13,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/kinryulabs/restoredrill/internal/model"
+	"github.com/kinryulabs/undisaster/internal/model"
 )
 
 const (
-	defaultState   = "~/.local/state/restoredrill"
+	defaultState   = "~/.local/state/undisaster"
 	defaultTimeout = time.Hour
 	defaultEvery   = 7 * 24 * time.Hour
 )
@@ -197,7 +197,7 @@ func validateSource(p *problems, where string, s *model.SourceSpec, base string)
 	}
 }
 
-// keepApart refuses settings that would have restoredrill write into a backup, or
+// keepApart refuses settings that would have undisaster write into a backup, or
 // delete one while clearing its work folder.
 func keepApart(p *problems, where string, c *model.Config, s model.SourceSpec) {
 	backup := s.Path

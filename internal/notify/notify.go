@@ -16,7 +16,7 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/kinryulabs/restoredrill/internal/model"
+	"github.com/kinryulabs/undisaster/internal/model"
 )
 
 var timeout = 15 * time.Second // a variable for tests
@@ -101,7 +101,7 @@ func post(ctx context.Context, url string, body []byte, headers map[string]strin
 	if (req.URL.Scheme != "http" && req.URL.Scheme != "https") || req.URL.Host == "" {
 		return errors.New("the address must start with http:// or https://")
 	}
-	req.Header.Set("User-Agent", "restoredrill")
+	req.Header.Set("User-Agent", "undisaster")
 	for k, v := range headers {
 		req.Header.Set(k, v)
 	}

@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/kinryulabs/restoredrill/internal/model"
+	"github.com/kinryulabs/undisaster/internal/model"
 )
 
 // These mark errors that are the backup's fault, rather than a failure to look at it.

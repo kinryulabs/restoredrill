@@ -14,12 +14,12 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/kinryulabs/restoredrill/internal/check"
-	"github.com/kinryulabs/restoredrill/internal/disk"
-	"github.com/kinryulabs/restoredrill/internal/model"
+	"github.com/kinryulabs/undisaster/internal/check"
+	"github.com/kinryulabs/undisaster/internal/disk"
+	"github.com/kinryulabs/undisaster/internal/model"
 )
 
-const dumpInContainer = "/tmp/restoredrill.dump"
+const dumpInContainer = "/tmp/undisaster.dump"
 
 // Values reach these scripts as positional arguments, so they are never parsed as shell.
 // Errors go to stdout, where Exec returns all of them and not just the tail. The last
@@ -170,7 +170,7 @@ func unpack(ctx context.Context, src, dst string, limit int64) (custom bool, err
 	case bytes.HasPrefix(head, []byte("BZh")):
 		rd = bzip2.NewReader(br)
 	case bytes.HasPrefix(head, []byte{0x28, 0xb5, 0x2f, 0xfd}), bytes.HasPrefix(head, []byte{0xfd, '7', 'z', 'X', 'Z'}):
-		return false, unproven(claim, "The dump is compressed with zstd or xz, which restoredrill cannot read yet. Use gzip, or leave it to the backup tool to compress.")
+		return false, unproven(claim, "The dump is compressed with zstd or xz, which undisaster cannot read yet. Use gzip, or leave it to the backup tool to compress.")
 	}
 	// The run folder is private; the container's user must be able to read the copy.
 	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)

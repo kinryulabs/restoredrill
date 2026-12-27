@@ -7,7 +7,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/kinryulabs/restoredrill/internal/model"
+	"github.com/kinryulabs/undisaster/internal/model"
 )
 
 //go:embed report.html

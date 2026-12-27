@@ -1,4 +1,4 @@
-// Package disk keeps restoredrill from filling a disk that live apps also use.
+// Package disk keeps undisaster from filling a disk that live apps also use.
 package disk
 
 import (
@@ -7,7 +7,7 @@ import (
 	"syscall"
 )
 
-// Margin stays free whatever restoredrill writes.
+// Margin stays free whatever undisaster writes.
 const Margin = 1 << 30
 
 // ErrFull means the drill needs more room; it says nothing about the backup.

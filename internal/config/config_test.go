@@ -8,8 +8,8 @@ import (
 	"testing/fstest"
 	"time"
 
-	"github.com/kinryulabs/restoredrill/internal/model"
-	"github.com/kinryulabs/restoredrill/recipes"
+	"github.com/kinryulabs/undisaster/internal/model"
+	"github.com/kinryulabs/undisaster/recipes"
 )
 
 const tiny = "checks: [{type: files, path: x}]\n"
@@ -81,7 +81,7 @@ notify:
 	if err != nil {
 		t.Fatal(err)
 	}
-	state := filepath.Join(home, ".local/state/restoredrill")
+	state := filepath.Join(home, ".local/state/undisaster")
 	for _, tc := range [][2]string{
 		{c.StateDir, state},
 		{c.WorkDir, state + "/work"},

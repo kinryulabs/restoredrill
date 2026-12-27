@@ -40,7 +40,7 @@ func checkWorkDir(dir string, euid int) error {
 	for _, p := range []string{filepath.Clean(dir), real} {
 		// The engine refuses to delete anything closer to the top than this.
 		if strings.Count(p, "/") < 2 {
-			return fmt.Errorf("work_dir must be a folder of its own, such as /var/lib/restoredrill, got %q", p)
+			return fmt.Errorf("work_dir must be a folder of its own, such as /var/lib/undisaster, got %q", p)
 		}
 	}
 	info, err := os.Stat(real)
@@ -50,7 +50,7 @@ func checkWorkDir(dir string, euid int) error {
 		case !info.IsDir():
 			return fmt.Errorf("work_dir (%s) is a file, not a folder", real)
 		case ok && int(st.Uid) != euid:
-			return fmt.Errorf("work_dir (%s) belongs to another user. Restored data is private, so set work_dir to a folder that belongs to the user who runs restoredrill", real)
+			return fmt.Errorf("work_dir (%s) belongs to another user. Restored data is private, so set work_dir to a folder that belongs to the user who runs undisaster", real)
 		case info.Mode()&0o022 != 0:
 			return fmt.Errorf("work_dir (%s) can be changed by other users. Restored data is private: run \"chmod 700 %s\", or set work_dir to another folder", real, real)
 		}
@@ -68,7 +68,7 @@ func checkWorkDir(dir string, euid int) error {
 			continue
 		}
 		if err == nil && info.Mode()&0o002 != 0 && info.Mode()&fs.ModeSticky == 0 {
-			return fmt.Errorf("work_dir (%s) would be created in %s, where any user can change things. Set work_dir to a folder somewhere else, such as /var/lib/restoredrill", real, p)
+			return fmt.Errorf("work_dir (%s) would be created in %s, where any user can change things. Set work_dir to a folder somewhere else, such as /var/lib/undisaster", real, p)
 		}
 		return nil
 	}

@@ -1,4 +1,4 @@
-module github.com/kinryulabs/restoredrill
+module github.com/kinryulabs/undisaster
 
 go 1.24.0
 

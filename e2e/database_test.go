@@ -6,7 +6,7 @@ import (
 	"maps"
 	"testing"
 
-	"github.com/kinryulabs/restoredrill/internal/model"
+	"github.com/kinryulabs/undisaster/internal/model"
 )
 
 // Both databases get a shop with 20,000 orders. All dumps go into one snapshot, and

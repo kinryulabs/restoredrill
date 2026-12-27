@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/kinryulabs/restoredrill/internal/model"
+	"github.com/kinryulabs/undisaster/internal/model"
 )
 
 const maxExamples = 3
@@ -112,7 +112,7 @@ func filesMatch(ctx context.Context, env *model.Env, c model.Check) verdict {
 		}
 		return fail("%s.", strings.Join(all, ". "))
 	case unreadable > 0:
-		return unproven("%s of %s the database lists could not be looked up, because restoredrill may not read their folders.", count(unreadable), files)
+		return unproven("%s of %s the database lists could not be looked up, because undisaster may not read their folders.", count(unreadable), files)
 	case missing+wrong > 0:
 		return pass("%s, within the %s the recipe allows.", strings.Join(bad, ", and "), count(int64(c.MaxMissing)))
 	case listed == 1:

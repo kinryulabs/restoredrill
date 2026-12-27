@@ -16,15 +16,15 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/kinryulabs/restoredrill/internal/check"
-	"github.com/kinryulabs/restoredrill/internal/disk"
-	"github.com/kinryulabs/restoredrill/internal/engine"
-	"github.com/kinryulabs/restoredrill/internal/model"
-	"github.com/kinryulabs/restoredrill/internal/source"
+	"github.com/kinryulabs/undisaster/internal/check"
+	"github.com/kinryulabs/undisaster/internal/disk"
+	"github.com/kinryulabs/undisaster/internal/engine"
+	"github.com/kinryulabs/undisaster/internal/model"
+	"github.com/kinryulabs/undisaster/internal/source"
 )
 
 const (
-	marker         = ".restoredrill-run"
+	marker         = ".undisaster-run"
 	cleanupTimeout = 3 * time.Minute
 	defaultReady   = 3 * time.Minute
 	probeTimeout   = 10 * time.Second
@@ -60,7 +60,7 @@ func Lock(workDir string) (unlock func(), err error) {
 	}
 	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		f.Close()
-		return nil, errors.New("another restoredrill is already running")
+		return nil, errors.New("another undisaster is already running")
 	}
 	return func() { f.Close() }, nil
 }
@@ -156,13 +156,13 @@ func (r *Runner) Run(parent context.Context, d model.Drill) (res model.Result) {
 	runDir := filepath.Join(r.WorkDir, res.RunID)
 	defer func() {
 		if p := recover(); p != nil {
-			add(&res, model.CheckResult{Name: "The drill ran", Type: "drill", Status: model.Error, Detail: fmt.Sprintf("restoredrill hit a bug: %v", p)})
+			add(&res, model.CheckResult{Name: "The drill ran", Type: "drill", Status: model.Error, Detail: fmt.Sprintf("undisaster hit a bug: %v", p)})
 		}
 		cctx, done := context.WithTimeout(context.WithoutCancel(parent), cleanupTimeout)
 		defer done()
 		if err := r.cleanup(cctx, res.RunID, runDir); err != nil {
 			add(&res, model.CheckResult{Name: "Everything was cleaned up", Type: "cleanup", Status: model.Error,
-				Detail: "Some restored data may be left behind. Run `restoredrill clean`. " + err.Error()})
+				Detail: "Some restored data may be left behind. Run `undisaster clean`. " + err.Error()})
 		}
 		res.Seconds = time.Since(res.Started).Seconds()
 		res.Summary = summary(res)

@@ -15,7 +15,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/kinryulabs/restoredrill/internal/model"
+	"github.com/kinryulabs/undisaster/internal/model"
 )
 
 type verdict struct {
@@ -42,10 +42,10 @@ func Run(ctx context.Context, env *model.Env, c model.Check) (res model.CheckRes
 	}
 	defer func() {
 		if p := recover(); p != nil {
-			res.Status, res.Detail = model.Error, "restoredrill hit a bug in this check, so nothing was tested."
+			res.Status, res.Detail = model.Error, "undisaster hit a bug in this check, so nothing was tested."
 			// Any other panic value could carry data from the backup.
 			if e, ok := p.(runtime.Error); ok {
-				res.Detail = fmt.Sprintf("restoredrill hit a bug in this check, so nothing was tested (%v).", e)
+				res.Detail = fmt.Sprintf("undisaster hit a bug in this check, so nothing was tested (%v).", e)
 			}
 		}
 		// A check that was cut short can look like a failed one, for example an
@@ -114,7 +114,7 @@ func missingPath(p string, err error) verdict {
 	case notThere(err):
 		return fail("The backup does not contain %s.", show(p))
 	case errors.Is(err, fs.ErrPermission):
-		return unproven("restoredrill is not allowed to read %s in the restored files.", show(p))
+		return unproven("undisaster is not allowed to read %s in the restored files.", show(p))
 	}
 	return unproven("%s could not be looked up in the restored files.", show(p))
 }

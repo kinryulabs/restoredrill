@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/kinryulabs/restoredrill/internal/model"
+	"github.com/kinryulabs/undisaster/internal/model"
 )
 
 // value is one database field, as text.
@@ -71,7 +71,7 @@ func judgeNewest(text string, snapshot time.Time, limit time.Duration) verdict {
 	}
 	t, slack, ok := parseTime(text)
 	if !ok {
-		return unproven("The query did not return a time that restoredrill can read.")
+		return unproven("The query did not return a time that undisaster can read.")
 	}
 	age := snapshot.Sub(t)
 	note, ahead := "", max(clockSlack, min(longBackup, time.Since(snapshot)+clockSlack))

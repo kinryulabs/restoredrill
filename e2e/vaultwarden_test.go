@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/kinryulabs/restoredrill/internal/model"
+	"github.com/kinryulabs/undisaster/internal/model"
 )
 
 // Clients encrypt before they send, and the server stores what it gets. This has the

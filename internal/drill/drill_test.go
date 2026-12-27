@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/kinryulabs/restoredrill/internal/model"
-	"github.com/kinryulabs/restoredrill/internal/source"
+	"github.com/kinryulabs/undisaster/internal/model"
+	"github.com/kinryulabs/undisaster/internal/source"
 )
 
 type fakeSource struct {

@@ -6,8 +6,8 @@ import (
 	"encoding/json"
 	"slices"
 
-	"github.com/kinryulabs/restoredrill/internal/model"
-	"github.com/kinryulabs/restoredrill/internal/source"
+	"github.com/kinryulabs/undisaster/internal/model"
+	"github.com/kinryulabs/undisaster/internal/source"
 )
 
 // fingerprint identifies what a drill proves: which backup, how fresh, and by which recipe.

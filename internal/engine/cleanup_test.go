@@ -171,7 +171,7 @@ func TestRemoveTreeArgs(t *testing.T) {
 		t.Errorf("rootful podman: %q", got)
 	}
 	d := fake("docker").removeTreeArgs("/w/x,y:z/run")
-	for _, s := range []string{"--network=none", "--pull=never", "--label=restoredrill=1", "--label=restoredrill.run=remove-tree", "--label=restoredrill.scope=s1",
+	for _, s := range []string{"--network=none", "--pull=never", "--label=undisaster=1", "--label=undisaster.run=remove-tree", "--label=undisaster.scope=s1",
 		`--mount=type=bind,"source=/w/x,y:z/run",target=/tree`, "--cap-drop=ALL", "/tree"} {
 		if !slices.Contains(d, s) {
 			t.Errorf("docker: missing %s in %q", s, d)

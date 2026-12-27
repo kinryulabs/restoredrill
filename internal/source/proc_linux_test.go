@@ -10,10 +10,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/kinryulabs/restoredrill/internal/model"
+	"github.com/kinryulabs/undisaster/internal/model"
 )
 
-// TestMain doubles as a restoredrill that is about to be killed.
+// TestMain doubles as a undisaster that is about to be killed.
 func TestMain(m *testing.M) {
 	if pw := os.Getenv("TEST_RUN_RESTIC"); pw != "" {
 		r := &restic{spec: model.SourceSpec{Repo: "/nowhere", PasswordFile: pw}}
@@ -23,7 +23,7 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-func TestResticDiesWithRestoredrill(t *testing.T) {
+func TestResticDiesWithUndisaster(t *testing.T) {
 	pidFile := filepath.Join(t.TempDir(), "pid")
 	r := fakeRestic(t, `echo $$ > "$PID_FILE.part"; mv "$PID_FILE.part" "$PID_FILE"; exec sleep 20`)
 	self, err := os.Executable()

@@ -1,6 +1,6 @@
 # Design
 
-restoredrill answers one question: if this machine died now, would the app come back?
+undisaster answers one question: if this machine died now, would the app come back?
 
 A drill: find the newest snapshot, check its age and the free disk space, restore it to a
 throwaway folder, start the app and its database on a network with no way out, run the
@@ -12,12 +12,12 @@ checks, record the result, delete everything.
 2. A restored app has real credentials in it. It must not reach the internet or the LAN.
    Images are pulled before the drill network exists. No ports are published.
 3. Always clean up: on success, failure, timeout, Ctrl-C. After a hard kill, the next run or
-   `restoredrill clean` removes what was left in the same work folder, found by label and by marker file.
+   `undisaster clean` removes what was left in the same work folder, found by label and by marker file.
 4. `fail` means the backup is not good enough. `error` means nothing was proven. Never
    report `pass` when a check did not run. A recipe with no checks is invalid.
 5. Backups are untrusted input: paths and symlinks must not lead outside the restored tree.
 6. Secrets never appear in output, history, notifications or the process arguments
-   restoredrill itself builds. What a recipe puts in `command` or `setup` is visible there.
+   undisaster itself builds. What a recipe puts in `command` or `setup` is visible there.
 
 ## Packages
 

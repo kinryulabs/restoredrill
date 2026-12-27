@@ -26,7 +26,7 @@ func Worst(a, b Status) Status {
 	return a
 }
 
-// Config is the user's restoredrill.yaml.
+// Config is the user's undisaster.yaml.
 type Config struct {
 	StateDir string   `yaml:"state_dir"` // history and reports
 	WorkDir  string   `yaml:"work_dir"`  // restores land here, then are deleted

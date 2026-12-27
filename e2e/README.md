@@ -1,6 +1,6 @@
 # End-to-end tests
 
-They start the real apps, fill them with data the way a user would, back them up with restic, and run the compiled `restoredrill` on good backups and on backups broken on purpose. Every drill must give the right verdict for the right reason, leave no container, network, volume or folder behind, and not change a byte in the restic repository.
+They start the real apps, fill them with data the way a user would, back them up with restic, and run the compiled `undisaster` on good backups and on backups broken on purpose. Every drill must give the right verdict for the right reason, leave no container, network, volume or folder behind, and not change a byte in the restic repository.
 
 ```
 go test -tags e2e ./e2e -v -timeout 60m                 # all

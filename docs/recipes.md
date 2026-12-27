@@ -7,7 +7,7 @@ A recipe is one YAML file. It says which containers bring an app back, and which
 - [Reference](#reference): every setting
 - [Test it](#test-it): a recipe that passes on a broken backup is worse than none
 
-`restoredrill recipes` lists the built-in ones, `restoredrill recipes NAME` shows the settings of one.
+`undisaster recipes` lists the built-in ones, `undisaster recipes NAME` shows the settings of one.
 
 ## Built-in recipes
 
@@ -49,7 +49,7 @@ Checks that the dump loads, is recent and holds accounts; that every file the da
 - For PostgreSQL only. Make the dump with `pg_dump`, in plain SQL or with `--format=custom`.
 - Best made the way Nextcloud's manual says: maintenance mode on, dump, copy the files, maintenance mode off. For a backup made while people work, raise `max_missing` a little.
 - `html` can be the whole folder, or only `config`, `custom_apps` and `themes`. Program files that are missing come from the image.
-- `config.php` still names your live database, Redis and domain. The drill does not edit it. It adds `config/zz-restoredrill.config.php` to the throwaway copy, which Nextcloud reads last. That file points at the drill's own database, turns caches off, and turns maintenance mode off.
+- `config.php` still names your live database, Redis and domain. The drill does not edit it. It adds `config/zz-undisaster.config.php` to the throwaway copy, which Nextcloud reads last. That file points at the drill's own database, turns caches off, and turns maintenance mode off.
 - The drill gives the restored copy to the web server's user, because restored files belong to whoever ran the restore.
 - `dump_age` is used twice: for the time the dump was written, and for the last background job recorded in it. That second one finds a fresh dump of an old database. If your background jobs only run when somebody opens a page (the AJAX setting), raise it.
 - Not checked: files in the trash, old versions, group folders, external storage, and object storage as the main storage. With server-side encryption, files are checked by name only.
@@ -162,7 +162,7 @@ Unknown settings are refused, so a typing error cannot switch off a check. Times
 | Setting | Meaning |
 |---|---|
 | `name` | the file's name if left out |
-| `description` | one line for `restoredrill recipes` |
+| `description` | one line for `undisaster recipes` |
 | `vars` | settings by name, each with `help`, and `default` or `required: true` |
 | `services` | containers, started in order. Leave out to check files only |
 | `checks` | at least one |

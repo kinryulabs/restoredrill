@@ -16,8 +16,8 @@ import (
 
 	"modernc.org/sqlite"
 
-	"github.com/kinryulabs/restoredrill/internal/disk"
-	"github.com/kinryulabs/restoredrill/internal/model"
+	"github.com/kinryulabs/undisaster/internal/disk"
+	"github.com/kinryulabs/undisaster/internal/model"
 )
 
 const (
@@ -58,7 +58,7 @@ func openSQLite(ctx context.Context, env *model.Env, pattern string) (db *sql.DB
 		if !errors.As(err, &v) {
 			v = &verdictError{unproven("The database %s could not be copied for checking.", show(pattern))}
 			if errors.Is(err, fs.ErrPermission) {
-				v = &verdictError{unproven("restoredrill is not allowed to read the database %s.", show(pattern))}
+				v = &verdictError{unproven("undisaster is not allowed to read the database %s.", show(pattern))}
 			}
 		}
 		return nil, nil, v
@@ -255,11 +255,11 @@ func eachRow(ctx context.Context, db *sql.DB, query string, sized bool, each fun
 	if !strings.HasPrefix(strings.ToUpper(strings.TrimSpace(query)), "PRAGMA") {
 		// "+v" hides the column's declared type. Given a DATETIME column, the driver
 		// would turn text into a time and lose whether it had a time zone.
-		one = "WITH restoredrill(v) AS (\n" + query + "\n) SELECT +v FROM restoredrill"
+		one = "WITH undisaster(v) AS (\n" + query + "\n) SELECT +v FROM undisaster"
 	}
 	rows, err := db.QueryContext(ctx, one)
 	if sized && err != nil && strings.Contains(err.Error(), "values for 1 columns") {
-		rows, err = db.QueryContext(ctx, "WITH restoredrill(v, size) AS (\n"+query+"\n) SELECT +v, +size FROM restoredrill")
+		rows, err = db.QueryContext(ctx, "WITH undisaster(v, size) AS (\n"+query+"\n) SELECT +v, +size FROM undisaster")
 	}
 	if err != nil {
 		if strings.Contains(err.Error(), "values for ") {

@@ -10,8 +10,8 @@
 //   - no published ports, no engine socket, no-new-privileges, a short
 //     capability list, and pids and memory limits
 //
-// Everything created is labelled restoredrill=1, restoredrill.scope=<scope> and
-// restoredrill.run=<runID>. Nothing without those labels is ever removed.
+// Everything created is labelled undisaster=1, undisaster.scope=<scope> and
+// undisaster.run=<runID>. Nothing without those labels is ever removed.
 package engine
 
 import (
@@ -31,8 +31,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/kinryulabs/restoredrill/internal/disk"
-	"github.com/kinryulabs/restoredrill/internal/model"
+	"github.com/kinryulabs/undisaster/internal/disk"
+	"github.com/kinryulabs/undisaster/internal/model"
 )
 
 const (
@@ -41,7 +41,7 @@ const (
 	pidsLimit   = 1024
 	memoryLimit = "2g" // swap is set to the same total, so none is added
 
-	labelBase = "restoredrill"
+	labelBase = "undisaster"
 
 	// helperImage makes HTTP probes and, for docker, deletes files the user
 	// does not own. Pinned so that a drill does not change under the user.
@@ -114,7 +114,7 @@ func open(bin, scope string) (*cli, error) {
 			return nil, fmt.Errorf("podman info: unexpected output %q", tail(out, 100))
 		}
 		if f[1] == "true" {
-			return nil, errors.New("podman is a remote client here: restoredrill needs podman on the same machine")
+			return nil, errors.New("podman is a remote client here: undisaster needs podman on the same machine")
 		}
 		c.rootless, c.storage = f[0] == "true", f[2]
 		return c, nil
@@ -142,9 +142,9 @@ var (
 	envRe     = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_.-]*$`)
 )
 
-func (c *cli) netName(runID string) string      { return "restoredrill-" + runID }
-func (c *cli) ctrName(runID, svc string) string { return "restoredrill-" + runID + "-" + svc }
-func (c *cli) helperName(runID string) string   { return "restoredrill-" + runID + ".probe" }
+func (c *cli) netName(runID string) string      { return "undisaster-" + runID }
+func (c *cli) ctrName(runID, svc string) string { return "undisaster-" + runID + "-" + svc }
+func (c *cli) helperName(runID string) string   { return "undisaster-" + runID + ".probe" }
 func (c *cli) labels(runID string) []string {
 	return []string{"--label=" + c.label + "=1", "--label=" + c.label + ".scope=" + c.scope, "--label=" + c.label + ".run=" + runID}
 }

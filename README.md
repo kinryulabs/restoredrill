@@ -1,4 +1,4 @@
-# restoredrill
+# undisaster
 
 Proves your backups work, by restoring them and checking that the app comes back.
 
@@ -14,7 +14,7 @@ ERROR  wiki could not be tested: the password in password_file does not open thi
 
 ## What it catches
 
-`restic check` tells you the backup is stored correctly. It cannot tell you that it is a backup of the right things. restoredrill notices when
+`restic check` tells you the backup is stored correctly. It cannot tell you that it is a backup of the right things. undisaster notices when
 
 - the database and the files disagree: attachments or photos the database lists were never backed up, or were cut short
 - the database dump is empty, cut off, or does not load
@@ -28,20 +28,20 @@ ERROR  wiki could not be tested: the password in password_file does not open thi
 
 Needs Linux and [restic](https://restic.net), or a plain folder copy. Recipes that start an app also need podman (rootless is best) or docker.
 
-Download a binary from [releases](https://github.com/kinryulabs/restoredrill/releases), or build it with Go 1.24 or newer:
+Download a binary from [releases](https://github.com/kinryulabs/undisaster/releases), or build it with Go 1.24 or newer:
 
 ```
-go install github.com/kinryulabs/restoredrill/cmd/restoredrill@latest
+go install github.com/kinryulabs/undisaster/cmd/undisaster@latest
 ```
 
 Then:
 
 ```
-restoredrill init              # writes restoredrill.yaml
-restoredrill recipes           # the apps it knows
-restoredrill recipes nextcloud # what one of them needs
-restoredrill run --verbose
-restoredrill status
+undisaster init              # writes undisaster.yaml
+undisaster recipes           # the apps it knows
+undisaster recipes nextcloud # what one of them needs
+undisaster run --verbose
+undisaster status
 ```
 
 A config:
@@ -81,7 +81,7 @@ For anything else, [write one](docs/recipes.md): it is one YAML file. Recipes fo
 With cron, once a night. `--due` skips drills that passed recently:
 
 ```
-30 4 * * *  restoredrill run --due -c /etc/restoredrill.yaml --html /var/lib/restoredrill/status.html
+30 4 * * *  undisaster run --due -c /etc/undisaster.yaml --html /var/lib/undisaster/status.html
 ```
 
 Exit status: 0 all good, 1 a backup failed or is overdue, 2 could not be tested. `notify` reports drills that ran. A run that could not start, because of a mistake in the config or because another one is still going, only shows in the exit status, so have cron or your monitoring watch that too.
@@ -91,7 +91,7 @@ Exit status: 0 all good, 1 a backup failed or is overdue, 2 could not be tested.
 - Backups are only read. restic runs with `--no-lock`, and only its `snapshots`, `stats` and `restore` commands are used.
 - The live app is never touched. Containers get the throwaway copy.
 - A restored app holds real passwords and may want to send mail or run jobs. Its network has no way out, and no ports are published. Images are downloaded beforehand.
-- The copy is deleted after every drill, also after a failure or Ctrl-C. After a power cut, the next run with the same `work_dir` clears up, or `restoredrill clean`.
+- The copy is deleted after every drill, also after a failure or Ctrl-C. After a power cut, the next run with the same `work_dir` clears up, or `undisaster clean`.
 - Results name a few missing files, but never hold file contents, passwords or app output. `--verbose` does print app output.
 
 During a drill your data exists a second time, unencrypted, in `work_dir`. Put that on a disk you trust, with room for the largest restore.
@@ -107,6 +107,6 @@ During a drill your data exists a second time, unencrypted, in `work_dir`. Put t
 
 ## Similar tools
 
-[Restorable](https://github.com/restorable-dev/restorable) (restic) and [backup-restore-tester](https://github.com/heetdalsania/backup-restore-tester) (restic, Borg, Kopia, archives) also test restores. restoredrill's focus is the whole app: database and app running together, and the files compared with what the database lists.
+[Restorable](https://github.com/restorable-dev/restorable) (restic) and [backup-restore-tester](https://github.com/heetdalsania/backup-restore-tester) (restic, Borg, Kopia, archives) also test restores. undisaster's focus is the whole app: database and app running together, and the files compared with what the database lists.
 
 Apache-2.0. [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Design](docs/DESIGN.md)

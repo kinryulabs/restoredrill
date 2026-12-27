@@ -1,4 +1,4 @@
-// Command restoredrill proves that backups restore, by restoring them.
+// Command undisaster proves that backups restore, by restoring them.
 package main
 
 import (
@@ -16,31 +16,31 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/kinryulabs/restoredrill/internal/config"
-	"github.com/kinryulabs/restoredrill/internal/drill"
-	"github.com/kinryulabs/restoredrill/internal/engine"
-	"github.com/kinryulabs/restoredrill/internal/model"
-	"github.com/kinryulabs/restoredrill/internal/notify"
-	"github.com/kinryulabs/restoredrill/internal/report"
-	"github.com/kinryulabs/restoredrill/internal/source"
-	"github.com/kinryulabs/restoredrill/recipes"
+	"github.com/kinryulabs/undisaster/internal/config"
+	"github.com/kinryulabs/undisaster/internal/drill"
+	"github.com/kinryulabs/undisaster/internal/engine"
+	"github.com/kinryulabs/undisaster/internal/model"
+	"github.com/kinryulabs/undisaster/internal/notify"
+	"github.com/kinryulabs/undisaster/internal/report"
+	"github.com/kinryulabs/undisaster/internal/source"
+	"github.com/kinryulabs/undisaster/recipes"
 )
 
 var version = "dev"
 
-const usage = `restoredrill restores your backups and checks that the app comes back.
+const usage = `undisaster restores your backups and checks that the app comes back.
 
 Usage:
-  restoredrill init                  write a starter restoredrill.yaml
-  restoredrill recipes [name]        list the built-in recipes, or show one's settings
-  restoredrill validate              check the config file
-  restoredrill run [drill ...]       run all drills, or the ones named
-  restoredrill status                when each backup was last proven to restore
-  restoredrill clean                 remove leftovers of interrupted drills
-  restoredrill version
+  undisaster init                  write a starter undisaster.yaml
+  undisaster recipes [name]        list the built-in recipes, or show one's settings
+  undisaster validate              check the config file
+  undisaster run [drill ...]       run all drills, or the ones named
+  undisaster status                when each backup was last proven to restore
+  undisaster clean                 remove leftovers of interrupted drills
+  undisaster version
 
 Options:
-  -c, --config FILE   config file (default restoredrill.yaml)
+  -c, --config FILE   config file (default undisaster.yaml)
   --json              print JSON (run, status)
   --verbose           show progress and app output (run); it may contain private data
   --due               run only drills that are due (run)
@@ -49,8 +49,8 @@ Options:
 Exit status: 0 all good, 1 a backup failed or is overdue, 2 could not be tested.
 `
 
-const starter = `# restoredrill: https://github.com/kinryulabs/restoredrill
-# Run "restoredrill recipes" to see the apps it knows.
+const starter = `# undisaster: https://github.com/kinryulabs/undisaster
+# Run "undisaster recipes" to see the apps it knows.
 
 drills:
   - name: documents
@@ -81,7 +81,7 @@ func main() {
 	code, err := dispatch(ctx, os.Args[1:], os.Stdout, os.Stderr)
 	stop()
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "restoredrill:", err)
+		fmt.Fprintln(os.Stderr, "undisaster:", err)
 	}
 	os.Exit(code)
 }
@@ -95,8 +95,8 @@ func dispatch(ctx context.Context, args []string, stdout, stderr io.Writer) (int
 	var o options
 	fs := flag.NewFlagSet(cmd, flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
-	fs.StringVar(&o.config, "config", "restoredrill.yaml", "")
-	fs.StringVar(&o.config, "c", "restoredrill.yaml", "")
+	fs.StringVar(&o.config, "config", "undisaster.yaml", "")
+	fs.StringVar(&o.config, "c", "undisaster.yaml", "")
 	fs.StringVar(&o.html, "html", "", "")
 	fs.BoolVar(&o.json, "json", false, "")
 	fs.BoolVar(&o.verbose, "verbose", false, "")
@@ -130,11 +130,11 @@ func dispatch(ctx context.Context, args []string, stdout, stderr io.Writer) (int
 	}
 
 	if !slices.Contains([]string{"validate", "run", "status", "clean"}, cmd) {
-		return 2, fmt.Errorf("unknown command %q; try restoredrill help", cmd)
+		return 2, fmt.Errorf("unknown command %q; try undisaster help", cmd)
 	}
 	cfg, err := config.Load(o.config)
 	if errors.Is(err, os.ErrNotExist) {
-		return 2, fmt.Errorf("no config file at %s; run `restoredrill init` to make one", o.config)
+		return 2, fmt.Errorf("no config file at %s; run `undisaster init` to make one", o.config)
 	}
 	if err != nil {
 		return 2, err
@@ -163,7 +163,7 @@ func initConfig(path string, out io.Writer) (int, error) {
 	if _, err := f.WriteString(starter); err != nil {
 		return 2, err
 	}
-	fmt.Fprintf(out, "Wrote %s. Edit it, then try: restoredrill run --verbose\n", path)
+	fmt.Fprintf(out, "Wrote %s. Edit it, then try: undisaster run --verbose\n", path)
 	return 0, nil
 }
 
@@ -243,12 +243,12 @@ func run(ctx context.Context, cfg *model.Config, o options, names []string, stdo
 	var eng model.Engine
 	if needsEngine(cfg.Drills) {
 		if eng, err = engine.New(cfg.Engine, drill.Scope(cfg.WorkDir)); err != nil {
-			fmt.Fprintln(stderr, "restoredrill:", err)
+			fmt.Fprintln(stderr, "undisaster:", err)
 			eng = nil
 		}
 	}
 	if err := drill.Clean(ctx, cfg.WorkDir, eng); err != nil {
-		fmt.Fprintln(stderr, "restoredrill: could not clear an earlier run:", err)
+		fmt.Fprintln(stderr, "undisaster: could not clear an earlier run:", err)
 	}
 
 	var progress io.Writer
@@ -274,11 +274,11 @@ func run(ctx context.Context, cfg *model.Config, o options, names []string, stdo
 		}
 		results = append(results, res)
 		if err := report.Append(cfg.StateDir, res); err != nil {
-			fmt.Fprintln(stderr, "restoredrill: could not save the result:", err)
+			fmt.Fprintln(stderr, "undisaster: could not save the result:", err)
 			code = 2
 		}
 		if err := notify.Send(context.WithoutCancel(ctx), cfg.Notify, res); err != nil {
-			fmt.Fprintln(stderr, "restoredrill: could not send a notification:", err)
+			fmt.Fprintln(stderr, "undisaster: could not send a notification:", err)
 		}
 		if !o.json {
 			report.Text(stdout, res, isTerminal(stdout))
@@ -393,7 +393,7 @@ func writeJSON(w io.Writer, v any) error {
 }
 
 func writeHTML(path string, states []report.State) error {
-	f, err := os.CreateTemp(filepath.Dir(path), ".restoredrill-*.html")
+	f, err := os.CreateTemp(filepath.Dir(path), ".undisaster-*.html")
 	if err != nil {
 		return err
 	}

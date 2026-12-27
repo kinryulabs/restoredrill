@@ -13,7 +13,7 @@ import (
 
 // MarkerFile must sit directly inside a folder before RemoveTree will delete it.
 // The caller creates it, and must mount only what is below that folder.
-const MarkerFile = ".restoredrill-run"
+const MarkerFile = ".undisaster-run"
 
 // list returns IDs (names, for volumes) of kind that carry our labels. runID ""
 // means every run in this engine's scope.

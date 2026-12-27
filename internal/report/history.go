@@ -14,7 +14,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/kinryulabs/restoredrill/internal/model"
+	"github.com/kinryulabs/undisaster/internal/model"
 )
 
 func historyFile(stateDir, drill string) (string, error) {

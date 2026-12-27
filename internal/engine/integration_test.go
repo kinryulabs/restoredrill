@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/kinryulabs/restoredrill/internal/model"
+	"github.com/kinryulabs/undisaster/internal/model"
 )
 
 const (
@@ -37,7 +37,7 @@ func testEngine(t *testing.T) (*cli, string) {
 		t.Skip(err)
 	}
 	run := fmt.Sprintf("t%d-%d", os.Getpid(), time.Now().UnixNano()%1e9)
-	c.label = "restoredrill-test-" + run
+	c.label = "undisaster-test-" + run
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
@@ -217,7 +217,7 @@ func TestIntegrationNoLinkLocal(t *testing.T) {
 	}
 
 	cmd := exec.CommandContext(ctx, "podman", "unshare", "--rootless-netns", os.Args[0], "-test.run=^TestLinkLocalListener$")
-	cmd.Env = append(os.Environ(), "RESTOREDRILL_TEST_BRIDGE="+strings.TrimSpace(bridge))
+	cmd.Env = append(os.Environ(), "UNDISASTER_TEST_BRIDGE="+strings.TrimSpace(bridge))
 	stdin, err := cmd.StdinPipe() // closing it ends the listener
 	if err != nil {
 		t.Fatal(err)
@@ -254,7 +254,7 @@ func TestIntegrationNoLinkLocal(t *testing.T) {
 // TestLinkLocalListener is not a test: TestIntegrationNoLinkLocal runs it as a
 // separate process.
 func TestLinkLocalListener(t *testing.T) {
-	name := os.Getenv("RESTOREDRILL_TEST_BRIDGE")
+	name := os.Getenv("UNDISASTER_TEST_BRIDGE")
 	if name == "" {
 		t.Skip("only for TestIntegrationNoLinkLocal")
 	}
@@ -453,7 +453,7 @@ func TestIntegrationServiceSettings(t *testing.T) {
 	if up, err := c.Running(ctx, id); !up || err != nil {
 		t.Errorf("running: %v %v", up, err)
 	}
-	if _, err := c.Start(ctx, run, model.Service{Name: "none", Image: "localhost/restoredrill-no-such-image:1"}, nil); !errors.Is(err, errNoImage) {
+	if _, err := c.Start(ctx, run, model.Service{Name: "none", Image: "localhost/undisaster-no-such-image:1"}, nil); !errors.Is(err, errNoImage) {
 		t.Errorf("missing image: %v", err)
 	}
 	if id, err := c.Start(ctx, run, model.Service{Name: "bad", Image: alpine, Command: []string{"/no/such"}}, nil); err == nil || id == "" {
@@ -503,7 +503,7 @@ func TestIntegrationCleanup(t *testing.T) {
 	fresh := t.Context()
 
 	// Created here, without our label: Cleanup must leave it alone.
-	other := "restoredrill-foreign-" + run
+	other := "undisaster-foreign-" + run
 	if _, err := c.run(fresh, nil, nil, "run", "--detach", "--pull=never", "--network=none", "--name="+other,
 		"--label=foreign=1", alpine, "sleep", "600"); err != nil {
 		t.Fatal(err)
@@ -511,7 +511,7 @@ func TestIntegrationCleanup(t *testing.T) {
 	defer c.run(context.Background(), nil, nil, "rm", "--force", "--time=0", other)
 
 	// An image with a VOLUME, made without a build.
-	img := "localhost/restoredrill-test-" + run
+	img := "localhost/undisaster-test-" + run
 	if _, err := c.run(fresh, nil, nil, "commit", "--quiet", "--change=VOLUME /vol", other, img); err != nil {
 		t.Fatal(err)
 	}

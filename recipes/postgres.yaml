@@ -11,7 +11,7 @@ services:
   - name: postgres
     image: "${image}"
     env:
-      POSTGRES_PASSWORD: restoredrill
+      POSTGRES_PASSWORD: undisaster
       POSTGRES_DB: "${database}"
     ready:
       # Over TCP: the image's first-start server, which goes away again, has only a socket.

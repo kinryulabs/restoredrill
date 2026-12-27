@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/kinryulabs/restoredrill/internal/disk"
-	"github.com/kinryulabs/restoredrill/internal/model"
+	"github.com/kinryulabs/undisaster/internal/disk"
+	"github.com/kinryulabs/undisaster/internal/model"
 )
 
 func fake(bin string) *cli {
@@ -26,10 +26,10 @@ func TestCreateArgs(t *testing.T) {
 	for _, bin := range []string{"podman", "docker"} {
 		a := fake(bin).createArgs("r1", "n", "db")
 		for _, want := range []string{
-			"--pull=never", "--network=restoredrill-r1", "--cap-drop=ALL",
+			"--pull=never", "--network=undisaster-r1", "--cap-drop=ALL",
 			"--security-opt=no-new-privileges", "--dns=127.0.0.1",
 			"--pids-limit=1024", "--memory=2g", "--memory-swap=2g",
-			"--label=restoredrill=1", "--label=restoredrill.run=r1", "--label=restoredrill.scope=s1", "--hostname=db",
+			"--label=undisaster=1", "--label=undisaster.run=r1", "--label=undisaster.scope=s1", "--hostname=db",
 			"--sysctl=net.ipv6.conf.all.disable_ipv6=1", "--sysctl=net.ipv6.conf.default.disable_ipv6=1",
 		} {
 			if !slices.Contains(a, want) {
@@ -55,7 +55,7 @@ func TestCreateArgs(t *testing.T) {
 func TestNetworkArgs(t *testing.T) {
 	p, d := fake("podman").networkArgs("r1"), fake("docker").networkArgs("r1")
 	for _, a := range [][]string{p, d} {
-		if !slices.Contains(a, "--internal") || !slices.Contains(a, "--label=restoredrill.run=r1") || a[len(a)-1] != "restoredrill-r1" {
+		if !slices.Contains(a, "--internal") || !slices.Contains(a, "--label=undisaster.run=r1") || a[len(a)-1] != "undisaster-r1" {
 			t.Errorf("bad network args %q", a)
 		}
 	}
@@ -228,12 +228,12 @@ func TestParseStatus(t *testing.T) {
 		status  int
 		ok      bool
 	}{
-		{"\nrestoredrill-status 200 0 ", 3, 200, true},
-		{"noise\nrestoredrill-status 302 0 ", 0, 302, true},
-		{"\nrestoredrill-status 200 23 Failure writing", maxBody, 200, true},
-		{"\nrestoredrill-status 200 23 Failure writing", 10, 0, false},
-		{"\nrestoredrill-status 200 18 transfer closed", 10, 0, false},
-		{"\nrestoredrill-status 000 7 Could not connect", 0, 0, false},
+		{"\nundisaster-status 200 0 ", 3, 200, true},
+		{"noise\nundisaster-status 302 0 ", 0, 302, true},
+		{"\nundisaster-status 200 23 Failure writing", maxBody, 200, true},
+		{"\nundisaster-status 200 23 Failure writing", 10, 0, false},
+		{"\nundisaster-status 200 18 transfer closed", 10, 0, false},
+		{"\nundisaster-status 000 7 Could not connect", 0, 0, false},
 		{"", 0, 0, false},
 	} {
 		st, err := parseStatus(tc.in, tc.bodyLen)

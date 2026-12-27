@@ -16,8 +16,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/kinryulabs/restoredrill/internal/disk"
-	"github.com/kinryulabs/restoredrill/internal/model"
+	"github.com/kinryulabs/undisaster/internal/disk"
+	"github.com/kinryulabs/undisaster/internal/model"
 )
 
 var snapTime = time.Date(2026, 3, 10, 12, 0, 0, 0, time.UTC)
@@ -702,7 +702,7 @@ func TestFilesMatchManyRows(t *testing.T) {
 		put(t, env, fmt.Sprintf("files/%d/x", d), "x", snapTime)
 	}
 	n := 100_000
-	if s := os.Getenv("RESTOREDRILL_TEST_ROWS"); s != "" {
+	if s := os.Getenv("UNDISASTER_TEST_ROWS"); s != "" {
 		var err error
 		n, err = strconv.Atoi(s)
 		must(t, err)
