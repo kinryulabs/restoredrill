@@ -2,6 +2,7 @@ package check
 
 import (
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -26,6 +27,9 @@ func judge(c model.Check, snapshot time.Time, rows []value) verdict {
 	}
 	text := strings.TrimSpace(rows[0].text)
 	v := pass("The query found data in the restored database.")
+	if c.Min == nil && c.Newest == 0 && slices.Contains([]string{"0", "f", "false"}, strings.ToLower(text)) {
+		return fail("The query returned %q, which counts as nothing found.", text)
+	}
 	if c.Min != nil {
 		if v = judgeMin(text, *c.Min); v.status != model.Pass {
 			return v

@@ -209,3 +209,42 @@ func bare(err error) error {
 func notThere(err error) bool {
 	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, ErrOutside) || errors.Is(err, ErrDangling)
 }
+
+// Nearby says how much of a path that is not there does exist, and what lies there
+// instead. A wrong path in the config is the likeliest mistake of all, and the restored
+// copy is gone by the time anybody could look. It returns "" when there is nothing to say.
+func Nearby(root, pattern string) string {
+	clean, err := cleanRel(pattern)
+	if err != nil || clean == "" {
+		return ""
+	}
+	parts := strings.Split(clean, "/")
+	for i := len(parts) - 1; i >= 0; i-- {
+		at, err := resolveRel(root, "/"+strings.Join(parts[:i], "/"))
+		if err != nil {
+			continue
+		}
+		entries, err := os.ReadDir(tree(root).host(at))
+		if err != nil {
+			return ""
+		}
+		where := "The top level"
+		if i > 0 {
+			where = show(strings.Join(parts[:i], "/"))
+		}
+		if len(entries) == 0 {
+			return " " + where + " is empty."
+		}
+		const most = 5
+		var names []string
+		for _, e := range entries[:min(len(entries), most)] {
+			names = append(names, show(e.Name()))
+		}
+		more := ""
+		if n := len(entries) - most; n > 0 {
+			more = " and " + count(int64(n)) + " more"
+		}
+		return " " + where + " holds " + strings.Join(names, ", ") + more + "."
+	}
+	return ""
+}

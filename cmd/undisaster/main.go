@@ -11,12 +11,14 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"syscall"
 	"time"
 
 	"github.com/kinryulabs/undisaster/internal/config"
+	"github.com/kinryulabs/undisaster/internal/disk"
 	"github.com/kinryulabs/undisaster/internal/drill"
 	"github.com/kinryulabs/undisaster/internal/engine"
 	"github.com/kinryulabs/undisaster/internal/model"
@@ -26,14 +28,16 @@ import (
 	"github.com/kinryulabs/undisaster/recipes"
 )
 
-var version = "dev"
+var version = "" // set by the release build
 
 const usage = `undisaster restores your backups and checks that the app comes back.
 
 Usage:
   undisaster init                  write a starter undisaster.yaml
   undisaster recipes [name]        list the built-in recipes, or show one's settings
-  undisaster validate              check the config file
+  undisaster validate              check the config file for mistakes
+  undisaster check [drill ...]     and that every backup opens, without restoring
+  undisaster notify-test           send every notification a made-up failure
   undisaster run [drill ...]       run all drills, or the ones named
   undisaster status                when each backup was last proven to restore
   undisaster clean                 remove leftovers of interrupted drills
@@ -54,6 +58,7 @@ Exit status: 0 all good, 1 a backup failed or is overdue, 2 could not be tested.
 
 const starter = `# undisaster: https://github.com/kinryulabs/undisaster
 # Run "undisaster recipes" to see the apps it knows.
+# All settings: https://github.com/kinryulabs/undisaster/blob/main/docs/config.md
 
 drills:
   - name: documents
@@ -63,6 +68,9 @@ drills:
       type: restic     # or "dir" for a plain copy, with only a path
       repo: /path/to/restic-repo
       password_file: /path/to/restic-password
+      # path: /home/me     # when the repository holds several backups; or host: NAME
+      # env_file: /path    # NAME=value lines, for cloud credentials
+      include: [/home/me/documents]   # restore only this
     recipe: files
     vars:
       path: home/me/documents
@@ -114,7 +122,7 @@ func dispatch(ctx context.Context, args []string, stdout, stderr io.Writer) (int
 				fmt.Fprint(stdout, usage)
 				return 0, nil
 			}
-			return 2, err
+			return 2, fmt.Errorf("%w; try undisaster help", err)
 		}
 		if rest = fs.Args(); len(rest) > 0 {
 			names, rest = append(names, rest[0]), rest[1:]
@@ -126,7 +134,11 @@ func dispatch(ctx context.Context, args []string, stdout, stderr io.Writer) (int
 		fmt.Fprint(stdout, usage)
 		return 0, nil
 	case "version", "--version":
-		fmt.Fprintln(stdout, version)
+		v := version
+		if info, ok := debug.ReadBuildInfo(); ok && v == "" {
+			v = info.Main.Version
+		}
+		fmt.Fprintln(stdout, v)
 		return 0, nil
 	case "selftest":
 		return selftest(ctx, stdout)
@@ -136,20 +148,21 @@ func dispatch(ctx context.Context, args []string, stdout, stderr io.Writer) (int
 		return listRecipes(names, stdout)
 	}
 
-	if !slices.Contains([]string{"validate", "run", "status", "clean"}, cmd) {
+	if !slices.Contains([]string{"validate", "check", "notify-test", "run", "status", "clean"}, cmd) {
 		return 2, fmt.Errorf("unknown command %q; try undisaster help", cmd)
 	}
 	cfg, err := config.Load(o.config)
-	if errors.Is(err, os.ErrNotExist) {
-		return 2, fmt.Errorf("no config file at %s; run `undisaster init` to make one", o.config)
-	}
 	if err != nil {
 		return 2, err
 	}
 	switch cmd {
 	case "validate":
-		fmt.Fprintf(stdout, "%s is valid: %d drills.\n", o.config, len(cfg.Drills))
+		fmt.Fprintf(stdout, "%s has no mistakes that show without opening a backup. For that, run: undisaster check\n", o.config)
 		return 0, nil
+	case "check":
+		return preflight(ctx, cfg, names, stdout)
+	case "notify-test":
+		return notifyTest(ctx, cfg, stdout)
 	case "run":
 		code, err := run(ctx, cfg, o, names, stdout, stderr)
 		// Without a ping the monitor raises the alarm by itself. That is right when
@@ -178,7 +191,7 @@ func initConfig(path string, out io.Writer) (int, error) {
 	if _, err := f.WriteString(starter); err != nil {
 		return 2, err
 	}
-	fmt.Fprintf(out, "Wrote %s. Edit it, then try: undisaster run --verbose\n", path)
+	fmt.Fprintf(out, "Wrote %s. Edit it, then try: undisaster check -c %s\n", path, path)
 	return 0, nil
 }
 
@@ -227,16 +240,113 @@ func needsEngine(drills []model.Drill) bool {
 	return slices.ContainsFunc(drills, func(d model.Drill) bool { return len(d.Loaded.Services) > 0 })
 }
 
-func run(ctx context.Context, cfg *model.Config, o options, names []string, stdout, stderr io.Writer) (int, error) {
-	drills := cfg.Drills
-	if len(names) > 0 {
-		drills = nil
-		for _, n := range names {
-			i := slices.IndexFunc(cfg.Drills, func(d model.Drill) bool { return d.Name == n })
-			if i < 0 {
-				return 2, fmt.Errorf("no drill called %q in the config", n)
+func pick(cfg *model.Config, names []string) ([]model.Drill, error) {
+	if len(names) == 0 {
+		return cfg.Drills, nil
+	}
+	var drills []model.Drill
+	for _, n := range names {
+		i := slices.IndexFunc(cfg.Drills, func(d model.Drill) bool { return d.Name == n })
+		if i < 0 {
+			return nil, fmt.Errorf("no drill called %q in the config", n)
+		}
+		drills = append(drills, cfg.Drills[i])
+	}
+	return drills, nil
+}
+
+// preflight opens every backup and says what a drill would work with.
+func preflight(ctx context.Context, cfg *model.Config, names []string, out io.Writer) (int, error) {
+	drills, err := pick(cfg, names)
+	if err != nil {
+		return 2, err
+	}
+	code := 0
+	var noEngine error
+	if needsEngine(drills) {
+		_, noEngine = engine.New(cfg.Engine, drill.Scope(cfg.WorkDir))
+	}
+	for _, d := range drills {
+		text, err := func() (string, error) {
+			src, err := source.New(d.Source)
+			if err != nil {
+				return "", err
 			}
-			drills = append(drills, cfg.Drills[i])
+			snap, err := src.Latest(ctx)
+			if err != nil {
+				return "", err
+			}
+			if age := time.Since(snap.Time); age > d.MaxAge.D() {
+				return "", fmt.Errorf("the newest backup is from %s, which is older than max_age allows", snap.Time.Local().Format("2 Jan 2006, 15:04"))
+			}
+			size, err := src.Size(ctx, snap)
+			if err != nil {
+				return "", err
+			}
+			if err := os.MkdirAll(cfg.WorkDir, 0o700); err != nil {
+				return "", err
+			}
+			if err := disk.Room(cfg.WorkDir, size); err != nil {
+				return "", fmt.Errorf("the restore does not fit into work_dir: %w", err)
+			}
+			if len(d.Loaded.Services) > 0 && noEngine != nil {
+				return "", noEngine
+			}
+			text := "newest backup from " + snap.Time.Local().Format("2 Jan 2006, 15:04")
+			if size > 0 {
+				text += ", " + disk.Text(size) + " to restore"
+			}
+			return text, nil
+		}()
+		if ctx.Err() != nil {
+			return 2, ctx.Err()
+		}
+		mark := "ok  "
+		if err != nil {
+			mark, text, code = "BAD ", err.Error(), 2
+		}
+		fmt.Fprintln(out, engine.Clean(mark+"  "+d.Name+": "+text))
+	}
+	if code == 0 {
+		fmt.Fprintln(out, "\nThis proves only that the backups open. To see whether the apps come back: undisaster run")
+	}
+	return code, nil
+}
+
+func notifyTest(ctx context.Context, cfg *model.Config, out io.Writer) (int, error) {
+	if len(cfg.Notify) == 0 {
+		return 2, errors.New("the config has no notify section")
+	}
+	r := model.Result{Drill: "test", Status: model.Fail, Started: time.Now(), Summary: "This is a test by undisaster notify-test. No backup was looked at."}
+	if err := errors.Join(notify.Send(ctx, cfg.Notify, r), notify.Ping(ctx, cfg.Notify, true)); err != nil {
+		return 2, err
+	}
+	fmt.Fprintln(out, "Everything was sent. A ping was sent as a success, so that it raises no alarm.")
+	return 0, nil
+}
+
+// backupIsStale looks at the newest backup of a drill that is not due. A backup job
+// that stops right after a pass would otherwise go unnoticed until the next drill.
+func backupIsStale(ctx context.Context, d model.Drill) bool {
+	src, err := source.New(d.Source)
+	if err != nil {
+		return true
+	}
+	snap, err := src.Latest(ctx)
+	return err != nil || time.Since(snap.Time) > d.MaxAge.D()
+}
+
+func run(ctx context.Context, cfg *model.Config, o options, names []string, stdout, stderr io.Writer) (int, error) {
+	drills, err := pick(cfg, names)
+	if err != nil {
+		return 2, err
+	}
+	for _, f := range []string{o.html, o.metrics} { // better now than after hours of drills
+		if f == "" {
+			continue
+		}
+		if info, err := os.Stat(filepath.Dir(f)); err != nil || !info.IsDir() {
+			return 2, fmt.Errorf("cannot write %s, because its folder does not exist", f)
 		}
 	}
 	states, err := report.Status(cfg, time.Now())
@@ -248,7 +358,7 @@ func run(ctx context.Context, cfg *model.Config, o options, names []string, stdo
 	}
 	if o.due {
 		drills = slices.DeleteFunc(slices.Clone(drills), func(d model.Drill) bool {
-			return !isDue(stateOf(d), time.Now())
+			return !isDue(stateOf(d), time.Now()) && !backupIsStale(ctx, d)
 		})
 	}
 
@@ -258,10 +368,10 @@ func run(ctx context.Context, cfg *model.Config, o options, names []string, stdo
 	}
 	defer unlock()
 	var eng model.Engine
+	noEngine := ""
 	if needsEngine(cfg.Drills) {
 		if eng, err = engine.New(cfg.Engine, drill.Scope(cfg.WorkDir)); err != nil {
-			fmt.Fprintln(stderr, "undisaster:", err)
-			eng = nil
+			eng, noEngine = nil, err.Error()+". Install podman, for example with: apt install podman"
 		}
 	}
 	if err := drill.Clean(ctx, cfg.WorkDir, eng); err != nil {
@@ -285,7 +395,7 @@ func run(ctx context.Context, cfg *model.Config, o options, names []string, stdo
 		if src, err := source.New(d.Source); err != nil {
 			res = model.Result{Drill: d.Name, Fingerprint: d.Fingerprint, Started: time.Now(), Status: model.Error, Summary: d.Name + " could not be tested: " + err.Error()}
 		} else {
-			r := &drill.Runner{WorkDir: cfg.WorkDir, Source: src, Steps: steps, Log: output}
+			r := &drill.Runner{WorkDir: cfg.WorkDir, Source: src, Steps: steps, Log: output, NoEngine: noEngine}
 			if !o.shrink {
 				r.Before = stateOf(d).LastPass
 			}
@@ -301,9 +411,13 @@ func run(ctx context.Context, cfg *model.Config, o options, names []string, stdo
 		}
 		if err := notify.Send(context.WithoutCancel(ctx), cfg.Notify, res); err != nil {
 			fmt.Fprintln(stderr, "undisaster: could not send a notification:", err)
+			code = worstCode(code, model.Error)
 		}
 		if !o.json {
 			report.Text(stdout, res, isTerminal(stdout))
+			if res.Status == model.Fail && stateOf(d).LastPass == nil {
+				fmt.Fprintln(stdout, "       This drill has never passed with these settings, so check them first: paths, host, versions.\n       \"restic ls latest\" shows the paths in a restic backup.")
+			}
 		}
 		code = worstCode(code, res.Status)
 	}

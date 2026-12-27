@@ -16,7 +16,7 @@ func fingerprint(d *model.Drill) (string, error) {
 	sorted := func(list []string) []string { return slices.Sorted(slices.Values(list)) }
 	// Maps are written in key order, so the same drill always gives the same text.
 	text, err := json.Marshal([]any{
-		d.Source.Type, source.WithoutCredentials(d.Source.Repo), d.Source.Host, d.Source.Path, d.Source.DatedBy, d.MaxAge,
+		d.Source.Type, source.WithoutPassword(d.Source.Repo), d.Source.Host, d.Source.Path, d.Source.DatedBy, d.MaxAge,
 		sorted(d.Source.Tags), sorted(d.Source.Include),
 		d.Source.Command, d.Source.TimeCommand, d.Loaded,
 	})

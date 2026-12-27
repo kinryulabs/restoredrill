@@ -40,7 +40,7 @@ func (e *verdictError) Error() string { return e.detail }
 func openSQLite(ctx context.Context, env *model.Env, pattern string) (db *sql.DB, done func(), err error) {
 	rel, err := resolveRel(env.Root, pattern)
 	if err != nil {
-		return nil, nil, &verdictError{missingPath(pattern, err)}
+		return nil, nil, &verdictError{missingPath(env.Root, pattern, err)}
 	}
 	dir, err := os.MkdirTemp(filepath.Dir(filepath.Clean(env.Root)), "sqlite-")
 	if err != nil {
@@ -62,6 +62,11 @@ func openSQLite(ctx context.Context, env *model.Env, pattern string) (db *sql.DB
 			}
 		}
 		return nil, nil, v
+	}
+	if lost, err := walLosesData(file + "-wal"); err != nil {
+		return nil, nil, err
+	} else if lost {
+		return nil, nil, &verdictError{fail("The database's log of recent changes (%s) is damaged, so changes that were already saved are lost.", show(filepath.Base(rel)+"-wal"))}
 	}
 	u := url.URL{Scheme: "file", Path: file, RawQuery: "mode=rw"}
 	db, err = sql.Open("sqlite", u.String())

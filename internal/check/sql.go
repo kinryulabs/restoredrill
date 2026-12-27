@@ -127,7 +127,7 @@ var queryProblems = []struct {
 	say   string
 }{
 	// Specific wordings first: a table may well be called "password" or "connection".
-	{regexp.MustCompile(`(?i)(relation|column|table|function) .*(does not|doesn't) exist|unknown column|unknown table|no such (table|column|function)`), "The query uses a table, column or function this database does not have. The app version may not match the recipe."},
+	{regexp.MustCompile(`(?i)(relation|column|table|function) .*(does not|doesn't) exist|unknown column|unknown table|no such (table|column|function)`), "The query uses a table, column or function this database does not have. Check the query for typing errors, and that the app's version matches the recipe."},
 	{regexp.MustCompile(`(?i)syntax`), "The query in the recipe is not valid for this database."},
 	{regexp.MustCompile(`(?i)permission denied|command denied`), "The database user in the recipe is not allowed to run the query."},
 	{regexp.MustCompile(`(?i)unknown database|database .* does not exist`), "The database named in the recipe does not exist, so the query could not be run."},

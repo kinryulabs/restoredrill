@@ -52,7 +52,7 @@ Checks that the dump loads, is recent and holds accounts; that every file the da
 - `config.php` still names your live database, Redis and domain. The drill does not edit it. It adds `config/zz-undisaster.config.php` to the throwaway copy, which Nextcloud reads last. That file points at the drill's own database, turns caches off, and turns maintenance mode off.
 - The drill gives the restored copy to the web server's user, because restored files belong to whoever ran the restore.
 - `dump_age` is used twice: for the time the dump was written, and for the last background job recorded in it. That second one finds a fresh dump of an old database. If your background jobs only run when somebody opens a page (the AJAX setting), raise it.
-- Not checked: files in the trash, old versions, group folders, external storage, and object storage as the main storage. With server-side encryption, files are checked by name only.
+- Not checked: files in the trash, old versions, group folders, external storage, and object storage as the main storage. With server-side encryption, the keys must be in the backup too: `data/files_encryption` and the folder of the same name in each user's folder.
 
 ### postgres
 
@@ -71,7 +71,7 @@ Checks that the dump is complete, recent and loads without errors, that the data
 - Plain SQL from `pg_dump` or `pg_dumpall` and `pg_dump --format=custom` work; plain SQL may be compressed with gzip, bzip2, zstd or xz. The directory and tar formats do not work: `pg_restore` can load half of a cut-off tar file without complaint.
 - For a `pg_dumpall` or `pg_dump --create` dump, set `database` to the name of the database inside it.
 - For extensions such as PostGIS or pgvector, set `image` to one that has them.
-- Missing roles do not matter: ownership and grants are not part of the claim.
+- Missing roles do not matter: ownership, grants and row security policies are not part of the claim.
 - Use an image at least as new as the `pg_dump` that wrote the dump, down to the last number. Newer dumps can hold commands that an older `psql` does not know.
 
 ### mysql
@@ -209,7 +209,7 @@ For `sqlite` and `sql`, the query returns one row with one column. With `min` it
 
 | Setting | Meaning |
 |---|---|
-| `query` | returns one file per row. An optional second column is its size in bytes, or NULL if not known: then a file that was cut off is found too |
+| `query` | returns one file per row. An optional second column is its size in bytes, with `>=` in front if the file may be larger, or NULL if not known: then a file that was cut off is found too. A file that holds only zeros counts as damaged |
 | `service` or `path` | where the query runs: a database service, or an SQLite file |
 | `root` | the folder in the backup that the files are in |
 | `strip_prefix` | removed from the start of each path first |

@@ -62,7 +62,7 @@ func (l *dumps) commonDrills() {
 	l.run("dump-job-stopped", model.Fail, "old.sql", nil, "shortly before the backup", "30 days")
 	l.run("old-rows-in-a-new-dump", model.Fail, "old-rows.sql", week, "Your query", "returned 0")
 	// The dump switches to its own database, shop, so the one that is asked stays empty.
-	l.run("loads-into-another-database", model.Fail, "creates-shop.sql", map[string]string{"database": "app"}, "has tables in it", "returned 0")
+	l.run("loads-into-another-database", model.Error, "creates-shop.sql", map[string]string{"database": "app"}, `filled the database "shop"`)
 	l.run("query-for-another-app", model.Error, "good.sql", map[string]string{"query": "SELECT count(*) FROM no_such_table"}, "does not have")
 	l.drill(drill{name: "unreachable-repository", recipe: l.recipe, want: model.Error, repo: l.dir + "/not-mounted",
 		says: []string{"no restic repository"}, vars: map[string]string{"dump": "x", "query": "SELECT 1"}})
@@ -107,7 +107,7 @@ func TestPostgres(t *testing.T) {
 		head -c $(($(wc -c < good.custom) - 1000)) good.custom > cut.custom
 		head -n $(($(wc -l < all.sql) - 5)) all.sql > cut-all.sql
 		{ grep -v '^.unrestrict' good.sql; echo '\connect no_such_database'; echo 'CREATE TABLE lost (id int);'
-		  echo '-- PostgreSQL database dump complete'; } > connects-elsewhere.sql`)
+		  echo '--'; echo '-- PostgreSQL database dump complete'; } > connects-elsewhere.sql`)
 	l.breakAndBackUp()
 
 	l.commonDrills()

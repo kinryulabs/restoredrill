@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -115,6 +116,10 @@ func (d *dir) Latest(ctx context.Context) (model.Snapshot, error) {
 	if err != nil {
 		return model.Snapshot{}, err
 	}
+	// Counting its files would only prove that a repository has files.
+	if kind := repository(root); kind != "" {
+		return model.Snapshot{}, fmt.Errorf("%s is %s", d.path, kind)
+	}
 	if d.datedBy != "" {
 		return d.dated(root)
 	}
@@ -132,6 +137,23 @@ func (d *dir) Latest(ctx context.Context) (model.Snapshot, error) {
 		return model.Snapshot{}, explain(ErrNoSnapshot, "the backup folder %s has no files in it", d.path)
 	}
 	return model.Snapshot{ID: newest.UTC().Format("20060102T150405Z"), Time: newest}, nil
+}
+
+// repository tells whether dir is where a backup program keeps its data.
+func repository(dir string) string {
+	has := func(names ...string) bool {
+		return !slices.ContainsFunc(names, func(n string) bool { _, err := os.Lstat(filepath.Join(dir, n)); return err != nil })
+	}
+	readme, _ := os.ReadFile(filepath.Join(dir, "README"))
+	switch {
+	case has("config", "keys", "snapshots", "index"):
+		return "a restic repository, not a plain copy. Use type: restic"
+	case has("config", "data", "README") && strings.Contains(string(readme), "Borg Backup repository"):
+		return "a Borg repository, not a plain copy. Use type: command"
+	case has("kopia.repository.f"):
+		return "a Kopia repository, not a plain copy. Use type: command"
+	}
+	return ""
 }
 
 // dated reads the time of the backup from the file the user named.

@@ -56,13 +56,15 @@ type Drill struct {
 const DefaultMaxShrink = 50
 
 type SourceSpec struct {
-	Type         string   `yaml:"type"` // restic | dir | archive | command
-	Repo         string   `yaml:"repo"`
-	PasswordFile string   `yaml:"password_file"`
-	EnvFile      string   `yaml:"env_file"` // KEY=VALUE, for cloud credentials
-	Host         string   `yaml:"host"`
-	Tags         []string `yaml:"tags"`
-	Path         string   `yaml:"path"` // dir: folder to copy. archive: tar files, globs allowed. restic: snapshot path filter
+	Type         string `yaml:"type"` // restic | dir | archive | command
+	Repo         string `yaml:"repo"`
+	PasswordFile string `yaml:"password_file"`
+	// PasswordCommand prints the password. restic runs it.
+	PasswordCommand string   `yaml:"password_command"`
+	EnvFile         string   `yaml:"env_file"` // KEY=VALUE, for cloud credentials
+	Host            string   `yaml:"host"`
+	Tags            []string `yaml:"tags"`
+	Path            string   `yaml:"path"` // dir: folder to copy. archive: tar files, globs allowed. restic: snapshot path filter
 	// DatedBy, for dir, names a file whose date says when the backup ran, such as a log
 	// the backup job writes. Globs allowed, newest match wins. Without it, the newest
 	// file of all counts, which is wrong when nothing changes for a while.
@@ -128,6 +130,9 @@ type Load struct {
 	Database string `yaml:"database"`
 	User     string `yaml:"user"`
 	Password string `yaml:"password"`
+	// Newest: a dump that says when it was made (MySQL's, and PostgreSQL's custom format)
+	// was made at most this long before the snapshot. A copy can carry a newer file date.
+	Newest Duration `yaml:"newest"`
 }
 
 // Probe is repeated until it succeeds or Timeout passes. Set Exec or HTTP.

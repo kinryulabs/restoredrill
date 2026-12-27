@@ -42,7 +42,8 @@ Then:
 undisaster init              # writes undisaster.yaml
 undisaster recipes           # the apps it knows
 undisaster recipes nextcloud # what one of them needs
-undisaster run --verbose
+undisaster check             # do the backups open?
+undisaster run
 undisaster status
 ```
 
@@ -58,6 +59,7 @@ drills:
       repo: /mnt/backup/restic
       password_file: /etc/restic/password
       host: myserver
+      include: [/srv/vaultwarden]   # restore only this
     recipe: vaultwarden
     vars:
       data: srv/vaultwarden
@@ -67,6 +69,8 @@ notify:
   - ntfy: https://ntfy.sh/your-long-random-topic
   - ping: https://hc-ping.com/your-id   # see below
 ```
+
+[All settings](docs/config.md) · [Sources](docs/sources.md) · `restic ls latest` shows the paths in a restic backup.
 
 ## Recipes
 
@@ -81,11 +85,15 @@ For anything else, [write one](docs/recipes.md): it is one YAML file. Recipes fo
 
 ## Run it on a schedule
 
-With cron, once a night. `--due` skips drills that passed recently:
+With cron, once a night, after the backup. Cron needs full paths, and the folder for the page must exist:
 
 ```
-30 4 * * *  undisaster run --due -c /etc/undisaster.yaml --html /var/lib/undisaster/status.html
+30 4 * * *  /usr/local/bin/undisaster run --due -c /home/me/undisaster.yaml --html /home/me/status.html
 ```
+
+`--due` skips drills that passed within `every`, but still looks at the age of their newest backup, so a backup job that has stopped is noticed the next night.
+
+**As which user?** Best as an ordinary one, with rootless podman. It has to be able to read the repository and the password. If root makes your backups, give that user read access, for example with `setfacl -R -m u:me:rX,d:u:me:rX /mnt/backup/restic`.
 
 Exit status: 0 all good, 1 a backup failed or is overdue, 2 could not be tested.
 

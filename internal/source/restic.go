@@ -39,7 +39,12 @@ func (r *restic) run(ctx context.Context, sub string, args ...string) ([]byte, e
 	if err != nil {
 		return nil, errors.New("restic is not installed, or not where it can be found. Install it, or set RESTIC_BINARY to its full path")
 	}
-	if pw, err := os.ReadFile(r.spec.PasswordFile); err != nil {
+	if r.spec.PasswordCommand != "" {
+		// restic runs it.
+	} else if pw, err := os.ReadFile(r.spec.PasswordFile); err != nil {
+		if errors.Is(err, os.ErrPermission) {
+			return nil, fmt.Errorf("cannot read password_file: %w. Run undisaster as a user who may read the password and the repository", err)
+		}
 		return nil, fmt.Errorf("cannot read password_file: %w", err)
 	} else if len(bytes.TrimSpace(pw)) == 0 {
 		return nil, fmt.Errorf("password_file %s is empty", r.spec.PasswordFile)
@@ -50,7 +55,13 @@ func (r *restic) run(ctx context.Context, sub string, args ...string) ([]byte, e
 	}
 
 	// --no-cache: a local cache could hide that the repository itself has lost data.
-	argv := append([]string{sub, "--no-lock", "--no-cache", "--password-file=" + r.spec.PasswordFile}, args...)
+	argv := []string{sub, "--no-lock", "--no-cache"}
+	if r.spec.PasswordCommand != "" {
+		env = append(env, "RESTIC_PASSWORD_COMMAND="+r.spec.PasswordCommand)
+	} else {
+		argv = append(argv, "--password-file="+r.spec.PasswordFile)
+	}
+	argv = append(argv, args...)
 	before := r.indexFiles()
 	out, stderr, err := runTool(ctx, "", env, bin, argv...)
 	if ctx.Err() != nil {
@@ -147,7 +158,7 @@ func explainRestic(err error, stderr string, settled bool) error {
 	// restic before 0.17 has no separate exit codes, hence the texts.
 	switch {
 	case code == 12 || strings.Contains(stderr, "wrong password or no key found"):
-		return errors.New("the password in password_file does not open this restic repository")
+		return errors.New("the password from password_file or password_command does not open this restic repository")
 	case code == 10 || strings.Contains(stderr, "Is there a repository at the following location"):
 		return errors.New("there is no restic repository at the address in repo. Check the address, and that the disk or share it is on is mounted")
 	case corrupt.MatchString(stderr), settled && unreadable.MatchString(stderr):

@@ -89,7 +89,7 @@ func kind(name string) bool {
 func fileTypes(ctx context.Context, env *model.Env, c model.Check) verdict {
 	start, err := Resolve(env.Root, c.Path)
 	if err != nil {
-		return missingPath(c.Path, err)
+		return missingPath(env.Root, c.Path, err)
 	}
 	var known, damaged, unreadable int64
 	var examples []string

@@ -27,7 +27,7 @@ const (
 func Load(file string) (*model.Config, error) {
 	data, err := os.ReadFile(file)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, fmt.Errorf("there is no config file at %s", file)
+		return nil, fmt.Errorf("there is no config file at %s. Run \"undisaster init\" to make one, or name yours with -c", file)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("cannot read the config file: %w", err)
@@ -158,8 +158,8 @@ func validateSource(p *problems, where string, s *model.SourceSpec, base string)
 			s.Repo = strings.TrimPrefix(s.Repo, "local:")
 			fix(p, where+": repo", &s.Repo, base)
 		}
-		if s.PasswordFile == "" {
-			p.add("%s: it needs password_file, a file that holds the repository password", where)
+		if (s.PasswordFile == "") == (s.PasswordCommand == "") {
+			p.add("%s: it needs password_file, a file that holds the repository password, or password_command, a command that prints it, and not both", where)
 		}
 		fix(p, where+": password_file", &s.PasswordFile, base)
 		fix(p, where+": env_file", &s.EnvFile, base)
@@ -181,8 +181,8 @@ func validateSource(p *problems, where string, s *model.SourceSpec, base string)
 			p.add("%s: tags has an empty item. Fill it in or remove it", where)
 		}
 	case "dir":
-		if s.Repo != "" || s.PasswordFile != "" || s.EnvFile != "" || s.Host != "" || len(s.Tags) > 0 {
-			p.add("%s: repo, password_file, env_file, host and tags are only for type restic. Remove them, or change the type", where)
+		if s.Repo != "" || s.PasswordFile != "" || s.PasswordCommand != "" || s.EnvFile != "" || s.Host != "" || len(s.Tags) > 0 {
+			p.add("%s: repo, password_file, password_command, env_file, host and tags are only for type restic. Remove them, or change the type", where)
 		}
 		if s.Path == "" {
 			p.add("%s: it needs path, the backup folder to test", where)
@@ -197,7 +197,7 @@ func validateSource(p *problems, where string, s *model.SourceSpec, base string)
 			}
 		}
 	case "archive":
-		if s.Repo != "" || s.PasswordFile != "" || s.EnvFile != "" || s.Host != "" || len(s.Tags) > 0 || s.DatedBy != "" || len(s.Include) > 0 {
+		if s.Repo != "" || s.PasswordFile != "" || s.PasswordCommand != "" || s.EnvFile != "" || s.Host != "" || len(s.Tags) > 0 || s.DatedBy != "" || len(s.Include) > 0 {
 			p.add("%s: type archive takes only path. Remove the other settings, or change the type", where)
 		}
 		if s.Path == "" {
@@ -205,7 +205,7 @@ func validateSource(p *problems, where string, s *model.SourceSpec, base string)
 		}
 		fix(p, where+": path", &s.Path, base)
 	case "command":
-		if s.Repo != "" || s.PasswordFile != "" || s.Host != "" || len(s.Tags) > 0 || s.DatedBy != "" || len(s.Include) > 0 || s.Path != "" {
+		if s.Repo != "" || s.PasswordFile != "" || s.PasswordCommand != "" || s.Host != "" || len(s.Tags) > 0 || s.DatedBy != "" || len(s.Include) > 0 || s.Path != "" {
 			p.add("%s: type command takes only command, time_command and env_file. Remove the other settings, or change the type", where)
 		}
 		fix(p, where+": env_file", &s.EnvFile, base)

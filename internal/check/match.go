@@ -2,6 +2,7 @@ package check
 
 import (
 	"context"
+	"io"
 	"io/fs"
 	"os"
 	"path"
@@ -15,7 +16,8 @@ const maxExamples = 3
 
 // filesMatch finds backups in which the database and the files disagree, for example
 // because one was saved hours after the other or a folder was left out. The query may
-// return the size in bytes as a second column, which also finds files that were cut off.
+// return the size in bytes as a second column, which also finds files that were cut off;
+// ">=" in front of it allows more, as for files that the app encrypts.
 func filesMatch(ctx context.Context, env *model.Env, c model.Check) verdict {
 	if strings.TrimSpace(c.Query) == "" {
 		return unproven("The recipe does not give a query that lists the files.")
@@ -26,29 +28,39 @@ func filesMatch(ctx context.Context, env *model.Env, c model.Check) verdict {
 	}
 	base, baseErr := resolveRel(env.Root, folder)
 	if baseErr != nil && !notThere(baseErr) {
-		return missingPath(folder, baseErr)
+		return missingPath(env.Root, folder, baseErr)
 	}
 	m := matcher{tree: tree(env.Root), base: base, noBase: baseErr != nil, strip: c.StripPrefix, dirs: map[string]folderAt{}}
 
-	var listed, missing, wrong, unreadable int64
-	var examples, wrongExamples []string
+	var listed, missing, wrong, blank, unreadable int64
+	var examples, wrongExamples, blankExamples []string
 	var sizeErr error
 	each := func(v value) bool {
 		if listed++; listed%1024 == 0 && ctx.Err() != nil {
 			return false
 		}
 		size := int64(-1)
-		if v.size != "" {
-			if size, sizeErr = strconv.ParseInt(v.size, 10, 64); sizeErr != nil {
+		number, atLeast := strings.CutPrefix(v.size, ">=")
+		if number != "" {
+			if size, sizeErr = strconv.ParseInt(number, 10, 64); sizeErr != nil {
 				sizeErr = errBadSize
 				return false
 			}
 		}
-		switch info, err := m.find(v.text); {
+		switch host, info, err := m.find(v.text); {
 		case err == nil:
-			if size >= 0 && (!info.Mode().IsRegular() || info.Size() != size) {
+			if size >= 0 && (!info.Mode().IsRegular() || info.Size() < size || (!atLeast && info.Size() != size)) {
 				if wrong++; len(wrongExamples) < maxExamples {
 					wrongExamples = append(wrongExamples, show(v.text))
+				}
+			} else if info.Mode().IsRegular() && info.Size() > 0 {
+				switch zeros, err := onlyZeros(ctx, host); {
+				case err != nil:
+					unreadable++
+				case zeros:
+					if blank++; len(blankExamples) < maxExamples {
+						blankExamples = append(blankExamples, show(v.text))
+					}
 				}
 			}
 		case notThere(err):
@@ -105,15 +117,19 @@ func filesMatch(ctx context.Context, env *model.Env, c model.Check) verdict {
 		s := count(wrong) + of + verb(wrong, "has", "have") + " the wrong size, so the content may be cut off"
 		bad, all = append(bad, s), append(all, s+such(wrong, wrongExamples))
 	}
+	if blank > 0 {
+		s := count(blank) + of + verb(blank, "holds", "hold") + " only zeros, as after a power cut or on a failing disk"
+		bad, all = append(bad, s), append(all, s+such(blank, blankExamples))
+	}
 	switch {
-	case missing+wrong > int64(c.MaxMissing):
+	case missing+wrong+blank > int64(c.MaxMissing):
 		if baseErr != nil {
 			return fail("The folder %s is not in the backup, and the database lists %s in it.", show(folder), files)
 		}
 		return fail("%s.", strings.Join(all, ". "))
 	case unreadable > 0:
-		return unproven("%s of %s the database lists could not be looked up, because undisaster may not read their folders.", count(unreadable), files)
-	case missing+wrong > 0:
+		return unproven("%s of %s the database lists could not be looked up, because undisaster may not read them or their folders.", count(unreadable), files)
+	case missing+wrong+blank > 0:
 		return pass("%s, within the %s the recipe allows.", strings.Join(bad, ", and "), count(int64(c.MaxMissing)))
 	case listed == 1:
 		return pass("The 1 file the database lists is in the backup.")
@@ -152,18 +168,18 @@ type folderAt struct {
 
 const maxFolders = 100_000 // bounds memory
 
-func (m *matcher) find(row string) (fs.FileInfo, error) {
+func (m *matcher) find(row string) (host string, info fs.FileInfo, err error) {
 	if m.noBase {
-		return nil, fs.ErrNotExist
+		return "", nil, fs.ErrNotExist
 	}
 	// A row may not climb out of the folder by itself. Links inside it may point
 	// elsewhere in the restored tree, as they did on the live machine.
 	rel, err := cleanRel(strings.TrimPrefix(row, m.strip))
 	if err != nil {
-		return nil, err
+		return "", nil, err
 	}
 	if rel == "" { // no name, so not a file
-		return nil, fs.ErrNotExist
+		return "", nil, fs.ErrNotExist
 	}
 	dir, name := path.Split(rel)
 	at, ok := m.dirs[dir]
@@ -175,20 +191,52 @@ func (m *matcher) find(row string) (fs.FileInfo, error) {
 		m.dirs[strings.Clone(dir)] = at
 	}
 	if at.err != nil {
-		return nil, at.err
+		return "", nil, at.err
 	}
-	info, err := os.Lstat(m.tree.host(path.Join(at.real, name)))
-	if err != nil {
-		return nil, bare(err)
+	host = m.tree.host(path.Join(at.real, name))
+	if info, err = os.Lstat(host); err != nil {
+		return "", nil, bare(err)
 	}
 	if info.Mode()&fs.ModeSymlink != 0 {
 		real, err := m.tree.follow(at.real, name)
 		if err != nil {
-			return nil, err
+			return "", nil, err
 		}
-		if info, err = os.Lstat(m.tree.host(real)); err != nil {
-			return nil, bare(err)
+		host = m.tree.host(real)
+		if info, err = os.Lstat(host); err != nil {
+			return "", nil, bare(err)
 		}
 	}
-	return info, nil
+	return host, info, nil
+}
+
+// onlyZeros reads up to the first byte that is not zero, which in nearly every file is
+// the first one.
+func onlyZeros(ctx context.Context, host string) (bool, error) {
+	f, err := OpenFile(host)
+	if err != nil {
+		return false, err
+	}
+	defer f.Close()
+	buf := make([]byte, 512)
+	for {
+		n, err := f.Read(buf)
+		for _, b := range buf[:n] {
+			if b != 0 {
+				return false, nil
+			}
+		}
+		if err == io.EOF {
+			return true, nil
+		}
+		if err == nil {
+			err = ctx.Err()
+		}
+		if err != nil {
+			return false, err
+		}
+		if len(buf) < 1<<20 {
+			buf = make([]byte, 1<<20)
+		}
+	}
 }

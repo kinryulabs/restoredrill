@@ -107,7 +107,7 @@ func defaultName(c model.Check) string {
 }
 
 // missingPath words a failed Resolve.
-func missingPath(p string, err error) verdict {
+func missingPath(root, p string, err error) verdict {
 	switch {
 	case errors.Is(err, errEmptyPath):
 		return unproven("The recipe does not say which path to check.")
@@ -116,7 +116,7 @@ func missingPath(p string, err error) verdict {
 	case errors.Is(err, ErrOutside):
 		return fail("%s leads outside the restored files, so it is not in the backup.", show(p))
 	case notThere(err):
-		return fail("The backup does not contain %s.", show(p))
+		return fail("The backup does not contain %s.%s", show(p), Nearby(root, p))
 	case errors.Is(err, fs.ErrPermission):
 		return unproven("undisaster is not allowed to read %s in the restored files.", show(p))
 	}

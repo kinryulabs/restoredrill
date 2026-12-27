@@ -23,6 +23,7 @@ services:
     load:
       engine: mysql
       dump: "${dump}"
+      newest: "${dump_age}"
       database: "${database}"
       user: root
       password: undisaster

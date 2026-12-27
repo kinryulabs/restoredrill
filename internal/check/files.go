@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"net/url"
 	"path/filepath"
+	"regexp"
 	"time"
 
 	"github.com/kinryulabs/undisaster/internal/model"
@@ -21,10 +22,12 @@ func urlHost(raw string) string {
 	return u.Hostname()
 }
 
+var archiveName = regexp.MustCompile(`(?i)\.(tar|tgz|tbz2|txz|tzst|zip|7z|tar\.[a-z0-9]+)$`)
+
 func files(ctx context.Context, env *model.Env, c model.Check) verdict {
 	start, err := Resolve(env.Root, c.Path)
 	if err != nil {
-		return missingPath(c.Path, err)
+		return missingPath(env.Root, c.Path, err)
 	}
 	if c.SHA256 != "" {
 		if v := sameSum(ctx, start, c); v.status != model.Pass {
@@ -39,7 +42,7 @@ func files(ctx context.Context, env *model.Env, c model.Check) verdict {
 	// after the snapshot cannot show how recent the backup is.
 	latest := env.Snapshot.Time.Add(2 * time.Second)
 
-	var n, bytes, unreadable, changedSince int64
+	var n, bytes, archives, unreadable, changedSince int64
 	var newest time.Time
 	err = filepath.WalkDir(start, func(_ string, d fs.DirEntry, err error) error {
 		if ctx.Err() != nil {
@@ -62,6 +65,9 @@ func files(ctx context.Context, env *model.Env, c model.Check) verdict {
 			return nil
 		}
 		n++
+		if archiveName.MatchString(d.Name()) {
+			archives++
+		}
 		bytes += info.Size()
 		if m := info.ModTime(); needTime && m.After(latest) {
 			changedSince++
@@ -75,6 +81,10 @@ func files(ctx context.Context, env *model.Env, c model.Check) verdict {
 	}
 
 	have := plural(n, "file", "files") + ", " + size(bytes)
+	unopened := ""
+	if n == archives {
+		unopened = " They are archives, which this check does not open. To test what is in them, use a source of type archive."
+	}
 	short := func(format string, a ...any) verdict {
 		if unreadable > 0 {
 			return unproven("Some folders in %s could not be read, so its files could not be fully checked.", show(c.Path))
@@ -87,16 +97,19 @@ func files(ctx context.Context, env *model.Env, c model.Check) verdict {
 	if n < int64(c.MinFiles) {
 		return short("%s holds %s; at least %s expected.", show(c.Path), plural(n, "file", "files"), plural(int64(c.MinFiles), "was", "were"))
 	}
+	if bytes == 0 {
+		return short("%s holds only empty files.", show(c.Path))
+	}
 	if bytes < c.MinBytes {
 		return short("%s holds %s; at least %s was expected.", show(c.Path), size(bytes), size(c.MinBytes))
 	}
 	if !needTime {
-		return pass("Found %s.", have)
+		return pass("Found %s.%s", have, unopened)
 	}
 	age := env.Snapshot.Time.Sub(newest)
 	switch {
 	case !newest.IsZero() && age <= c.Newest.D():
-		return pass("Found %s; the newest was changed %s before the backup.", have, span(max(age, 0)))
+		return pass("Found %s; the newest was changed %s before the backup.%s", have, span(max(age, 0)), unopened)
 	case changedSince > 0:
 		return unproven("The only recent files in %s were changed after the backup was made, probably by the app during this drill, so its age cannot be judged.", show(c.Path))
 	}

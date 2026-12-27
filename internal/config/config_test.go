@@ -484,8 +484,7 @@ func TestFingerprint(t *testing.T) {
 		{"name: a", "name: b"},
 		{"max_age: 1d", "max_age: 1d, every: 2d, timeout: 5m"},
 		{"drills:", "notify: [{command: [x]}]\ndrills:"},
-		{"u:pw@", "other:%zz@"},
-		{"u:pw@", ""},
+		{"u:pw@", "u:%zz@"},
 		{"password_file: p", "password_file: elsewhere, env_file: e"},
 		{"[x, y]", "[y, x]"},
 	} {
@@ -496,6 +495,7 @@ func TestFingerprint(t *testing.T) {
 	for _, differs := range [][]string{
 		{"@h/r", "@h/r2"},
 		{"host: h", "host: h2"},
+		{"u:pw@", "other:pw@"},
 		{"[x, y]", "[x]"},
 		{"host: h", "host: h, path: /p"},
 		{"host: h", "host: h, include: [/p]"},

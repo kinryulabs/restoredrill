@@ -94,7 +94,7 @@ func LoadRecipe(ref, baseDir string, vars map[string]string) (*model.Recipe, err
 			return nil, err
 		}
 		if data, err = os.ReadFile(file); err != nil {
-			return nil, fmt.Errorf("cannot read the recipe file: %w", err)
+			return nil, fmt.Errorf("cannot read the recipe file: %w. For a built-in recipe, write only its name", err)
 		}
 		label, fallback = file, strings.TrimSuffix(filepath.Base(file), filepath.Ext(file))
 	} else {

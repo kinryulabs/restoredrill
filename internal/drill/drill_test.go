@@ -47,15 +47,16 @@ func (f *fakeSource) Restore(_ context.Context, _ model.Snapshot, dest string) e
 }
 
 type fakeEngine struct {
-	calls     []string
-	running   bool
-	stopAfter int // Running answers true this many times, when set
-	startErr  error
-	httpErr   error
-	execWaits bool
-	oom       bool
-	execOut   string
-	cleanCtx  error
+	calls      []string
+	running    bool
+	stopAfter  int // Running answers true this many times, when set
+	startErr   error
+	httpErr    error
+	httpStatus int
+	execWaits  bool
+	oom        bool
+	execOut    string
+	cleanCtx   error
 }
 
 func (e *fakeEngine) log(s string) { e.calls = append(e.calls, s) }
@@ -86,6 +87,9 @@ func (e *fakeEngine) CopyIn(context.Context, string, string, string) error { ret
 func (e *fakeEngine) HTTP(context.Context, string, model.HTTPProbe) (int, string, error) {
 	if e.httpErr != nil {
 		return 0, "", e.httpErr
+	}
+	if e.httpStatus != 0 {
+		return e.httpStatus, "", nil
 	}
 	return 200, "ok", nil
 }
@@ -207,7 +211,9 @@ func TestDatabaseIsCheckedBeforeTheAppStarts(t *testing.T) {
 		{Type: "sql", Name: "rows", Service: "db", Query: "select 1"},
 	}
 	eng := &fakeEngine{running: true, execOut: "1"}
-	res := (&Runner{WorkDir: t.TempDir(), Source: good(), Engine: eng}).Run(context.Background(), d)
+	src := good()
+	src.files["a"] = "-- PostgreSQL database dump\n--\n-- PostgreSQL database dump complete\n--\n"
+	res := (&Runner{WorkDir: t.TempDir(), Source: src, Engine: eng}).Run(context.Background(), d)
 	if res.Status != model.Pass {
 		t.Fatalf("%+v", res)
 	}
@@ -389,6 +395,54 @@ func TestUnpack(t *testing.T) {
 	}
 }
 
+func TestDumpEnd(t *testing.T) {
+	const head, end = "-- PostgreSQL database dump\n", "--\n-- PostgreSQL database dump complete\n--\n"
+	const my = "-- MySQL dump 10.13\n"
+	for _, c := range []struct {
+		name, body string
+		whole      bool // not failed
+		unmarked   bool
+	}{
+		{"plain", head + "x\n" + end, true, false},
+		{"unrestrict after it", head + end + "\n\\unrestrict abc\n\n", true, false},
+		{"windows line ends", strings.ReplaceAll(head+"x\n"+end, "\n", "\r\n"), true, false},
+		{"the words in a row", head + "COPY t FROM stdin;\n1\t-- PostgreSQL database dump complete", false, false},
+		{"more after it", head + end + "COPY t FROM stdin;\n1\n", false, false},
+		{"mysql", my + "x\n-- Dump completed on 2026-01-02  3:04:05\n", true, false},
+		{"no header", "CREATE TABLE t (x int);\n", true, true},
+	} {
+		dir := t.TempDir()
+		src := filepath.Join(dir, "src")
+		if err := os.WriteFile(src, []byte(c.body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		d, err := unpack(context.Background(), src, filepath.Join(dir, "dst"), 1<<30)
+		if (err == nil) != c.whole || d.unmarked != c.unmarked {
+			t.Errorf("%s: %+v, %v", c.name, d, err)
+		}
+		if c.name == "mysql" && d.made.Format("2006-01-02") != "2026-01-02" {
+			t.Errorf("made %s", d.made)
+		}
+	}
+}
+
+// Only what a dump tries to drop may be missing.
+func TestCleanDump(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "dump")
+	body := "ALTER TABLE ONLY public.a DROP CONSTRAINT a_pkey;\nDROP TABLE public.a;\n" + strings.Repeat("x", 100_000) + "\nINSERT INTO b VALUES (1);\n"
+	if err := os.WriteFile(file, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	drops := func(l map[int]bool) (map[int]bool, error) { return dropLines(context.Background(), file, l) }
+	const at = "psql:/tmp/x:%d: ERROR:  relation \"public.a\" does not exist\n"
+	if err := judgeLoad(fmt.Sprintf(at+at+"\nexit=0\n", 1, 2), "", drops); err != nil {
+		t.Errorf("drops: %v", err)
+	}
+	if got := statusOf(t, judgeLoad(fmt.Sprintf(at+at+"\nexit=0\n", 2, 4), "", drops)); got != model.Fail {
+		t.Errorf("insert: %s", got)
+	}
+}
+
 func TestJudgeLoad(t *testing.T) {
 	cases := []struct {
 		name, out string
@@ -422,10 +476,10 @@ func TestJudgeLoad(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			if got := statusOf(t, judgeLoad(c.out, c.version)); got != c.want {
+			if got := statusOf(t, judgeLoad(c.out, c.version, nil)); got != c.want {
 				t.Fatalf("got %s, want %s", got, c.want)
 			}
-			if err := judgeLoad(c.out, c.version); err != nil && strings.Contains(err.Error(), "secret") {
+			if err := judgeLoad(c.out, c.version, nil); err != nil && strings.Contains(err.Error(), "secret") {
 				t.Fatalf("row contents leaked: %v", err)
 			}
 		})
@@ -502,7 +556,8 @@ func TestReadinessTroubleIsNotBlamedOnTheBackup(t *testing.T) {
 		want model.Status
 	}{
 		{"helper broken", http, &fakeEngine{running: true, httpErr: fmt.Errorf("x: %w", model.ErrEngine)}, model.Error},
-		{"app silent", http, &fakeEngine{running: true, httpErr: errors.New("refused")}, model.Fail},
+		{"app silent", http, &fakeEngine{running: true, httpErr: errors.New("refused")}, model.Error},
+		{"app answers wrongly", http, &fakeEngine{running: true, httpStatus: 500}, model.Fail},
 		{"slow command", appDrill(), &fakeEngine{running: true, execWaits: true}, model.Error},
 	} {
 		if res := (&Runner{WorkDir: t.TempDir(), Source: good(), Engine: c.eng}).Run(context.Background(), c.d); res.Status != c.want {

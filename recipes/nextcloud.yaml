@@ -25,6 +25,7 @@ services:
     load:
       engine: postgres
       dump: "${dump}"
+      newest: "${dump_age}"
       database: nextcloud
       user: postgres
   - name: nextcloud
@@ -99,16 +100,29 @@ checks:
   - type: files_match
     name: Every file the users stored is there in full
     service: database
-    # On an encrypted server the size on disk is another one, so only the name counts.
+    # A file that the server encrypts is larger on disk, and useless without its keys,
+    # which are listed too. A long user name is hidden in a checksum.
     query: >-
-      SELECT substr(s.id, 7) || '/' || f.path, CASE WHEN f.encrypted = 0 AND f.size >= 0 THEN f.size END
+      SELECT coalesce(a.uid, substr(s.id, 7)) || '/' || f.path,
+        CASE WHEN f.size >= 0 THEN CASE WHEN f.encrypted = 0 THEN '' ELSE '>=' END || f.size END
       FROM ${table_prefix}filecache f
       JOIN ${table_prefix}storages s ON s.numeric_id = f.storage
       JOIN ${table_prefix}mimetypes m ON m.id = f.mimetype
-      WHERE s.id LIKE 'home::%' AND f.path LIKE 'files/%' AND m.mimetype <> 'httpd/unix-directory'
+      LEFT JOIN ${table_prefix}accounts a ON s.id = md5('home::' || a.uid)
+      WHERE (s.id LIKE 'home::%' OR a.uid IS NOT NULL) AND (f.path LIKE 'files/%' OR f.path LIKE 'files_encryption/%')
+        AND m.mimetype <> 'httpd/unix-directory'
     root: "${data}"
     min: "${min_files}"
     max_missing: "${max_missing}"
+  - type: files_match
+    name: If the server encrypts files, its master key is there
+    service: database
+    query: >-
+      SELECT 'files_encryption/OC_DEFAULT_MODULE/' || configvalue || '.privateKey' FROM ${table_prefix}appconfig
+      WHERE appid = 'encryption' AND configkey = 'masterKeyId'
+        AND EXISTS (SELECT 1 FROM ${table_prefix}filecache WHERE encrypted <> 0)
+    root: "${data}"
+    min: 0
   - type: http
     name: Nextcloud runs, is installed, and is not in maintenance or waiting for an upgrade
     http:

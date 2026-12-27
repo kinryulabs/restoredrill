@@ -40,8 +40,8 @@ func explain(kind error, format string, a ...any) error {
 func New(spec model.SourceSpec) (model.Source, error) {
 	switch spec.Type {
 	case "restic":
-		if spec.Repo == "" || spec.PasswordFile == "" {
-			return nil, errors.New("a restic source needs repo and password_file")
+		if spec.Repo == "" || (spec.PasswordFile == "") == (spec.PasswordCommand == "") {
+			return nil, errors.New("a restic source needs repo, and password_file or password_command")
 		}
 		return &restic{spec: spec}, nil
 	case "dir":

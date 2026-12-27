@@ -740,7 +740,7 @@ func TestSQLiteNeedsRoom(t *testing.T) {
 	c := model.Check{Type: "sqlite", Path: "app.db"}
 	want(t, run(env, c), model.Error, "does not fit on the disk")
 	full = false
-	want(t, run(env, c), model.Pass, "")
+	want(t, run(env, c), model.Fail, "log of recent changes") // the x are no log
 }
 
 func TestOpenRefusesSwappedFiles(t *testing.T) {

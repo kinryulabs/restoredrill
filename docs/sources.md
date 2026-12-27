@@ -8,13 +8,17 @@ Set in each drill, under `source`. undisaster only reads backups.
 source:
   type: restic
   repo: /mnt/backup/restic          # or sftp:, s3:, rest:, b2: ...
-  password_file: /etc/restic/password
+  password_file: /etc/restic/password   # or password_command: "pass show restic"
   env_file: /etc/restic/env         # NAME=value lines, for cloud credentials
   host: myserver                    # when several machines share the repository
   path: /srv/app                    # when one machine has several backups
   tags: [nightly]
   include: [/srv/app/data]          # restore only this
 ```
+
+Without `include` the whole snapshot is restored, however little the recipe looks at. Name every folder the recipe needs.
+
+The paths in a recipe's settings are those inside the backup. `restic ls latest` shows them. They can differ from what `restic snapshots` prints, namely when the backup was made with a relative path.
 
 ## dir
 

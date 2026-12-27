@@ -7,10 +7,12 @@ import (
 	"strings"
 )
 
-// WithoutCredentials returns a restic repository address without its user and password.
-func WithoutCredentials(repo string) string {
-	if info := userinfo(repo); info != "" {
-		return strings.Replace(repo, "//"+info+"@", "//", 1)
+// WithoutPassword returns a restic repository address without the password in it. The
+// user stays: with sftp, the same address can be another folder for another user.
+func WithoutPassword(repo string) string {
+	info := userinfo(repo)
+	if user, _, found := strings.Cut(info, ":"); found {
+		return strings.Replace(repo, "//"+info+"@", "//"+user+"@", 1)
 	}
 	return repo
 }

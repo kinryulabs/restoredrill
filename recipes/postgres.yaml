@@ -20,6 +20,7 @@ services:
     load:
       engine: postgres
       dump: "${dump}"
+      newest: "${dump_age}"
       database: "${database}"
       user: postgres
 checks:

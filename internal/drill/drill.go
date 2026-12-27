@@ -38,8 +38,10 @@ type Runner struct {
 	WorkDir string
 	Source  model.Source
 	Engine  model.Engine
-	Helpers []string  // images the engine needs for itself
-	Steps   io.Writer // what is going on, one line per step
+	// NoEngine says why there is no Engine.
+	NoEngine string
+	Helpers  []string  // images the engine needs for itself
+	Steps    io.Writer // what is going on, one line per step
 	// Before is the last result that passed, which the size of this one is compared with.
 	Before *model.Result
 	Log    io.Writer // container logs; they may contain app output, so they are never stored
@@ -72,7 +74,7 @@ func Lock(workDir string) (unlock func(), err error) {
 	}
 	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		f.Close()
-		return nil, ErrRunning
+		return nil, fmt.Errorf("%w with the work folder %s", ErrRunning, workDir)
 	}
 	return func() { f.Close() }, nil
 }
@@ -189,7 +191,7 @@ func (r *Runner) Run(parent context.Context, d model.Drill) (res model.Result) {
 		if ctx.Err() != nil {
 			o = &outcome{model.Error, o.claim, "The drill was stopped before it finished."}
 			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-				o.detail = fmt.Sprintf("The drill took longer than its limit of %s.", d.Timeout.Or(time.Hour))
+				o.detail = fmt.Sprintf("The drill took longer than its limit of %s. Raise timeout in this drill, or list just the folders the recipe needs under include in the source.", d.Timeout.Or(time.Hour))
 			}
 		}
 		add(&res, model.CheckResult{Name: o.claim, Type: "drill", Status: o.status, Detail: o.detail})
@@ -241,7 +243,7 @@ func (r *Runner) run(ctx context.Context, d model.Drill, runDir string, res *mod
 		return errors.New("this drill has no checks, so it would prove nothing")
 	}
 	if len(rec.Services) > 0 && r.Engine == nil {
-		return unproven("The app started", "This recipe starts containers, and neither podman nor docker was found.")
+		return unproven("The app started", "This recipe starts containers: %s", r.NoEngine)
 	}
 
 	r.stepf("%s: looking for the newest snapshot", d.Name)
@@ -278,7 +280,7 @@ func (r *Runner) run(ctx context.Context, d model.Drill, runDir string, res *mod
 		return sourceError("There is room to restore", "Could not work out how large the restore is: ", err)
 	}
 	if err := disk.Room(runDir, size); err != nil {
-		return unproven("There is room to restore", "The restore does not fit: %v. Set work_dir to a larger disk.", err)
+		return unproven("There is room to restore", "The restore does not fit: %v. Set work_dir to a larger disk, or list just the folders the recipe needs under include in the source.", err)
 	}
 
 	if len(rec.Services) > 0 {
@@ -422,7 +424,7 @@ func prepare(ctx context.Context, runDir, root string, services []model.Service)
 		for _, m := range svc.Mounts {
 			host, err := check.Resolve(root, m.From)
 			if err != nil {
-				return nil, failed(claim, "The backup does not contain %s, which %s needs.", m.From, svc.Name)
+				return nil, failed(claim, "The backup does not contain %s, which %s needs.%s", m.From, svc.Name, check.Nearby(root, m.From))
 			}
 			if prev, dup := plans[i].binds[host]; dup {
 				return nil, unproven(claim, "The recipe mounts %s at both %s and %s.", m.From, prev, m.To)
@@ -447,6 +449,11 @@ func prepare(ctx context.Context, runDir, root string, services []model.Service)
 		plans[i].file = filepath.Join(runDir, fmt.Sprintf("dump-%d", i))
 		if plans[i].dump, err = findDump(ctx, root, svc.Load.Dump, plans[i].file); err != nil {
 			return nil, err
+		}
+		postgres := plans[i].custom || (plans[i].version != "" && plans[i].version[0] != 'M')
+		if mysql := svc.Load.Engine == "mysql"; plans[i].dump.known() && mysql == postgres {
+			return nil, unproven("The dump suits the recipe", "The dump was made by %s, and the recipe loads it into %s. Use a recipe for the database the live app uses.",
+				map[bool]string{true: "PostgreSQL", false: "MySQL or MariaDB"}[postgres], map[bool]string{true: "MySQL or MariaDB", false: "PostgreSQL"}[mysql])
 		}
 	}
 	return plans, nil
@@ -481,6 +488,9 @@ func (r *Runner) startService(ctx context.Context, drill string, env *model.Env,
 		if r.Engine.OutOfMemory(ctx, id) {
 			return unproven(claim, "%s ran out of memory while starting. Raise memory for this service in the recipe.", svc.Name)
 		}
+		if errors.Is(err, errNotReady) {
+			return unproven(claim, "%s runs, but was %v. It may only be slow: raise ready.timeout in the recipe. Or it is waiting for something the backup lacks: run with --verbose to see its output.", svc.Name, err)
+		}
 		return failed(claim, "%s did not start properly on the restored data: %v. Run with --verbose to see its output.", svc.Name, err)
 	}
 	if err := r.commands(ctx, svc, id, claim, "preparation", svc.Prepare); err != nil {
@@ -488,7 +498,7 @@ func (r *Runner) startService(ctx context.Context, drill string, env *model.Env,
 	}
 	if svc.Load != nil {
 		r.stepf("%s: loading the database dump", drill)
-		if err := r.load(ctx, svc, id, p); err != nil {
+		if err := r.load(ctx, svc, id, p, env.Snapshot.Time); err != nil {
 			return err
 		}
 	}
@@ -568,6 +578,11 @@ func (r *Runner) watch(drill, root string, size int64) (stop func()) {
 
 var watchEvery = 10 * time.Second // a variable for tests
 
+var (
+	errNotReady = errors.New("not ready")
+	errAnswer   = errors.New("it answers")
+)
+
 var errTooSlow = errors.New("the readiness command did not finish")
 
 func (r *Runner) containerLogs(ctx context.Context, id string) string {
@@ -592,11 +607,11 @@ func (r *Runner) waitReady(ctx context.Context, env *model.Env, svc model.Servic
 		}
 		// One request that hangs must not use up the whole time. A command may need
 		// longer, and would go on running in the container if it were cut off.
-		limit := max(time.Until(deadline), time.Second)
+		once := max(time.Until(deadline), time.Second)
 		if len(svc.Ready.Exec) == 0 {
-			limit = min(limit, probeTimeout)
+			once = min(once, probeTimeout)
 		}
-		pctx, cancel := context.WithTimeout(ctx, limit)
+		pctx, cancel := context.WithTimeout(ctx, once)
 		last = r.probe(pctx, env.RunID, svc, id)
 		slow := pctx.Err() != nil && len(svc.Ready.Exec) > 0
 		cancel()
@@ -610,7 +625,10 @@ func (r *Runner) waitReady(ctx context.Context, env *model.Env, svc model.Servic
 			if errors.Is(last, model.ErrEngine) {
 				return model.ErrEngine
 			}
-			return fmt.Errorf("not ready after %s (%v)", limit, last)
+			if errors.Is(last, errAnswer) { // it is up, and says that something is wrong
+				return fmt.Errorf("after %s %v", limit, last)
+			}
+			return fmt.Errorf("%w after %s (%v)", errNotReady, limit, last)
 		}
 		select {
 		case <-ctx.Done():
@@ -644,10 +662,10 @@ func (r *Runner) probe(ctx context.Context, runID string, svc model.Service, id 
 			want = 200
 		}
 		if status != want {
-			return fmt.Errorf("it answers HTTP %d, not %d", status, want)
+			return fmt.Errorf("%w HTTP %d, not %d", errAnswer, status, want)
 		}
 		if !strings.Contains(body, p.Contains) {
-			return fmt.Errorf("its answer does not contain %q", p.Contains)
+			return fmt.Errorf("%w, but without the text %q", errAnswer, p.Contains)
 		}
 	}
 	return nil

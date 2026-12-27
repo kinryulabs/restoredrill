@@ -28,28 +28,42 @@ const dumpInContainer = "/tmp/undisaster.dump"
 // line is always the client's own exit status. Messages are forced into English,
 // because they are read below.
 const (
-	report = `; printf '\nexit=%s\n' "$?"`
+	report = `; code=$?; echo`
+	done   = `
+printf '\nexit=%s\n' "$code"`
+	// Which databases hold tables, if the one meant to does not.
+	pgElsewhere = `
+tables() { psql -X -tAq -U "$1" -d "$2" -c "SELECT count(*) FROM pg_catalog.pg_tables WHERE schemaname NOT IN ('pg_catalog', 'information_schema')" 2>/dev/null; }
+if [ "$(tables "$1" "$2")" = 0 ]; then
+	psql -X -tAq -U "$1" -d "$2" -c "SELECT datname FROM pg_database WHERE datallowconn AND NOT datistemplate AND datname <> current_database()" 2>/dev/null |
+	while read -r db; do case "$(tables "$1" "$db")" in 0|'') ;; *) echo "elsewhere=$db";; esac; done
+fi`
+	mysqlElsewhere = `
+$c --user="$1" -N "$2" -e "SELECT DISTINCT CONCAT('elsewhere=', table_schema) FROM information_schema.tables WHERE table_schema NOT IN ('mysql','sys','information_schema','performance_schema') AND NOT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = DATABASE())" 2>/dev/null
+$c --user="$1" -N -e "SELECT CONCAT('server=', VERSION())" 2>/dev/null`
 	// Only a superuser may choose the language of messages.
 	postgresEnv = `export LC_ALL=C
 [ "$(psql -X -tAq -U "$1" -d "$2" -c 'show is_superuser' 2>/dev/null)" != on ] || export PGOPTIONS='-c lc_messages=C'
 printf 'server='; psql -X -tAq -U "$1" -d "$2" -c 'show server_version' 2>/dev/null; echo
 `
-	psqlLoad  = postgresEnv + `psql -X -q -U "$1" -d "$2" -f ` + dumpInContainer + ` 2>&1 >/dev/null` + report
-	pgRestore = postgresEnv + `pg_restore -l ` + dumpInContainer + ` 2>/dev/null | grep -i 'dumped from database version'
-pg_restore --no-owner --no-acl -U "$1" -d "$2" ` + dumpInContainer + ` 2>&1 >/dev/null` + report
+	psqlLoad  = postgresEnv + `psql -X -q -U "$1" -d "$2" -f ` + dumpInContainer + ` 2>&1 >/dev/null` + report + pgElsewhere + done
+	pgRestore = postgresEnv + `pg_restore -l ` + dumpInContainer + ` 2>/dev/null | grep -i 'dumped from database version\|archive created at'
+pg_restore --no-owner --no-acl -U "$1" -d "$2" ` + dumpInContainer + ` 2>&1 >/dev/null` + report + pgElsewhere + done
 	mysqlLoad = `read -r MYSQL_PWD; export MYSQL_PWD LC_ALL=C
 c=mariadb; command -v $c >/dev/null 2>&1 || c=mysql
-$c --user="$1" "$2" < ` + dumpInContainer + ` 2>&1 >/dev/null` + report
+# Rows of many megabytes load on the live server, and have to here.
+$c --user="$1" -e 'SET GLOBAL max_allowed_packet=1073741824' >/dev/null 2>&1
+$c --max-allowed-packet=1G --user="$1" "$2" < ` + dumpInContainer + ` 2>&1 >/dev/null` + report + mysqlElsewhere + done
 )
 
-func (r *Runner) load(ctx context.Context, svc model.Service, id string, p plan) error {
+func (r *Runner) load(ctx context.Context, svc model.Service, id string, p plan, snapshot time.Time) error {
 	const claim = "The database dump loads"
 	l := svc.Load
 	if err := r.Engine.CopyIn(ctx, id, p.file, dumpInContainer); err != nil {
 		r.logf("--- %v ---", err)
 		return unproven(claim, "Could not copy the dump into the container. Run with --verbose to see why.")
 	}
-	os.Remove(p.file)
+	defer os.Remove(p.file)
 
 	script, stdin := psqlLoad, []byte(nil)
 	switch {
@@ -63,17 +77,69 @@ func (r *Runner) load(ctx context.Context, svc model.Service, id string, p plan)
 		r.logf("--- database client: %v ---", err)
 		return unproven(claim, "The database client could not be run in %s. Run with --verbose to see why.", svc.Name)
 	}
-	err = judgeLoad(out, p.version)
+	err = judgeLoad(out, p.version, func(lines map[int]bool) (map[int]bool, error) { return dropLines(ctx, p.file, lines) })
 	if err != nil {
 		r.logf("--- database client ---\n%s\n---", out)
+		return err
 	}
-	return err
+	if m := archiveMade.FindStringSubmatch(out); m != nil {
+		p.made, _ = time.Parse("2006-01-02 15:04:05", m[1])
+	}
+	if limit := l.Newest.D(); limit > 0 && !p.made.IsZero() {
+		// The time has no zone, or one that cannot be trusted; none is further off than this.
+		if age := snapshot.Sub(p.made) - 14*time.Hour; age > limit {
+			return failed("The dump is recent", "The dump says that it was made on %s, long before the backup; the limit is %s. Its file date is newer, so an old dump may be copied again and again.",
+				p.made.Format("2 Jan 2006"), human(limit))
+		}
+	}
+	if m := elsewhere.FindStringSubmatch(out); m != nil {
+		return unproven("The dump fills the database that is asked", "The dump filled the database %q and left %q empty. If that is the one you mean, set database to it.", m[1], l.Database)
+	}
+	if p.unmarked {
+		return unproven("The database dump is complete", "The dump loads, but does not say where it ends, so data may be missing from it without a trace. Leave --compact and --skip-comments out of the dump command. Only dumps made by pg_dump, mysqldump and mariadb-dump can be judged.")
+	}
+	return nil
+}
+
+var (
+	archiveMade = regexp.MustCompile(`(?i)archive created at (\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)`)
+	elsewhere   = regexp.MustCompile(`(?m)^elsewhere=(.+)$`)
+	mysqlMade   = regexp.MustCompile(`(?m)^-- Dump completed on (\d{4}-\d\d-\d\d)`)
+	psqlLine    = regexp.MustCompile(`^psql:[^:]*:(\d+): ERROR: .* does not exist$`)
+	// A dump made with --clean first drops what is not there yet in the drill's empty database.
+	dropping = regexp.MustCompile(`^(?:DROP |ALTER TABLE .* DROP (?:CONSTRAINT|IDENTITY) |ALTER TABLE .* ALTER COLUMN .* DROP DEFAULT;)`)
+)
+
+// dropLines picks from the numbered lines of a dump those that only remove something.
+func dropLines(ctx context.Context, file string, wanted map[int]bool) (map[int]bool, error) {
+	f, err := os.Open(file)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	found := map[int]bool{}
+	rd := bufio.NewReaderSize(ctxReader{ctx, f}, 1<<16)
+	for n, left := 1, len(wanted); left > 0; n++ {
+		line, err := rd.ReadSlice('\n')
+		if wanted[n] {
+			left--
+			found[n] = dropping.Match(line)
+		}
+		for errors.Is(err, bufio.ErrBufferFull) {
+			_, err = rd.ReadSlice('\n')
+		}
+		if err != nil {
+			break
+		}
+	}
+	return found, ctx.Err()
 }
 
 var (
 	errorLine = regexp.MustCompile(`(?:^|: )(?:error|ERROR|FATAL|PANIC|fatal):|^ERROR \d+`)
 	// The client never got to load anything, or lost the server.
-	noServer = regexp.MustCompile(`(?:FATAL|PANIC):|connection to server|server closed the connection|^ERROR (?:1044|1045|1049|2002|2003|2005|2006|2013)\b`)
+	noServer = regexp.MustCompile(`(?:FATAL|PANIC):|connection to server|server closed the connection|^ERROR (?:1044|1045|1049|2002|2003|2005)\b`)
+	tooBig   = regexp.MustCompile(`^ERROR (?:1153|2006|2013|2020)\b`)
 	tooNew   = regexp.MustCompile(`unsupported version \(.*\) in file header`)
 	// The dump needs something that this server was not built with.
 	noExtension = regexp.MustCompile(`(?:extension "([\w-]+)" is not available|could not open extension control file ".*/([\w-]+)\.control"|could not access file "(?:\$libdir/)?([\w./-]+)")`)
@@ -88,13 +154,20 @@ var (
 		`current user cannot be dropped`,
 		`database "[^"]*" (?:does not exist|already exists)`,
 		`cannot drop the currently open database`,
+		// pg_dump --schema=public creates what every new database has.
+		`schema "public" already exists`,
+		`permission denied to grant privileges as role "[^"]*"`,
+		// Where the live server keeps its files, and how it sorts, when the image already
+		// made the database.
+		`invalid value for parameter "default_tablespace": "[^"]*"`,
+		`invalid (?:LC_COLLATE |LC_CTYPE )?locale name:? "[^"]*"`,
 		`unrecognized configuration parameter "(?:transaction_timeout|idle_in_transaction_session_timeout|default_table_access_method|row_security|xmloption)"`,
 	}, "|") + `)$|error: invalid command \\(?:un)?restrict$`)
 )
 
 // judgeLoad reads a load script's output. Row contents can appear in it, so nothing of
-// it goes into the result.
-func judgeLoad(out, dumpVersion string) error {
+// it goes into the result. drops tells which lines of the dump only remove something.
+func judgeLoad(out, dumpVersion string, drops func(map[int]bool) (map[int]bool, error)) error {
 	const claim = "The database dump loads"
 	out = strings.TrimRight(out, "\n")
 	cut := strings.LastIndex(out, "exit=")
@@ -107,6 +180,7 @@ func judgeLoad(out, dumpVersion string) error {
 	}
 	var bad, ignored, foreign int
 	extension := ""
+	missing := map[int]bool{} // lines of the dump that name something that is not there
 	for _, line := range strings.Split(out[:cut], "\n") {
 		line = strings.TrimSpace(line)
 		switch {
@@ -114,6 +188,8 @@ func judgeLoad(out, dumpVersion string) error {
 			return unproven(claim, "The database client could not work with the database server. Check the database and user in the recipe; run with --verbose to see the message.")
 		case tooNew.MatchString(line):
 			return unproven(claim, "The dump was made by a newer database version than the image in this drill. Set the image to the version of the live server.")
+		case tooBig.MatchString(line):
+			return unproven(claim, "The dump holds a row larger than this database accepts, or the database stopped while loading it. Run with --verbose to see the message.")
 		case harmless.MatchString(line):
 			ignored++
 		case errorLine.MatchString(line):
@@ -124,6 +200,21 @@ func judgeLoad(out, dumpVersion string) error {
 			if otherServer.MatchString(line) {
 				foreign++
 			}
+			if m := psqlLine.FindStringSubmatch(line); m != nil {
+				n, _ := strconv.Atoi(m[1])
+				missing[n] = true
+			}
+		}
+	}
+	if len(missing) > 0 && drops != nil {
+		dropped, err := drops(missing)
+		if err != nil {
+			return err
+		}
+		for _, yes := range dropped {
+			if yes {
+				bad--
+			}
 		}
 	}
 	switch {
@@ -133,6 +224,8 @@ func judgeLoad(out, dumpVersion string) error {
 		return unproven(claim, "The database client was killed while loading, perhaps for lack of memory.")
 	case extension != "":
 		return unproven(claim, "The dump needs the database extension %s, which the image in this drill does not have. Set the image to the one the live server uses.", strconv.Quote(extension))
+	case bad > 0 && strings.HasPrefix(dumpVersion, "M") && dumpVersion != productOf(out):
+		return unproven(claim, "The dump was made by %s, the image in this drill is another product, and the dump did not load without errors. Set the image to the one the live server uses.", dumpVersion)
 	case bad > 0 && newer(dumpVersion, out):
 		return unproven(claim, "The dump comes from database version %s, which is newer than the image in this drill, and it did not load without errors. Set the image to the version of the live server.", dumpVersion)
 	case bad > 0 && bad == foreign:
@@ -147,6 +240,20 @@ func judgeLoad(out, dumpVersion string) error {
 	}
 	return unproven(claim, "The database client stopped with status %d. Run with --verbose to see why.", code)
 }
+
+func productOf(out string) string {
+	for _, line := range strings.Split(out, "\n") {
+		if strings.HasPrefix(line, "server=") {
+			if strings.Contains(line, "MariaDB") {
+				return mariaDB
+			}
+			return mySQL
+		}
+	}
+	return ""
+}
+
+const mariaDB, mySQL = "MariaDB", "MySQL"
 
 // newer reports whether the dump comes from a later major version than the server's.
 func newer(dumpVersion, out string) bool {
@@ -168,7 +275,7 @@ func newer(dumpVersion, out string) bool {
 func findDump(ctx context.Context, root, pattern, dst string) (d dump, err error) {
 	path, err := check.Resolve(root, pattern)
 	if err != nil {
-		return dump{}, failed("The database dump is there", "The backup does not contain the database dump %s.", pattern)
+		return dump{}, failed("The database dump is there", "The backup does not contain the database dump %s.%s", pattern, check.Nearby(root, pattern))
 	}
 	free, err := disk.Free(filepath.Dir(dst))
 	if err != nil {
@@ -192,8 +299,29 @@ func (c ctxReader) Read(p []byte) (int, error) {
 
 // dump is what has been found out about a dump file.
 type dump struct {
-	custom  bool   // pg_dump's own archive format
-	version string // major version of the PostgreSQL server it was made from, if it says so
+	custom  bool      // pg_dump's own archive format
+	version string    // major version of the PostgreSQL server it was made from, if it says so
+	made    time.Time // when, if it says so
+	// unmarked: it has none of the known headers, so nothing tells whether its end is there.
+	unmarked bool
+}
+
+func (d dump) known() bool { return d.custom || d.version != "" }
+
+// endsWith reports whether mark starts a line in tail with nothing but comments after
+// it. The same words can also stand in a row.
+func endsWith(tail []byte, mark string) bool {
+	tail = bytes.ReplaceAll(tail, []byte("\r\n"), []byte("\n"))
+	i := bytes.LastIndex(tail, []byte("\n"+mark))
+	if i < 0 {
+		return false
+	}
+	for _, line := range bytes.Split(tail[i+1:], []byte("\n")) {
+		if len(line) > 0 && !bytes.HasPrefix(line, []byte("--")) && !bytes.HasPrefix(line, []byte(`\unrestrict `)) {
+			return false
+		}
+	}
+	return true
 }
 
 // unpack writes the dump, decompressed, to dst. It rejects empty and cut-off dumps,
@@ -258,17 +386,30 @@ func unpack(ctx context.Context, src, dst string, limit int64) (d dump, err erro
 	if bytes.HasPrefix(ends.head, []byte("PGDMP")) {
 		return dump{custom: true}, out.Close() // pg_restore notices a cut-off archive by itself
 	}
+	d.unmarked = true
 	for _, m := range [][2]string{
-		{"-- PostgreSQL database cluster dump", "-- PostgreSQL database cluster dump complete"},
-		{"-- PostgreSQL database dump", "-- PostgreSQL database dump complete"},
+		{"-- PostgreSQL database cluster dump", "--\n-- PostgreSQL database cluster dump complete"},
+		{"-- PostgreSQL database dump", "--\n-- PostgreSQL database dump complete"},
 		{"-- MySQL dump", "-- Dump completed"},
 		{"-- MariaDB dump", "-- Dump completed"},
 	} {
 		if bytes.Contains(ends.head, []byte(m[0])) {
-			if !bytes.Contains(ends.tail, []byte(m[1])) {
+			d.unmarked = false
+			if !endsWith(ends.tail, m[1]) {
 				return dump{}, failed(claim, "The dump %s stops before its end, so data is missing from it.", filepath.Base(src))
 			}
 			break
+		}
+	}
+	if bytes.Contains(ends.head, []byte("-- MySQL dump")) || bytes.Contains(ends.head, []byte("-- MariaDB dump")) {
+		d.version = mySQL
+		if bytes.Contains(ends.head, []byte("MariaDB")) {
+			d.version = mariaDB
+		}
+	}
+	if m := mysqlMade.FindSubmatch(ends.tail); m != nil {
+		if d.made, err = time.Parse("2006-01-02", string(m[1])); err == nil {
+			d.made = d.made.Add(24*time.Hour - time.Second) // some time that day
 		}
 	}
 	if m := dumpedFrom.FindSubmatch(ends.head); m != nil {
