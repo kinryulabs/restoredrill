@@ -94,6 +94,25 @@ Checks that the database is undamaged, has users and was in use shortly before t
 - Commits that `git fsck` finds oddly written are accepted, as old projects have them.
 - Not checked: avatars, the files of Actions, and storage moved elsewhere in `app.ini`, such as S3. For attachments, LFS files or packages kept elsewhere the check fails.
 
+### paperless
+
+```yaml
+recipe: paperless
+vars:
+  media: srv/paperless/media      # holds documents
+  dump: srv/paperless/dump-*.sql
+  version: 3.6.3
+  postgres: "18.7"
+```
+
+Checks that the dump loads, is recent and holds accounts and documents; that the original and the archived PDF of every document are on disk; that Paperless's own sanity check finds no error, which compares every file with its stored checksum; and that Paperless starts.
+
+- For PostgreSQL only, the choice Paperless's installer suggests. Make the dump with `pg_dump`, in plain SQL or with `--format=custom`.
+- The sanity check also wants the thumbnails. A backup without them fails, although Paperless can make them again.
+- The `data` folder is not needed: with PostgreSQL it holds the search index, which Paperless builds again, and logs.
+- Keep `PAPERLESS_SECRET_KEY` and your other settings too. They are in your compose files, not in these folders, and the drill cannot check them.
+- Not for the folder that `document_exporter` writes.
+
 ### postgres
 
 ```yaml

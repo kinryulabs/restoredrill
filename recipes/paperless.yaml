@@ -1,0 +1,108 @@
+name: paperless
+description: Paperless-ngx with PostgreSQL. Proves that the server starts, and that its accounts and every document come back undamaged.
+vars:
+  media: {help: "Paperless's media folder inside the backup; the one that holds documents", required: true}
+  dump: {help: "the database dump inside the backup, made by pg_dump; with * the newest match is used", required: true}
+  version: {help: "Paperless-ngx version; must match the live server, never older", default: "3.6.3"}
+  postgres: {help: "PostgreSQL version; its first number must match the live server, never lower", default: "18.7"}
+  valkey: {help: "Valkey version; it starts empty, so it hardly matters", default: "9.2.2"}
+  min_users: {help: "fewest accounts you would expect", default: "1"}
+  min_documents: {help: "fewest documents you would expect, all users together", default: "1"}
+  used_within: {help: "someone logged in, or a document or task was added, at most this long before the backup; empty to skip", default: "30d"}
+  dump_age: {help: "the dump was written at most this long before the backup; empty to skip", default: "2d"}
+services:
+  - name: database
+    image: "docker.io/library/postgres:${postgres}"
+    env:
+      POSTGRES_PASSWORD: undisaster
+      POSTGRES_DB: paperless
+    ready:
+      # Over TCP: the image's first-start server, which goes away again, has only a socket.
+      exec: [pg_isready, --host=127.0.0.1, --username=postgres]
+      timeout: 3m
+    load:
+      engine: postgres
+      dump: "${dump}"
+      newest: "${dump_age}"
+      database: paperless
+      user: postgres
+  - name: redis
+    image: "docker.io/valkey/valkey:${valkey}"
+    ready:
+      exec: [valkey-cli, ping]
+      timeout: 1m
+  - name: paperless
+    image: "ghcr.io/paperless-ngx/paperless-ngx:${version}"
+    mounts:
+      - {from: "${media}", to: /usr/src/paperless/media}
+    # The data folder is not needed: with PostgreSQL it holds the search index, which
+    # Paperless builds again, and logs.
+    env:
+      PAPERLESS_DBENGINE: postgresql
+      PAPERLESS_DBHOST: database
+      PAPERLESS_DBNAME: paperless
+      PAPERLESS_DBUSER: postgres
+      PAPERLESS_DBPASS: undisaster
+      PAPERLESS_REDIS: redis://redis:6379
+      PAPERLESS_SECRET_KEY: undisaster
+      PAPERLESS_TASK_WORKERS: "1"
+    ready:
+      http: {url: "http://paperless:8000/accounts/login/"}
+      timeout: 15m # a newer version first brings the database up to date
+checks:
+  - type: files
+    name: The dump was written shortly before the backup
+    path: "${dump}"
+    min_bytes: 1
+    newest: "${dump_age}"
+  - type: sql
+    name: The database has Paperless's tables in it
+    service: database
+    query: SELECT count(*) FROM pg_catalog.pg_tables WHERE tablename = 'documents_document'
+    min: 1
+  - type: sql
+    name: The user accounts are there
+    service: database
+    query: SELECT count(*) FROM auth_user WHERE username NOT IN ('AnonymousUser', 'consumer') # Paperless's own
+    min: "${min_users}"
+  - type: sql
+    name: The database knows enough documents
+    service: database
+    query: SELECT count(*) FROM documents_document WHERE deleted_at IS NULL
+    min: "${min_documents}"
+  - type: sql
+    name: Paperless was in use shortly before the backup
+    service: database
+    query: >-
+      SELECT greatest((SELECT max(modified) FROM documents_document), (SELECT max(last_login) FROM auth_user),
+      (SELECT max(date_created) FROM documents_paperlesstask))
+    newest: "${used_within}"
+  - type: files_match
+    name: Every document is there, as it was added and as archived
+    service: database
+    # Documents in the trash still have their files.
+    query: >-
+      SELECT 'originals/' || filename FROM documents_document WHERE filename IS NOT NULL
+      UNION ALL SELECT 'archive/' || archive_filename FROM documents_document WHERE archive_filename IS NOT NULL
+    root: "${media}/documents"
+    min: 0 # counted above
+  - type: http
+    name: The login page opens
+    http: {url: "http://paperless:8000/accounts/login/"}
+  - type: exec
+    name: No document is damaged, by Paperless's own checksums
+    service: paperless
+    # This is document_sanity_checker, which itself reports success whatever it finds.
+    command:
+      - python3
+      - /usr/src/paperless/src/manage.py
+      - shell
+      - -c
+      - |
+        import sys
+        try:
+            from documents.sanity_checker import check_sanity
+            bad = check_sanity().has_error
+        except Exception:
+            sys.exit(126)  # nothing was tested
+        sys.exit(1 if bad else 0)

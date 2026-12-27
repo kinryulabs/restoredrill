@@ -80,6 +80,7 @@ notify:
 | `nextcloud` | with PostgreSQL: the dump loads, every file users stored is there in full, Nextcloud starts |
 | `immich` | the dump loads, every original photo and video is there and matches its checksum, the server starts |
 | `forgejo` | with SQLite: every repository is there, undamaged and at the commit the database knows, attachments and packages are complete, the server runs |
+| `paperless` | with PostgreSQL: the dump loads, every document is there and matches its checksum, the server starts |
 | `postgres`, `mysql` | a dump loads into a real server, and your own query finds enough data |
 | `files` | a folder restores, with enough files, recent ones, and photos and documents that are not scrambled |
 
