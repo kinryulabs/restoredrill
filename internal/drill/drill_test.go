@@ -334,10 +334,8 @@ func TestOutOfMemoryIsNotTheBackup(t *testing.T) {
 }
 
 func TestFullDiskStopsTheDrill(t *testing.T) {
-	defer func(d time.Duration, f func(string) (int64, error)) { guardEvery, diskFree = d, f }(guardEvery, diskFree)
-	guardEvery = time.Millisecond
-	diskFree = func(string) (int64, error) { return 1e6, nil }
-	res := (&Runner{WorkDir: t.TempDir(), Source: good(), Engine: &fakeEngine{running: true, execWaits: true}}).Run(context.Background(), appDrill())
+	res := (&Runner{WorkDir: t.TempDir(), Source: good(), Engine: &fakeEngine{running: true, execWaits: true},
+		guardEvery: time.Millisecond, diskFree: func(string) (int64, error) { return 1e6, nil }}).Run(context.Background(), appDrill())
 	if res.Status != model.Error || !strings.Contains(res.Summary, "disk was filling up") {
 		t.Errorf("%s: %s", res.Status, res.Summary)
 	}

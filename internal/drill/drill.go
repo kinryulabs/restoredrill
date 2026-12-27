@@ -2,6 +2,7 @@
 package drill
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -35,6 +36,9 @@ var settle = 5 * time.Second
 
 // Runner carries what a drill needs. Engine may be nil when the recipe has no services.
 type Runner struct {
+	guardEvery time.Duration               // for tests; 2 s if 0
+	diskFree   func(string) (int64, error) // for tests; disk.Free if nil
+
 	WorkDir string
 	Source  model.Source
 	Engine  model.Engine
@@ -222,11 +226,13 @@ func (r *Runner) Run(parent context.Context, d model.Drill) (res model.Result) {
 	return res
 }
 
-var guardEvery = 2 * time.Second // a variable for tests
-
 // guardDisk stops the drill before it fills a disk that live apps also use. A small dump
 // can grow into a large database, in a place that the check before the restore never saw.
 func (r *Runner) guardDisk(ctx context.Context, stop context.CancelCauseFunc) {
+	every, free := cmp.Or(r.guardEvery, 2*time.Second), r.diskFree
+	if free == nil {
+		free = disk.Free
+	}
 	places := []string{r.WorkDir}
 	if r.Engine != nil {
 		places = append(places, r.Engine.Storage())
@@ -235,19 +241,17 @@ func (r *Runner) guardDisk(ctx context.Context, stop context.CancelCauseFunc) {
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(guardEvery):
+		case <-time.After(every):
 		}
 		for _, p := range places {
 			// Docker's folder may be hidden from this user.
-			if free, err := diskFree(p); err == nil && free < disk.Margin/2 {
-				stop(fmt.Errorf("%w: %s are left at %s", disk.ErrFull, disk.Text(free), p))
+			if left, err := free(p); err == nil && left < disk.Margin/2 {
+				stop(fmt.Errorf("%w: %s are left at %s", disk.ErrFull, disk.Text(left), p))
 				return
 			}
 		}
 	}
 }
-
-var diskFree = disk.Free // a variable for tests
 
 func add(res *model.Result, c model.CheckResult) {
 	res.Checks = append(res.Checks, c)

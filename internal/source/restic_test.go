@@ -204,7 +204,7 @@ func TestResticProblems(t *testing.T) {
 	must(t, os.WriteFile(bad, []byte("wrong"), 0o600))
 	must(t, os.WriteFile(blank, []byte("\n"), 0o600))
 	err = latest(func(s *model.SourceSpec) { s.PasswordFile = bad })
-	wantErr(t, err, "password_file does not open")
+	wantErr(t, err, "does not open this restic repository")
 	if BackupAtFault(err) {
 		t.Error("a wrong password says nothing about the backup")
 	}
