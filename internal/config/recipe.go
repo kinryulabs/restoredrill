@@ -93,6 +93,9 @@ func LoadRecipe(ref, baseDir string, vars map[string]string) (*model.Recipe, err
 		if err != nil {
 			return nil, err
 		}
+		if err := trusted(file, os.Geteuid(), os.Getenv("SUDO_UID")); err != nil {
+			return nil, err
+		}
 		if data, err = os.ReadFile(file); err != nil {
 			return nil, fmt.Errorf("cannot read the recipe file: %w. For a built-in recipe, write only its name", err)
 		}

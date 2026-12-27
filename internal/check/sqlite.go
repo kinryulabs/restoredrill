@@ -63,6 +63,11 @@ func openSQLite(ctx context.Context, env *model.Env, pattern string) (db *sql.DB
 		}
 		return nil, nil, v
 	}
+	if named, err := namesSuperJournal(file + "-journal"); err != nil {
+		return nil, nil, err
+	} else if named {
+		return nil, nil, &verdictError{unproven("The database was saved in the middle of a change that spans several databases, so it cannot be opened safely.")}
+	}
 	if lost, err := walLosesData(file + "-wal"); err != nil {
 		return nil, nil, err
 	} else if lost {
@@ -74,13 +79,37 @@ func openSQLite(ctx context.Context, env *model.Env, pattern string) (db *sql.DB
 		return nil, nil, err
 	}
 	db.SetMaxOpenConns(1) // so the settings below hold for every query
-	for _, q := range []string{"PRAGMA trusted_schema=OFF", "PRAGMA query_only=ON"} {
+	// Restored rows that SQLite has to put aside stay in the run folder too. The pragma is
+	// old, but unlike the variable SQLITE_TMPDIR it works in a running program.
+	temp := "PRAGMA temp_store_directory='" + strings.ReplaceAll(dir, "'", "''") + "'"
+	for _, q := range []string{temp, "PRAGMA trusted_schema=OFF", "PRAGMA query_only=ON"} {
 		if _, err := db.ExecContext(ctx, q); err != nil {
 			db.Close()
 			return nil, nil, err
 		}
 	}
 	return db, func() { db.Close(); cleanup() }, nil
+}
+
+// namesSuperJournal reports whether a rollback journal ends in the name of another
+// file. SQLite would open that file and then delete it, wherever on this machine it
+// lies, so a crafted backup could delete anything the user can.
+func namesSuperJournal(file string) (bool, error) {
+	f, err := os.Open(file)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || info.Size() < 16 {
+		return false, err
+	}
+	end := make([]byte, 8)
+	_, err = f.ReadAt(end, info.Size()-8)
+	return string(end) == "\xd9\xd5\x05\xf9\x20\xa1\x63\xd7", err
 }
 
 // copyDatabase copies the database with its write-ahead log or rollback journal, which

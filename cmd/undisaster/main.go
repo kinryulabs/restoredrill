@@ -88,11 +88,13 @@ type options struct {
 
 func main() {
 	config.SetBuiltins(recipes.FS)
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGQUIT)
+	// Otherwise a closed output, as by "| head", would end the program without clean-up.
+	signal.Notify(make(chan os.Signal, 1), syscall.SIGPIPE)
 	code, err := dispatch(ctx, os.Args[1:], os.Stdout, os.Stderr)
 	stop()
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "undisaster:", err)
+		fmt.Fprintln(os.Stderr, "undisaster:", engine.Clean(err.Error()))
 	}
 	os.Exit(code)
 }
@@ -369,13 +371,13 @@ func run(ctx context.Context, cfg *model.Config, o options, names []string, stdo
 	defer unlock()
 	var eng model.Engine
 	noEngine := ""
-	if needsEngine(cfg.Drills) {
+	if needsEngine(cfg.Drills) || drill.Leftovers(cfg.WorkDir) {
 		if eng, err = engine.New(cfg.Engine, drill.Scope(cfg.WorkDir)); err != nil {
 			eng, noEngine = nil, err.Error()+". Install podman, for example with: apt install podman"
 		}
 	}
-	if err := drill.Clean(ctx, cfg.WorkDir, eng); err != nil {
-		fmt.Fprintln(stderr, "undisaster: could not clear an earlier run:", err)
+	if err := errors.Join(drill.Clean(ctx, cfg.WorkDir, eng), cleanMoved(ctx, cfg)); err != nil {
+		fmt.Fprintln(stderr, "undisaster: could not clear an earlier run:", engine.Clean(err.Error()))
 	}
 
 	var steps, output io.Writer
@@ -512,6 +514,57 @@ func status(cfg *model.Config, o options, stdout io.Writer) (int, error) {
 	return code, nil
 }
 
+// cleanMoved clears the work folders and engines that earlier runs used, if the config
+// has changed since, and then remembers the present ones.
+func cleanMoved(ctx context.Context, cfg *model.Config) error {
+	type place struct{ WorkDir, Engine string }
+	file := filepath.Join(cfg.StateDir, "places.json")
+	var known []place
+	if text, err := os.ReadFile(file); err == nil {
+		_ = json.Unmarshal(text, &known)
+	}
+	now := place{cfg.WorkDir, cfg.Engine}
+	keep := []place{now}
+	var errs []error
+	for _, p := range known {
+		if p == now {
+			continue
+		}
+		if err := cleanPlace(ctx, p.WorkDir, p.Engine, p.WorkDir == cfg.WorkDir); err != nil {
+			keep = append(keep, p)
+			errs = append(errs, fmt.Errorf("the earlier work folder %s: %w", p.WorkDir, err))
+		}
+	}
+	if !slices.Equal(keep, known) {
+		if err := os.MkdirAll(cfg.StateDir, 0o700); err != nil {
+			return errors.Join(append(errs, err)...)
+		}
+		errs = append(errs, writeFile(file, 0o600, func(w io.Writer) error { return writeJSON(w, keep) }))
+	}
+	return errors.Join(errs...)
+}
+
+func cleanPlace(ctx context.Context, workDir, name string, locked bool) error {
+	if _, err := os.Stat(workDir); errors.Is(err, os.ErrNotExist) {
+		return nil // an unmounted or deleted folder; its containers stop by themselves
+	}
+	if !locked {
+		unlock, err := drill.Lock(workDir)
+		if err != nil {
+			return err
+		}
+		defer unlock()
+	}
+	eng, err := engine.New(name, drill.Scope(workDir))
+	if err != nil {
+		if drill.Leftovers(workDir) {
+			return err
+		}
+		return drill.Clean(ctx, workDir, nil)
+	}
+	return drill.Clean(ctx, workDir, eng)
+}
+
 func clean(ctx context.Context, cfg *model.Config, stdout io.Writer) (int, error) {
 	unlock, err := drill.Lock(cfg.WorkDir)
 	if err != nil {
@@ -520,12 +573,12 @@ func clean(ctx context.Context, cfg *model.Config, stdout io.Writer) (int, error
 	defer unlock()
 	eng, err := engine.New(cfg.Engine, drill.Scope(cfg.WorkDir))
 	if err != nil {
-		if needsEngine(cfg.Drills) {
+		if needsEngine(cfg.Drills) || drill.Leftovers(cfg.WorkDir) {
 			return 2, err
 		}
 		eng = nil
 	}
-	if err := drill.Clean(ctx, cfg.WorkDir, eng); err != nil {
+	if err := errors.Join(drill.Clean(ctx, cfg.WorkDir, eng), cleanMoved(ctx, cfg)); err != nil {
 		return 2, err
 	}
 	fmt.Fprintln(stdout, "Nothing is left over from earlier drills.")

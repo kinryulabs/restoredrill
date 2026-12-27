@@ -10,7 +10,9 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/kinryulabs/undisaster/internal/model"
@@ -25,6 +27,9 @@ const (
 // Load reads the config file, fills in defaults, makes paths absolute, and loads
 // every drill's recipe. The error lists every problem found, one per line.
 func Load(file string) (*model.Config, error) {
+	if err := trusted(file, os.Geteuid(), os.Getenv("SUDO_UID")); err != nil {
+		return nil, err
+	}
 	data, err := os.ReadFile(file)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, fmt.Errorf("there is no config file at %s. Run \"undisaster init\" to make one, or name yours with -c", file)
@@ -104,6 +109,25 @@ func Load(file string) (*model.Config, error) {
 		return nil, err
 	}
 	return c, nil
+}
+
+// trusted refuses, for root, a file that somebody else could have changed: a config can
+// name commands to run. The user who called sudo could do so anyway.
+func trusted(file string, uid int, sudo string) error {
+	if uid != 0 {
+		return nil
+	}
+	info, err := os.Stat(file)
+	if err != nil {
+		return nil // reading it will say so
+	}
+	if st, ok := info.Sys().(*syscall.Stat_t); ok && st.Uid != 0 && strconv.FormatUint(uint64(st.Uid), 10) != sudo {
+		return fmt.Errorf("%s belongs to another user, who could have root run anything. Make it root's: chown root %s", file, file)
+	}
+	if info.Mode().Perm()&0o022 != 0 {
+		return fmt.Errorf("others may write to %s, and could have root run anything. Forbid it: chmod go-w %s", file, file)
+	}
+	return nil
 }
 
 var (

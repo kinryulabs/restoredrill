@@ -112,7 +112,9 @@ func (r *restic) environ() ([]string, error) {
 	return append(env, "RESTIC_REPOSITORY="+r.spec.Repo), nil
 }
 
-var secretName = regexp.MustCompile(`(?i)key|secret|token|pass|auth|cred`)
+var secretName = regexp.MustCompile(`(?i)key|secret|token|pass|auth|cred|sas|sig`)
+
+var addressQuery = regexp.MustCompile(`(https?://[^\s"?]+)\?[^\s"]*`)
 
 // redact removes credentials that restic or a helper might repeat in an error.
 func redact(s string, env []string) string {
@@ -134,6 +136,8 @@ func redact(s string, env []string) string {
 			s = strings.ReplaceAll(s, "//"+secret+"@", "//***@")
 		}
 	}
+	// Azure's addresses carry the credential, in an order that is not that of env_file.
+	s = addressQuery.ReplaceAllString(s, "$1?***")
 	s = quotedAddress.ReplaceAllString(s, "parse the address")
 	return quotedPiece.ReplaceAllString(s, "$1")
 }

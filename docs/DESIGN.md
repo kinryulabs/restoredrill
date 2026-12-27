@@ -15,7 +15,8 @@ checks, record the result, delete everything.
    `undisaster clean` removes what was left in the same work folder, found by label and by marker file.
 4. `fail` means the backup is not good enough. `error` means nothing was proven. Never
    report `pass` when a check did not run. A recipe with no checks is invalid.
-5. Backups are untrusted input: paths and symlinks must not lead outside the restored tree.
+5. Backups are untrusted input: paths and symlinks must not lead outside the restored tree,
+   and neither must anything a file format can name, such as SQLite's super-journal.
 6. Secrets never appear in output, history, notifications or the process arguments
    undisaster itself builds. What a recipe puts in `command` or `setup` is visible there.
 

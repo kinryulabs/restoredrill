@@ -106,7 +106,9 @@ A backup less than half the size of the one that last passed is a `FAIL`. If you
 - Backups are only read, unless a `command` you wrote does otherwise. restic runs with `--no-lock`, and only its `snapshots`, `stats` and `restore` commands are used.
 - The live app is never touched. Containers get the throwaway copy.
 - A restored app holds real passwords and may want to send mail or run jobs. Its network has no way out, and no ports are published. Images are downloaded beforehand.
-- The copy is deleted after every drill, also after a failure or Ctrl-C. After a power cut, the next run with the same `work_dir` clears up, or `undisaster clean`.
+- The copy is deleted after every drill, also after a failure or Ctrl-C. After a power cut, the next run clears up, or `undisaster clean`. With podman, a restored app that was left behind also stops by itself.
+- A drill stops when less than 500 MB are left on the disk it restores to, or on the one containers grow on.
+- Run by root, it refuses a config that others can change.
 - Results name a few missing files, but never hold file contents, passwords or app output. `--verbose` does print app output.
 
 During a drill your data exists a second time, unencrypted, in `work_dir`. Put that on a disk you trust, with room for the largest restore.

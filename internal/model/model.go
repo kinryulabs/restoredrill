@@ -203,6 +203,8 @@ type Source interface {
 // a label, so Cleanup can remove it even after a crash.
 type Engine interface {
 	Name() string
+	// Storage is the folder in which containers and volumes grow.
+	Storage() string
 	// Start creates the run's isolated network when needed (no route out) and starts svc.
 	// binds maps absolute host path to container path.
 	Start(ctx context.Context, runID string, svc Service, binds map[string]string) (containerID string, err error)

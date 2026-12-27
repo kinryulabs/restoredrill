@@ -123,6 +123,14 @@ func (c *cli) unlessGone(ctx context.Context, kind, id, runID string, err error)
 //
 // The marker goes last, so an interrupted removal can be repeated.
 func (c *cli) RemoveTree(ctx context.Context, dir string) error {
+	return removeTree(ctx, dir, c)
+}
+
+// RemoveOwn is RemoveTree without an engine. Files that belong to container users stay,
+// and with them the marker, so that a later run with an engine can finish.
+func RemoveOwn(ctx context.Context, dir string) error { return removeTree(ctx, dir, nil) }
+
+func removeTree(ctx context.Context, dir string, c *cli) error {
 	real, err := checkTree(dir)
 	if errors.Is(err, errGone) {
 		return nil
@@ -134,14 +142,20 @@ func (c *cli) RemoveTree(ctx context.Context, dir string) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		args := c.removeTreeArgs(real)
+		var args []string
+		if c != nil {
+			args = c.removeTreeArgs(real)
+		}
 		if args == nil {
-			return err
+			return leftovers(real)
 		}
 		// Not trusted blindly: the check below decides.
 		_, ferr := c.run(ctx, nil, nil, args...)
 		if left := leftovers(real); left != nil {
-			return errors.Join(left, ferr)
+			if ferr != nil { // its text can name restored files
+				return fmt.Errorf("%w, not even through %s", left, c.bin)
+			}
+			return left
 		}
 	}
 	if err := os.Remove(filepath.Join(real, MarkerFile)); err != nil {

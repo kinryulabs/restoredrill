@@ -134,6 +134,9 @@ func open(bin, scope string) (*cli, error) {
 
 func (c *cli) Name() string { return c.bin }
 
+// Storage is where images, volumes and what containers write are kept.
+func (c *cli) Storage() string { return c.storage }
+
 var (
 	runIDRe   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,62}$`)
 	serviceRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,62}$`)
@@ -190,6 +193,10 @@ func (c *cli) Start(ctx context.Context, runID string, svc model.Service, binds 
 		args = append(args, "--cap-add="+k)
 	}
 	args = append(args, "--label="+c.label+".service="+svc.Name)
+	if end, ok := ctx.Deadline(); ok && c.bin == "podman" {
+		// Should undisaster be killed, a restored app must not run on for ever.
+		args = append(args, "--timeout="+strconv.Itoa(int((time.Until(end)+5*time.Minute).Seconds())))
+	}
 	args = append(args, mounts...)
 	args = append(args, vols...)
 	if svc.User != "" {

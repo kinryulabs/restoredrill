@@ -7,14 +7,27 @@ permissions:
 jobs:
   release:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
+      - name: Release only what is on main
+        run: git merge-base --is-ancestor "$GITHUB_SHA" origin/main
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: stable
           cache: false
+      - name: Install restic
+        run: |
+          cd "$RUNNER_TEMP"
+          base=https://github.com/restic/restic/releases/download/v0.20.0
+          curl -fsSLO "$base/restic_0.20.0_linux_amd64.bz2" -O "$base/SHA256SUMS"
+          sha256sum -c --ignore-missing SHA256SUMS
+          bunzip2 restic_0.20.0_linux_amd64.bz2
+          chmod +x restic_0.20.0_linux_amd64
+          echo "RESTIC_BINARY=$PWD/restic_0.20.0_linux_amd64" >> "$GITHUB_ENV"
       - run: go test ./...
       - name: Build
         run: |
@@ -25,6 +38,8 @@ jobs:
               -o "dist/undisaster-linux-$arch" ./cmd/undisaster
           done
           cd dist && sha256sum undisaster-* > SHA256SUMS
-      - run: gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --generate-notes
+      - run: |
+          case "$GITHUB_REF_NAME" in *-*) pre=--prerelease ;; *) pre= ;; esac
+          gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --generate-notes $pre
         env:
           GH_TOKEN: ${{ github.token }}

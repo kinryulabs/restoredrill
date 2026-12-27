@@ -90,6 +90,17 @@ func Scope(workDir string) string {
 
 var runDirName = regexp.MustCompile(`^[0-9a-f]{12}$`)
 
+// Leftovers reports whether an earlier run left anything in workDir.
+func Leftovers(workDir string) bool {
+	entries, _ := os.ReadDir(workDir)
+	for _, e := range entries {
+		if e.IsDir() && runDirName.MatchString(e.Name()) {
+			return true
+		}
+	}
+	return false
+}
+
 // Clean removes whatever earlier, interrupted runs left behind. Hold Lock first.
 func Clean(ctx context.Context, workDir string, eng model.Engine) error {
 	var errs []error
@@ -122,14 +133,21 @@ func removeTree(ctx context.Context, eng model.Engine, dir string) error {
 	if eng != nil {
 		return eng.RemoveTree(ctx, dir)
 	}
-	// Restored folders can be read-only, which stops their contents being deleted.
-	_ = filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
+	if err := makeWritable(dir); err != nil {
+		return err
+	}
+	return engine.RemoveOwn(ctx, dir)
+}
+
+// makeWritable lets the contents of read-only restored folders be deleted. It does not
+// follow links.
+func makeWritable(dir string) error {
+	return filepath.WalkDir(dir, func(p string, d os.DirEntry, _ error) error {
 		if d != nil && d.IsDir() {
 			_ = os.Chmod(p, 0o700)
 		}
 		return nil
 	})
-	return os.RemoveAll(dir)
 }
 
 // outcome is an error that already knows whether it speaks against the backup.
@@ -166,6 +184,9 @@ func (r *Runner) Run(parent context.Context, d model.Drill) (res model.Result) {
 
 	ctx, cancel := context.WithTimeout(parent, d.Timeout.Or(time.Hour))
 	defer cancel()
+	ctx, full := context.WithCancelCause(ctx)
+	defer full(nil)
+	go r.guardDisk(ctx, full)
 
 	runDir := filepath.Join(r.WorkDir, res.RunID)
 	defer func() {
@@ -190,7 +211,9 @@ func (r *Runner) Run(parent context.Context, d model.Drill) (res model.Result) {
 		// Running out of time or being stopped says nothing about the backup.
 		if ctx.Err() != nil {
 			o = &outcome{model.Error, o.claim, "The drill was stopped before it finished."}
-			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			if errors.Is(context.Cause(ctx), disk.ErrFull) {
+				o.detail = "The disk was filling up, so the drill was stopped before it could harm anything else. " + context.Cause(ctx).Error()
+			} else if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 				o.detail = fmt.Sprintf("The drill took longer than its limit of %s. Raise timeout in this drill, or list just the folders the recipe needs under include in the source.", d.Timeout.Or(time.Hour))
 			}
 		}
@@ -198,6 +221,33 @@ func (r *Runner) Run(parent context.Context, d model.Drill) (res model.Result) {
 	}
 	return res
 }
+
+var guardEvery = 2 * time.Second // a variable for tests
+
+// guardDisk stops the drill before it fills a disk that live apps also use. A small dump
+// can grow into a large database, in a place that the check before the restore never saw.
+func (r *Runner) guardDisk(ctx context.Context, stop context.CancelCauseFunc) {
+	places := []string{r.WorkDir}
+	if r.Engine != nil {
+		places = append(places, r.Engine.Storage())
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(guardEvery):
+		}
+		for _, p := range places {
+			// Docker's folder may be hidden from this user.
+			if free, err := diskFree(p); err == nil && free < disk.Margin/2 {
+				stop(fmt.Errorf("%w: %s are left at %s", disk.ErrFull, disk.Text(free), p))
+				return
+			}
+		}
+	}
+}
+
+var diskFree = disk.Free // a variable for tests
 
 func add(res *model.Result, c model.CheckResult) {
 	res.Checks = append(res.Checks, c)

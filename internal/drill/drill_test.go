@@ -59,8 +59,9 @@ type fakeEngine struct {
 	cleanCtx   error
 }
 
-func (e *fakeEngine) log(s string) { e.calls = append(e.calls, s) }
-func (e *fakeEngine) Name() string { return "fake" }
+func (e *fakeEngine) log(s string)    { e.calls = append(e.calls, s) }
+func (e *fakeEngine) Name() string    { return "fake" }
+func (e *fakeEngine) Storage() string { return "/" }
 func (e *fakeEngine) Start(_ context.Context, _ string, s model.Service, b map[string]string) (string, error) {
 	e.log("start " + s.Name)
 	return "id-" + s.Name, e.startErr
@@ -329,6 +330,16 @@ func TestOutOfMemoryIsNotTheBackup(t *testing.T) {
 		if res.Status != model.Error || !strings.Contains(res.Summary, "memory") {
 			t.Errorf("%s: %s", res.Status, res.Summary)
 		}
+	}
+}
+
+func TestFullDiskStopsTheDrill(t *testing.T) {
+	defer func(d time.Duration, f func(string) (int64, error)) { guardEvery, diskFree = d, f }(guardEvery, diskFree)
+	guardEvery = time.Millisecond
+	diskFree = func(string) (int64, error) { return 1e6, nil }
+	res := (&Runner{WorkDir: t.TempDir(), Source: good(), Engine: &fakeEngine{running: true, execWaits: true}}).Run(context.Background(), appDrill())
+	if res.Status != model.Error || !strings.Contains(res.Summary, "disk was filling up") {
+		t.Errorf("%s: %s", res.Status, res.Summary)
 	}
 }
 

@@ -51,6 +51,8 @@ func (w *last) Write(p []byte) (int, error) {
 func (c *cli) command(ctx context.Context, extraEnv []string, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, c.bin, args...)
 	cmd.Env = append(os.Environ(), extraEnv...)
+	// Ctrl-C reaches the whole foreground group. The clean-up after it must not be hit too.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	// SIGTERM lets the client leave its state consistent; SIGKILL follows.
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
 	cmd.WaitDelay = 3 * time.Second
