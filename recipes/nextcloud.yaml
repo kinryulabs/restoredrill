@@ -49,6 +49,7 @@ services:
           'dbname' => 'nextcloud',
           'dbuser' => 'postgres',
           'dbpassword' => 'undisaster',
+          'dbreplica' => false, # an empty list would not replace the live one
           'datadirectory' => '/var/www/html/data',
           'trusted_domains' => ['nextcloud'],
           'maintenance' => false,

@@ -97,11 +97,14 @@ func New(name, scope string) (model.Engine, error) {
 	return nil, fmt.Errorf("unknown engine %q: use podman or docker", name)
 }
 
+// ErrNotInstalled means there is no such program, rather than one that does not work.
+var ErrNotInstalled = errors.New("is not installed")
+
 func open(bin, scope string) (*cli, error) {
 	if _, err := exec.LookPath(bin); err != nil {
-		return nil, fmt.Errorf("%s is not installed", bin)
+		return nil, fmt.Errorf("%s %w", bin, ErrNotInstalled)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute) // a busy machine can be slow
 	defer cancel()
 	c := &cli{bin: bin, label: labelBase, scope: scope, helpers: map[string]string{}}
 	if bin == "podman" {

@@ -373,7 +373,10 @@ func run(ctx context.Context, cfg *model.Config, o options, names []string, stdo
 	noEngine := ""
 	if needsEngine(cfg.Drills) || drill.Leftovers(cfg.WorkDir) {
 		if eng, err = engine.New(cfg.Engine, drill.Scope(cfg.WorkDir)); err != nil {
-			eng, noEngine = nil, err.Error()+". Install podman, for example with: apt install podman"
+			eng, noEngine = nil, err.Error()
+			if errors.Is(err, engine.ErrNotInstalled) {
+				noEngine += ". Install podman, for example with: apt install podman"
+			}
 		}
 	}
 	if err := errors.Join(drill.Clean(ctx, cfg.WorkDir, eng), cleanMoved(ctx, cfg)); err != nil {
