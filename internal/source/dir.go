@@ -15,6 +15,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/kinryulabs/undisaster/internal/disk"
 	"github.com/kinryulabs/undisaster/internal/model"
 )
 
@@ -55,6 +56,9 @@ func newDir(spec model.SourceSpec) (*dir, error) {
 // root follows links in Path itself, since "latest" is often a link to the newest
 // dated folder. Links below it are never followed.
 func (d *dir) root() (string, error) {
+	if err := disk.Answers(d.path); err != nil {
+		return "", err
+	}
 	root, err := filepath.EvalSymlinks(d.path)
 	if err == nil {
 		var info fs.FileInfo

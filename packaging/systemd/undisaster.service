@@ -15,5 +15,7 @@ ExecStart=undisaster run --due -c %h/undisaster.yaml
 Nice=10
 # A stop reaches undisaster alone, and leaves it time to delete the restored copy.
 KillMode=mixed
+# A run that hangs would keep the timer from starting the next one.
+TimeoutStartSec=23h
 TimeoutStopSec=5min
 # Settings such as NoNewPrivileges or PrivateTmp would keep rootless podman from working.

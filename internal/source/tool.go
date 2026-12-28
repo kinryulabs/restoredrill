@@ -3,6 +3,7 @@ package source
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -35,8 +36,13 @@ func streamTool(ctx context.Context, dir string, env []string, stdout io.Writer,
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	err = cmd.Run()
+	if errors.Is(err, exec.ErrWaitDelay) && ctx.Err() == nil {
+		err = errLeftRunning
+	}
 	return errs.String(), err
 }
+
+var errLeftRunning = errors.New("it ended, but left a program running in the background that can still write. Have it wait for that program, or start that one with >/dev/null 2>&1")
 
 // stopGroup lets the program put things in order, such as removing its lock from a
 // repository, and kills whatever of its group is still there after a while.

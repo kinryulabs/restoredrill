@@ -17,6 +17,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/kinryulabs/undisaster/internal/disk"
 	"github.com/kinryulabs/undisaster/internal/model"
 )
 
@@ -28,6 +29,14 @@ const (
 
 // MaxJobs is the most drills that may run at the same time.
 const MaxJobs = 32
+
+// Invalid is a config with mistakes. Notify holds what can still be used to tell someone.
+type Invalid struct {
+	error
+	Notify []model.Notify
+}
+
+func (e *Invalid) Unwrap() error { return e.error }
 
 // Load reads the config file, fills in defaults, makes paths absolute, and loads
 // every drill's recipe. The error lists every problem found, one per line.
@@ -118,11 +127,16 @@ func Load(file string) (*model.Config, error) {
 			p.add("%s: %w", where, err)
 		}
 	}
+	var usable []model.Notify
 	for i := range c.Notify {
+		before := len(p.errs)
 		validateNotify(p, fmt.Sprintf("notify number %d", i+1), &c.Notify[i], base)
+		if len(p.errs) == before {
+			usable = append(usable, c.Notify[i])
+		}
 	}
 	if err := p.err(); err != nil {
-		return nil, err
+		return nil, &Invalid{err, usable}
 	}
 	return c, nil
 }
@@ -310,6 +324,9 @@ func keepApart(p *problems, where string, c *model.Config, s model.SourceSpec) {
 	}
 	if !filepath.IsAbs(backup) {
 		return
+	}
+	if disk.Answers(backup) != nil {
+		return // the drill says so
 	}
 	backup = realPath(backup)
 	for _, own := range [][2]string{{"state_dir", c.StateDir}, {"work_dir", c.WorkDir}} {

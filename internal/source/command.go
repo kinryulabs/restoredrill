@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -56,8 +57,10 @@ func (c *command) run(ctx context.Context, what, dir string, argv []string, extr
 // lastWords returns what shorten picks. If that is only the last line, the two before it
 // come along, as they often hold the reason.
 func lastWords(stderr string) string {
-	short := shorten(stderr)
 	lines := strings.FieldsFunc(stderr, func(r rune) bool { return r == '\n' || r == '\r' })
+	// What sh -x prints are commands with all they were given, passwords included.
+	lines = slices.DeleteFunc(lines, func(line string) bool { return strings.HasPrefix(line, "+") })
+	short := shorten(strings.Join(lines, "\n"))
 	if n := len(lines); n > 1 && strings.TrimSpace(lines[n-1]) == short {
 		for i, line := range lines {
 			lines[i] = strings.TrimSpace(line)

@@ -86,3 +86,39 @@ notify:
 		t.Errorf("pings: %s", got)
 	}
 }
+
+// A run that ends before its drills tells someone, as nobody watches a timer.
+func TestEarlyEndIsReported(t *testing.T) {
+	var got []string
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		got = append(got, string(body))
+	}))
+	defer srv.Close()
+	told := func(what, want string) {
+		t.Helper()
+		if len(got) != 1 || !strings.Contains(got[0], want) {
+			t.Errorf("%s: sent %q", what, got)
+		}
+		got = nil
+	}
+	cfg, dir := folders(t, "notify: [{webhook: \""+srv.URL+"\"}]\n", "one")
+	put(t, filepath.Join(dir, "state/work"), "a file where the work folder belongs")
+	expect(t, 2, "", "run", "-c", cfg)
+	told("no work folder", "ended early")
+	if err := os.Remove(filepath.Join(dir, "state/work")); err != nil {
+		t.Fatal(err)
+	}
+	expect(t, 0, "PASS", "run", "-c", cfg)
+	if len(got) != 0 {
+		t.Errorf("a pass sent %q", got)
+	}
+	data, _ := os.ReadFile(cfg)
+	put(t, cfg, strings.Replace(string(data), "max_age: 1h", "max_age: 1h, max_shrink: 500", 1))
+	expect(t, 2, "max_shrink", "run", "-c", cfg)
+	told("a mistake in the config", "max_shrink")
+	expect(t, 2, "max_shrink", "status", "-c", cfg)
+	if len(got) != 0 {
+		t.Errorf("status sent %q", got)
+	}
+}

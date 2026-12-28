@@ -156,6 +156,9 @@ func dispatch(ctx context.Context, args []string, stdout, stderr io.Writer) (int
 	}
 	cfg, err := config.Load(o.config)
 	if err != nil {
+		if bad := (*config.Invalid)(nil); cmd == "run" && errors.As(err, &bad) {
+			tellNoRun(ctx, bad.Notify, err, stderr)
+		}
 		return 2, err
 	}
 	switch cmd {
@@ -173,6 +176,9 @@ func dispatch(ctx context.Context, args []string, stdout, stderr io.Writer) (int
 		return notifyTest(ctx, cfg, stdout)
 	case "run":
 		code, err := run(ctx, cfg, o, names, stdout, stderr)
+		if err != nil && !errors.Is(err, drill.ErrRunning) {
+			tellNoRun(ctx, cfg.Notify, err, stderr)
+		}
 		// Without a ping the monitor raises the alarm by itself. That is right when
 		// another run is still going, and for a drill started by hand.
 		if len(names) == 0 && !errors.Is(err, drill.ErrRunning) {
@@ -329,6 +335,18 @@ func notifyTest(ctx context.Context, cfg *model.Config, out io.Writer) (int, err
 	return 0, nil
 }
 
+// tellNoRun reports a run that ended before its drills could: a mistake in the config,
+// or a disk that cannot be written to. Someone at a terminal sees it there.
+func tellNoRun(ctx context.Context, to []model.Notify, why error, stderr io.Writer) {
+	if isTerminal(stderr) {
+		return
+	}
+	res := model.Result{Drill: "undisaster", Status: model.Error, Started: time.Now(), Summary: "The run ended early, so drills may be missing: " + engine.Clean(why.Error())}
+	if err := notify.Send(context.WithoutCancel(ctx), to, res); err != nil {
+		fmt.Fprintln(stderr, "undisaster: could not send a notification:", err)
+	}
+}
+
 // newestBackup looks at the newest backup of a drill that is not due. A backup job
 // that stops right after a pass would otherwise go unnoticed until the next drill.
 // Pass means that it is recent, and Error that it could not be looked up.
@@ -462,6 +480,9 @@ func run(ctx context.Context, cfg *model.Config, o options, names []string, stdo
 			fmt.Fprintln(stderr, "undisaster: could not save the result:", err)
 			code = worstCode(code, model.Error)
 			unsaved = append(unsaved, res)
+			if res.Status == model.Pass {
+				tellNoRun(ctx, cfg.Notify, fmt.Errorf("%s passed, but its result could not be saved: %w", d.Name, err), stderr)
+			}
 		}
 		if err := notify.Send(context.WithoutCancel(ctx), cfg.Notify, res); err != nil {
 			fmt.Fprintln(stderr, "undisaster: could not send a notification:", err)

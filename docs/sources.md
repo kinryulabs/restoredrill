@@ -60,7 +60,7 @@ source:
 
 Everything else. `time_command` prints when the newest backup was made, and after a space its name. `command` restores it into the folder it is started in, and finds that name in `$UNDISASTER_SNAPSHOT`. Without a zone the time counts as local. Printing nothing means there is no backup, which is a `FAIL`. If the command does not keep the files' dates, as with `age -d … > app.sql`, set the recipe's `dump_age` to `""`.
 
-What these commands do is up to you: have them read, and not write. A command that stops with an error gives `ERROR`, never `FAIL`, as nobody but the backup program knows what it means.
+What these commands do is up to you: have them read, and not write. They have no terminal, so nothing can ask for a password, and `sudo` needs a `NOPASSWD` rule. A command that stops with an error gives `ERROR`, never `FAIL`, as nobody but the backup program knows what it means.
 
 **Borg** (tested with 1.4). `borg.env` holds `BORG_REPO=` and `BORG_PASSPHRASE=`:
 

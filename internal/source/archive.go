@@ -1,6 +1,7 @@
 package source
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"errors"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/kinryulabs/undisaster/internal/dated"
+	"github.com/kinryulabs/undisaster/internal/disk"
 	"github.com/kinryulabs/undisaster/internal/model"
 )
 
@@ -27,6 +29,13 @@ type archive struct {
 }
 
 func (a *archive) Latest(context.Context) (model.Snapshot, error) {
+	folder := a.pattern
+	if wild := strings.IndexAny(folder, `*?[`); wild >= 0 {
+		folder = folder[:wild]
+	}
+	if err := disk.Answers(filepath.Dir(folder)); err != nil {
+		return model.Snapshot{}, err
+	}
 	matches, err := filepath.Glob(a.pattern)
 	if err != nil {
 		return model.Snapshot{}, fmt.Errorf("path %q is not a valid pattern", a.pattern)
@@ -140,19 +149,44 @@ func (a *archive) Restore(ctx context.Context, _ model.Snapshot, dest string) er
 
 var partName = regexp.MustCompile(`^(.*\.)([a-z]{2,3}|\d{2,3})$`)
 
-// isPart tells whether the first part of a split archive lies beside file, or is file.
+// isPart tells whether file is one of several parts of a split archive. Only the first
+// part starts like an archive; if others do too, each is an archive of its own.
 func isPart(file string) bool {
 	m := partName.FindStringSubmatch(file)
 	if m == nil {
 		return false
 	}
 	n := len(m[2])
-	for _, first := range []string{strings.Repeat("a", n), strings.Repeat("0", n), strings.Repeat("0", n-1) + "1"} {
-		if _, err := os.Lstat(m[1] + first); err == nil {
+	letters, zeros := strings.Repeat("a", n-1), strings.Repeat("0", n-1)
+	for _, names := range [][2]string{{letters + "a", letters + "b"}, {zeros + "0", zeros + "1"}, {zeros + "1", zeros + "2"}} {
+		first, second := m[1]+names[0], m[1]+names[1]
+		if _, err := os.Lstat(first); err != nil {
+			continue
+		}
+		if file == first {
+			_, err := os.Lstat(second)
+			return err == nil && !startsArchive(second)
+		}
+		return !startsArchive(file)
+	}
+	return false
+}
+
+func startsArchive(file string) bool {
+	f, err := os.Open(file)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	head := make([]byte, 262)
+	n, _ := io.ReadFull(f, head)
+	head = head[:n]
+	for _, mark := range []string{"\x1f\x8b", "\x28\xb5\x2f\xfd", "\xfd7zXZ", "BZh", "LZIP", "\x04\x22\x4d\x18"} {
+		if bytes.HasPrefix(head, []byte(mark)) {
 			return true
 		}
 	}
-	return false
+	return n == 262 && bytes.HasSuffix(head, []byte("ustar"))
 }
 
 func isZstd(file string) bool {

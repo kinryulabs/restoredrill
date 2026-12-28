@@ -64,15 +64,24 @@ func TestArchive(t *testing.T) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
-	for _, part := range []string{"split.tar.gz.aa", "split.tar.gz.ab"} {
-		file := filepath.Join(dir, part)
-		must(t, os.WriteFile(file, good[:len(good)/2], 0o600))
-		must(t, os.Chtimes(file, time.Time{}, time.Now().Add(-time.Hour)))
-		a := &archive{pattern: file}
+	half := len(good) / 2
+	files := map[string][]byte{
+		"split.tar.gz.aa": good[:half], "split.tar.gz.ab": good[half:],
+		"day.tar.gz.01": good[:half], "day.tar.gz.02": good, "day.tar.gz.29": good[:half], // one a day
+	}
+	for name, body := range files {
+		must(t, os.WriteFile(filepath.Join(dir, name), body, 0o600))
+		must(t, os.Chtimes(filepath.Join(dir, name), time.Time{}, time.Now().Add(-time.Hour)))
+	}
+	for name := range files {
+		a := &archive{pattern: filepath.Join(dir, name)}
 		s, err := a.Latest(ctx)
 		must(t, err)
-		if err := a.Restore(ctx, s, filepath.Join(t.TempDir(), "out")); err == nil || BackupAtFault(err) || !strings.Contains(err.Error(), "split") {
-			t.Errorf("%s: %v", part, err)
+		err = a.Restore(ctx, s, filepath.Join(t.TempDir(), "out"))
+		if name == "day.tar.gz.02" {
+			must(t, err)
+		} else if part := strings.HasPrefix(name, "split"); err == nil || BackupAtFault(err) == part || strings.Contains(err.Error(), "was split") != part {
+			t.Errorf("%s: %v", name, err)
 		}
 	}
 	if _, err := (&archive{pattern: filepath.Join(dir, "none-*")}).Latest(ctx); !BackupAtFault(err) {
@@ -146,6 +155,18 @@ func TestCommandCannotAsk(t *testing.T) {
 	c, _ := newCommand(model.SourceSpec{TimeCommand: []string{"sh", "-c", `if read x < /dev/tty; then echo asked; fi; echo "The reason" >&2; echo "Gave up" >&2; exit 2`}, Command: []string{"true"}})
 	if _, err := c.Latest(context.Background()); err == nil || !strings.Contains(err.Error(), "The reason / Gave up") {
 		t.Errorf("got %v", err)
+	}
+}
+
+func TestCommandMessages(t *testing.T) {
+	for script, want := range map[string]string{
+		"sleep 8 & exit 0": "left a program running",
+		"set -x; true --password=hunter22; echo 'no route to https://bob:hunter22@example.com/x' >&2; exit 2": "https://***@example.com/x",
+	} {
+		c, _ := newCommand(model.SourceSpec{TimeCommand: []string{"sh", "-c", script}, Command: []string{"true"}})
+		if _, err := c.Latest(context.Background()); err == nil || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), "hunter22") {
+			t.Errorf("%s: %v", script, err)
+		}
 	}
 }
 

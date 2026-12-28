@@ -104,6 +104,9 @@ func (r *restic) stream(ctx context.Context, stdout io.Writer, sub string, args 
 	argv = append(argv, args...)
 	before := r.indexFiles()
 	stderr, err := streamTool(ctx, "", env, stdout, bin, argv...)
+	if errors.Is(err, errLeftRunning) { // ssh, kept for the next connection
+		err = nil
+	}
 	if ctx.Err() != nil {
 		return &Stopped{ctx.Err(), complaint(redact(stderr, env))}
 	}
@@ -178,6 +181,7 @@ func redact(s string, env []string) string {
 	}
 	// Azure's addresses carry the credential, in an order that is not that of env_file.
 	s = addressQuery.ReplaceAllString(s, "$1?***")
+	s = login.ReplaceAllString(s, "://***@")
 	s = quotedAddress.ReplaceAllString(s, "parse the address")
 	return quotedPiece.ReplaceAllString(s, "$1")
 }
@@ -187,6 +191,7 @@ var (
 	corrupt = regexp.MustCompile(`(?i)ciphertext verification failed|invalid data returned|hash mismatch|wrong hash`)
 	// Lost data looks like this, but so does a cut connection or a prune running alongside.
 	unreadable = regexp.MustCompile(`(?i)not found in (repository|index)|<(data|index)/[0-9a-f]+>.*(no such file|does not exist|not found|too short)|unexpected EOF`)
+	login      = regexp.MustCompile(`://[^/\s:@]*:[^/\s@]+@`)
 	noDevices  = regexp.MustCompile(`mknod .*: operation not permitted`)
 )
 

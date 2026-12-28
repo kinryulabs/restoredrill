@@ -132,7 +132,7 @@ Exit status: 0 all good, 1 a backup failed or is overdue, 2 could not be tested.
 
 Several drills run side by side when there is memory for it (`jobs` in the config). One that cannot be tested in such company is tried again by itself before you hear about it.
 
-**Who checks the checker?** A program that has stopped running sends no alarm. So have something else wait for it: `ping` calls an address after every scheduled run, for a monitor such as [healthchecks.io](https://healthchecks.io) or an Uptime Kuma push monitor that raises the alarm when the call stays away. `--metrics FILE` writes the same for Prometheus. And `undisaster selftest` breaks a made-up backup in nine ways and shows that each is noticed.
+**Who checks the checker?** A program that has stopped running sends no alarm. So have something else wait for it: `ping` calls an address after every scheduled run, for a monitor such as [healthchecks.io](https://healthchecks.io) or an Uptime Kuma push monitor that raises the alarm when the call stays away. `--metrics FILE` writes the same for Prometheus. A mistake in the config that keeps it from being read at all reaches only that monitor. And `undisaster selftest` breaks a made-up backup in nine ways and shows that each is noticed.
 
 **Large backups, many drills, several machines?** A drill can open [a random sample](docs/config.md#large-backups) of the files and look up the rest, `run --for 3h` stops in time, and one page can show [every machine](docs/config.md#several-machines).
 
