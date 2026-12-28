@@ -104,13 +104,14 @@ source:
     - -c
     - |
       pgbackrest --stanza=main restore --set="$UNDISASTER_SNAPSHOT" --type=none \
-        --pg1-path="$PWD/data" --tablespace-map-all="$PWD/tablespaces" >&2 || exit
+        --reset-pg1-host --pg1-path="$PWD/data" --tablespace-map-all="$PWD/tablespaces" \
+        --lock-path="$PWD/lock" >&2 || exit
       cd data || exit
       for t in pg_tblspc/*; do # put each tablespace in the place of the link to it
         [ ! -L "$t" ] || { d=$(readlink "$t"); rm "$t"; mv "$d" "$t"; }
       done
       wal=$(sed -n 's/^START WAL.*file \(.*\))/\1/p' backup_label)
-      while pgbackrest --stanza=main --allow-root --pg1-path="$PWD" --no-archive-async \
+      while pgbackrest --stanza=main --allow-root --reset-pg1-host --pg1-path="$PWD" --no-archive-async \
         archive-get "$wal" "pg_wal/$wal"; code=$?; [ $code = 0 ]; do
         n=$((0x$(echo "$wal" | cut -c 9-16) * 256 + 0x$(echo "$wal" | cut -c 17-24) + 1))
         wal=$(echo "$wal" | cut -c 1-8)$(printf '%08X%08X' $((n / 256)) $((n % 256)))

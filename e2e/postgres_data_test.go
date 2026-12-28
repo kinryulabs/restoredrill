@@ -289,10 +289,17 @@ func (c *cluster) archiving(program, stopRepo string, backUp func(), damage map[
 	bin := filepath.Join(c.dir, "bin")
 	c.must(os.Mkdir(bin, 0o755))
 	for _, tool := range []string{"pgbackrest", "wal-g", "jq"} {
-		// Run by root, as here, pgBackRest gives the files to the user postgres.
+		// pgBackRest runs as an ordinary user, and as on a host that only has the repository.
 		c.must(os.WriteFile(filepath.Join(bin, tool), []byte(`#!/bin/sh
 case $PWD in `+c.dir+`/*) ;; *) cd /;; esac # the container has only that folder
-podman exec --interactive --workdir="$PWD" --env=WALG_FILE_PREFIX=/repo/walg --env=WALG_DOWNLOAD_FILE_RETRIES=0 --env=WALG_DOWNLOAD_CONCURRENCY=1 `+c.name+" "+tool+` "$@"
+user=root
+if [ "`+tool+`" = pgbackrest ]; then
+	user=drill
+	[ "$PWD" = / ] || podman exec `+c.name+` chown -R drill "$PWD"
+	d=$PWD
+	while [ "$d" != / ] && [ "$d" != "`+c.dir+`" ]; do d=$(dirname "$d"); chmod a+x "$d"; done
+fi
+podman exec --interactive --user=$user --workdir="$PWD" --env=PGBACKREST_CONFIG=/etc/pgbackrest-drill.conf --env=WALG_FILE_PREFIX=/repo/walg --env=WALG_DOWNLOAD_FILE_RETRIES=0 --env=WALG_DOWNLOAD_CONCURRENCY=1 `+c.name+" "+tool+` "$@"
 code=$?
 case $* in *data*|*archive-get*|*wal-fetch*) podman exec `+c.name+` chown -R 0:0 "$PWD";; esac
 exit $code
@@ -351,6 +358,8 @@ pg1-user=boss
 	db := l.cluster("pgbackrest", recipeDefault(t, "postgres-data", "image"), "sh", "-ec", `
 		apt-get update -qq; apt-get install -qq --no-install-recommends pgbackrest jq
 		mkdir -p /repo/br /ts; chown -R postgres /repo /ts; cp `+l.dir+`/pgbackrest.conf /etc/
+		sed '/pg1-path/i pg1-host=live-db.example' /etc/pgbackrest.conf > /etc/pgbackrest-drill.conf
+		useradd --groups=postgres drill
 		exec docker-entrypoint.sh postgres -c archive_mode=on -c archive_timeout=3600 -c archive_command='pgbackrest --stanza=main archive-push %p'`)
 	const br = "gosu postgres pgbackrest --stanza=main "
 	db.exec("pgbackrest version; " + br + "stanza-create")
