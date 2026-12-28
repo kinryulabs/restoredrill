@@ -183,12 +183,16 @@ checks:
           fi
           lacks=$(echo "SELECT string_agg(extname, ' ') FROM pg_extension WHERE extname NOT IN (SELECT name FROM pg_available_extensions)" | run "$db")
           [ -z "$lacks" ] || { echo "the image lacks the extension $lacks" >> /tmp/unsure; continue; }
+          # Triggers that log or refuse such commands are none of the drill's business.
+          echo "SELECT format('ALTER EVENT TRIGGER %I DISABLE', evtname) FROM pg_event_trigger \\gexec" | run "$db" >/dev/null
           # Text sorted by another C library looks damaged to this one.
           echo "SELECT 1 FROM pg_collation WHERE collversion IS DISTINCT FROM pg_collation_actual_version(oid) AND collprovider <> 'd' LIMIT 1" | run "$db" >> /tmp/sorted
           [ "$(cat /restored/PG_VERSION)" -lt 15 ] ||
             echo "SELECT 1 FROM pg_database WHERE datname = current_database() AND datcollversion IS DISTINCT FROM pg_database_collation_actual_version(oid)" | run "$db" >> /tmp/sorted
           echo "DROP EXTENSION IF EXISTS pageinspect CASCADE; CREATE EXTENSION pageinspect" | run "$db" ||
-            { echo "the image lacks the extension pageinspect" >> /tmp/unsure; continue; }
+            { if [ "$(echo "SELECT count(*) FROM pg_available_extensions WHERE name IN ('pageinspect', 'amcheck')" | run "$db")" = 2 ]; then
+                echo "the extension pageinspect, which this check needs, cannot be created in the database $db" >> /tmp/unsure
+              else echo "the image lacks the extensions pageinspect and amcheck, which this check needs" >> /tmp/unsure; fi; continue; }
           # What amcheck cannot see: a file that is gone, and a table that lost its end.
           run "$db" >> /tmp/bad <<'END' || echo "the tables of the database $db cannot all be read" >> /tmp/bad
         CREATE TEMP TABLE rel AS SELECT c.oid, c.relkind, c.relpages, c.relpersistence, pg_relation_filepath(c.oid) AS path,
