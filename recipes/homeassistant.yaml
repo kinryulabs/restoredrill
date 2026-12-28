@@ -84,22 +84,33 @@ services:
         found["integrations"] = sorted(busy)
 
         # The live server's port, address and certificate are of no use here. They can also
-        # be in a file of their own, as a package.
-        def without_http(text, main):
-            lines, keep = text.split("\n"), []
+        # be in a file of their own, as a package. There is no YAML library in this image.
+        def without_http(text):
+            lines, keep, above = text.split("\n"), [], []
             while lines:
                 line = lines.pop(0)
-                at = re.match(r"""([ \t]*)(["']?)http\2[ \t]*:""", line)
-                if at:
-                    deep, block = len(at[1]), [line]
-                    while lines and (not lines[0].strip() or lines[0].lstrip()[0] == "#" or len(lines[0]) - len(lines[0].lstrip()) > deep): block.append(lines.pop(0))
-                    if main and deep == 0: continue
-                    if re.search(r"\b(ssl_\w+|server_host|server_port)\b|!include", "\n".join(block)):
-                        keep.append(at[1] + "http: {}")
-                        continue
-                    line = "\n".join(block)
                 keep.append(line)
-            return "\n".join(keep) + "\n"
+                at = re.match(r"""(\ufeff?([ \t]*)(["']?)([\w-]+)\3[ \t]*:)(?:[ \t]+(&\S+))?(?=\s|$)[ \t]*(.*)""", line)
+                if not at: continue
+                deep, value = len(at[2]), at[6]
+                while above and above[-1][0] >= deep: above.pop()
+                parent = above[-1][1] if above else ""
+                above.append((deep, at[4]))
+                if at[4] != "http": continue
+                block = []
+                while lines and (not lines[0].strip() or lines[0].lstrip()[0] == "#" or len(lines[0]) - len(lines[0].lstrip()) > deep
+                    or value.startswith("{") and (value + "".join(block)).count("{") > (value + "".join(block)).count("}")): block.append(lines.pop(0))
+                inside = [l for l in block if l.strip() and l.lstrip()[0] != "#"]
+                # Only what is directly below: a package may be called http as well, and hold anything.
+                first = re.match(r"[ \t]*", inside[0])[0] if inside else ""
+                options = value if value.startswith("{") else ""
+                options += "".join("\n" + l for l in inside if options or re.match(first + r"\S", l))
+                if parent != "packages" and (re.search(r"""(?:^|[\s{,"'])(?:server_host|server_port|ssl_\w+|cors_allowed_origins|use_x_\w+|trusted_proxies|login_attempts_threshold|ip_ban_enabled|base_url)["']?[ \t]*:""", options)
+                    or value.startswith(("*", "!include"))):
+                    keep[-1] = at[1] + (" " + at[5] if at[5] else "") + " {}"
+                    block = [l for l in block if l not in inside]
+                lines = block + lines
+            return "\n".join(keep)
         try:
             http = load("http")
             if "stable" in http["data"]:
@@ -113,8 +124,8 @@ services:
             for file in [os.path.join(folder, n) for n in names if n.endswith((".yaml", ".yml"))]:
                 try:
                     with open(file, encoding="utf-8", newline="") as f: text = f.read()
-                    new = without_http(text, file == "/config/configuration.yaml")
-                    if new.rstrip("\n") != text.rstrip("\n"):
+                    new = without_http(text)
+                    if new != text:
                         with open(file, "w", encoding="utf-8", newline="") as f: f.write(new)
                 except (OSError, ValueError): pass
         with open("/config/.undisaster.json", "w") as f: json.dump(found, f)

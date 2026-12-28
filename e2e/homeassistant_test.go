@@ -19,6 +19,9 @@ func TestHomeAssistant(t *testing.T) {
 	l.asRoot(`mkdir -p homeassistant/custom_components/teapot homeassistant/custom_components/kettle homeassistant/themes; cd homeassistant
 		cat > configuration.yaml <<'END'
 default_config:
+homeassistant:
+  packages:
+    http: !include packages/web.yaml
 automation: !include automations.yaml
 script: !include scripts.yaml
 http:
@@ -33,6 +36,14 @@ input_boolean:
     name: !secret guests
 END
 		echo 'guests: Guests are here' > secrets.yaml
+		mkdir packages
+		cat > packages/web.yaml <<'END'
+automation:
+  - id: "1003"
+    alias: Certificate
+    triggers: [{trigger: time, at: "08:00:00"}]
+    actions: [{action: input_boolean.turn_on, target: {entity_id: input_boolean.guests}}]
+END
 		cat > scripts.yaml <<'END'
 good_night:
   alias: Good night
@@ -149,10 +160,8 @@ END`)
 		sed -i 's/"server_port": 8123/"server_port": 8443, "server_host": ["192.0.2.10"], "ssl_certificate": "\/ssl\/live.pem", "ssl_key": "\/ssl\/live.key"/' .storage/http
 		grep -q live.pem .storage/http
 		sed -i '/^http:/,/threshold/d' configuration.yaml
-		mkdir packages
-		printf 'homeassistant:\n  packages: !include_dir_named packages\n' >> configuration.yaml
-		printf 'http:\n  ssl_certificate: /ssl/live.pem\n  ssl_key: /ssl/live.key\n' > packages/net.yaml
-		printf '"http" :\n  ssl_certificate: /ssl/live.pem\n  ssl_key: /ssl/live.key' >> configuration.yaml
+		printf 'http: {\n  ssl_certificate: /ssl/live.pem,\n  ssl_key: /ssl/live.key\n}\n' >> packages/web.yaml
+		printf '"http" : &web\n  ssl_certificate: /ssl/live.pem\n  ssl_key: /ssl/live.key' >> configuration.yaml
 		# A device that was found and never wanted, by an integration that is gone; an old
 		# account whose name was typed with a capital; what a power cut leaves behind.
 		sed -i 's/^    "entries": \[/&\n      {"created_at":"2024-01-01T00:00:00+00:00","data":{},"disabled_by":null,"discovery_keys":{},"domain":"gateway","entry_id":"01J0000000000000000IGN0RED","minor_version":1,"modified_at":"2024-01-01T00:00:00+00:00","options":{},"pref_disable_new_entities":false,"pref_disable_polling":false,"source":"ignore","subentries":[],"title":"Gateway","unique_id":"abc","version":1},/' .storage/core.config_entries
