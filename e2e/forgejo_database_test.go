@@ -74,7 +74,7 @@ func testForgejoDatabase(t *testing.T, recipe, image string, env []string, kind,
 	dump("good.sql", "liveforge")
 	l.must(sql("CREATE DATABASE nothing"))
 	// This one also holds the live server's own users and their passwords.
-	all := strings.Replace(dumper, "$d ", "$d --all-databases ", 1)
+	all := strings.Replace(dumper, "$d ", "$d --all-databases --flush-privileges ", 1)
 	if kind == "postgres" {
 		l.must(sql("CREATE ROLE postgres SUPERUSER LOGIN PASSWORD '" + fakePassword + "'"))
 		all = "pg_dumpall --username=liveuser"

@@ -3,6 +3,7 @@ description: BookStack in the linuxserver.io image, with MariaDB or MySQL. Prove
 vars:
   data: {help: "BookStack's folder inside the backup; the one mounted at /config, which holds www", required: true}
   dump: {help: "the database dump inside the backup, made by mariadb-dump or mysqldump; with * the newest match is used", required: true}
+  database: {help: "name of the live database; only matters for a dump of several databases, made by mariadb-dump or mysqldump with --databases or --all-databases", default: bookstack}
   version: {help: "BookStack version; must match the live server, never older", default: "26.12.1"}
   image: {help: "database image to load into; the same product and major version as the live server, never older", default: "docker.io/library/mariadb:11.8.10"}
   images: {help: "the folder with uploaded images, inside data; www/images if STORAGE_TYPE is local_secure or local_secure_restricted", default: www/uploads/images}
@@ -18,7 +19,7 @@ services:
     image: "${image}"
     env: # MariaDB's image understands these names too
       MYSQL_ROOT_PASSWORD: undisaster
-      MYSQL_DATABASE: bookstack
+      MYSQL_DATABASE: "${database}"
     ready:
       # Over TCP: the image's first-start server, which goes away again, has only a socket.
       exec:
@@ -30,7 +31,7 @@ services:
       engine: mysql
       dump: "${dump}"
       newest: "${dump_age}"
-      database: bookstack
+      database: "${database}"
       user: root
       password: undisaster
   - name: bookstack
@@ -42,11 +43,11 @@ services:
     env:
       APP_URL: http://bookstack
       APP_KEY: "base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
-      DATABASE_URL: mysql://root:undisaster@database:3306/bookstack
+      DATABASE_URL: mysql://root:undisaster@database:3306/${database}
       DB_HOST: database
       DB_PORT: "3306"
       DB_SOCKET: "false"
-      DB_DATABASE: bookstack
+      DB_DATABASE: "${database}"
       DB_USERNAME: root
       DB_PASSWORD: undisaster
       MYSQL_ATTR_SSL_CA: "false"

@@ -147,6 +147,7 @@ func testMySQL(t *testing.T, image string) {
 	dump("good.sql", "--routines --triggers shop")
 	dump("creates-shop.sql", "--databases shop")
 	dump("all.sql", "--all-databases")
+	dump("all-with-users.sql", "--all-databases --flush-privileges")
 	dump("empty-database.sql", "nothing")
 	l.must(try("UPDATE shop.orders SET created_at = now() - INTERVAL 60 DAY"))
 	dump("old-rows.sql", "shop")
@@ -159,5 +160,6 @@ func testMySQL(t *testing.T, image string) {
 	l.commonDrills()
 	l.run("healthy-creates-its-own-database", model.Pass, "creates-shop.sql", nil, "returned 20,000")
 	l.run("healthy-all-databases", model.Pass, "all.sql", nil, "returned 20,000")
+	l.run("healthy-all-databases-and-users", model.Pass, "all-with-users.sql", nil, "returned 20,000")
 	l.run("wrong-database-name-inside", model.Error, "connects-elsewhere.sql", nil, "could not work with the database")
 }

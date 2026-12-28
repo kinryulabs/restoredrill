@@ -81,6 +81,7 @@ END
 	}
 
 	dump("dumps/good.sql", "livedb")
+	dump("dumps/all.sql", "--all-databases")
 	sql("CREATE DATABASE nothing")
 	dump("dumps/empty-database.sql", "nothing")
 	// variant dumps the live database with a change made to it.
@@ -199,6 +200,7 @@ END`)
 		l.drill(drill{name: name, tag: tag, recipe: "wordpress", want: want, says: says, vars: vars})
 	}
 	run("healthy", "healthy", model.Pass, "good.sql", "Every upload", "All 15 files")
+	with("healthy-all-databases", "healthy", model.Pass, "all.sql", map[string]string{"database": "livedb"}, "Visitors see the site")
 	run("program-left-out", "program-left-out", model.Pass, "good.sql", "Visitors see the site")
 	run("one-image-shrunk-by-a-plugin", "one-image-shrunk-by-a-plugin", model.Pass, "good.sql", "Every upload")
 	run("subfolder", "subfolder", model.Pass, "subfolder.sql", "Visitors see the site")

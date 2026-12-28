@@ -243,7 +243,7 @@ func TestWordPress(t *testing.T) {
 	want(t, got, "wordpress-2", "wordpress", "/d/2.sql /w/a/blog", "dump=d/2.sql", "version=7.1.1")
 
 	_, text = with(site("w", pressDocker, "7.2"), tree{"d.sql": strings.Replace(maria("", pressTables("wp_")...), "CREATE", "USE `blog`;\nCREATE", 1)}).propose(t, true, 1<<20, "/")
-	contains(t, text, "dump: FILL-IN # a dump of the database blog alone, made without --databases or --create. /d.sql holds it")
+	contains(t, text, "dump: d.sql # holds", "database: blog # the dump creates it by this name")
 	got, text = tree{"w/wp-content/uploads/a.jpg": "x"}.propose(t, true, 0, "/w")
 	want(t, got, "w", "files", "/w")
 	contains(t, text, "but no wp-config.php next to it")

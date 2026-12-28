@@ -3,6 +3,7 @@ description: WordPress with MariaDB or MySQL. Proves that the site's pages, acco
 vars:
   html: {help: "the site's folder inside the backup; the one that holds wp-config.php and wp-content", required: true}
   dump: {help: "the database dump inside the backup, made by mariadb-dump or mysqldump; with * the newest match is used", required: true}
+  database: {help: "name of the live database; only matters for a dump of several databases, made by mariadb-dump or mysqldump with --databases or --all-databases", default: wordpress}
   version: {help: "WordPress version, if you like with the PHP version, as in 7.2.0-php8.3; must match the live server", default: "7.2.0"}
   image: {help: "database image to load into; the same product and major version as the live server, never older", default: "docker.io/library/mariadb:11.8.10"}
   table_prefix: {help: "$table_prefix in wp-config.php, or WORDPRESS_TABLE_PREFIX", default: wp_}
@@ -21,7 +22,7 @@ services:
     image: "${image}"
     env: # MariaDB's image understands these names too
       MYSQL_ROOT_PASSWORD: undisaster
-      MYSQL_DATABASE: wordpress
+      MYSQL_DATABASE: "${database}"
     ready:
       # Over TCP: the image's first-start server, which goes away again, has only a socket.
       exec:
@@ -33,7 +34,7 @@ services:
       engine: mysql
       dump: "${dump}"
       newest: "${dump_age}"
-      database: wordpress
+      database: "${database}"
       user: root
       password: undisaster
   - name: wordpress
@@ -51,7 +52,7 @@ services:
         cat > /undisaster.php <<'END'
         <?php
         define('DB_HOST', 'database');
-        define('DB_NAME', 'wordpress');
+        define('DB_NAME', '${database}');
         define('DB_USER', 'root');
         define('DB_PASSWORD', 'undisaster');
         define('MYSQL_CLIENT_FLAGS', 0);
@@ -67,7 +68,7 @@ services:
         set_exception_handler(function ($e) { echo "the check itself failed: ", get_class($e), "\n"; exit(126); });
         register_shutdown_function(function () { if ((error_get_last()["type"] ?? 0) & (E_ERROR | E_PARSE | E_COMPILE_ERROR)) exit(126); });
         mysqli_report(MYSQLI_REPORT_ERROR | MYSQLI_REPORT_STRICT);
-        $db = new mysqli("database", "root", "undisaster", "wordpress");
+        $db = new mysqli("database", "root", "undisaster", "${database}");
         $db->set_charset("utf8mb4");
         function option($prefix, $name) {
           return $GLOBALS["db"]->query("SELECT option_value FROM $${prefix}options WHERE option_name = '$name'")->fetch_row()[0] ?? "";

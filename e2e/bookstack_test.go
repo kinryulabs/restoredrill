@@ -99,6 +99,7 @@ func TestBookStack(t *testing.T) {
 	sql(`INSERT INTO images (name, url, path, type, created_by, updated_by, uploaded_to, created_at, updated_at) VALUES ('logo.jpg',
 		'https://wiki.example.com/uploads/images/system/2026-01/logo.jpg', '/uploads/images/system/2026-01/logo.jpg', 'system', 1, 1, 0, now(), now())`)
 	dump("dumps/good.sql", "livedb")
+	dump("dumps/all.sql", "--all-databases")
 	sql("CREATE DATABASE nothing")
 	dump("dumps/empty-database.sql", "nothing")
 	l.stop(app)
@@ -156,9 +157,13 @@ END`)
 		if tag == "secure-images" {
 			vars["images"] = "www/images"
 		}
+		if dump == "all.sql" {
+			vars["database"] = "livedb"
+		}
 		l.drill(drill{name: name, tag: tag, recipe: "bookstack", want: want, says: says, vars: vars})
 	}
 	run("healthy", "healthy", model.Pass, "good.sql", "Every attachment", "All 2 files")
+	run("healthy-all-databases", "healthy", model.Pass, "all.sql", "Every attachment")
 	run("secure-images", "secure-images", model.Pass, "good.sql", "Every uploaded image")
 	run("time-zone", "healthy", model.Pass, "time-zone.sql", "BookStack was in use")
 	run("only-www", "only-www", model.Pass, "good.sql", "BookStack shows its pages")

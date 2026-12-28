@@ -66,7 +66,32 @@ for q in 'SET GLOBAL max_allowed_packet=1073741824' 'SET GLOBAL innodb_flush_log
 	'SET GLOBAL sync_binlog=0' 'ALTER INSTANCE DISABLE INNODB REDO_LOG'; do
 	$c --user="$1" -e "$q" >/dev/null 2>&1
 done
-$c --max-allowed-packet=1G --user="$1" "$2" < ` + dumpInContainer + ` 2>&1 >/dev/null` + report + mysqlElsewhere + done
+# A dump of all databases brings the live server's users and passwords, and can make them
+# count. A session from before that gives this drill its own login back.
+trap '' PIPE # that session can end early, as when the login is wrong
+if [ "$1" = root ] && mkfifo /tmp/undisaster.sql; then
+	$c --user=root --force -n -N < /tmp/undisaster.sql > /tmp/undisaster.out 2>/dev/null &
+	exec 3> /tmp/undisaster.sql
+	echo 'SELECT 1;' >&3
+	i=0; while [ ! -s /tmp/undisaster.out ] && kill -0 $! 2>/dev/null && [ $i -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
+fi
+$c --max-allowed-packet=1G --user="$1" "$2" < ` + dumpInContainer + ` 2>&1 >/dev/null 3>&-; code=$?
+if [ -p /tmp/undisaster.sql ]; then
+	pw=$(printf %s "$MYSQL_PWD" | sed "s/[\\\\']/\\\\&/g")
+	{
+		echo 'SET sql_log_bin = 0; FLUSH PRIVILEGES;'
+		for at in localhost %; do
+			echo "CREATE USER IF NOT EXISTS root@'$at' IDENTIFIED BY '$pw';"
+			echo "ALTER USER root@'$at' IDENTIFIED WITH caching_sha2_password BY '$pw';" # not in MariaDB, where the next does
+			echo "ALTER USER root@'$at' IDENTIFIED BY '$pw';"
+			echo "GRANT ALL PRIVILEGES ON *.* TO root@'$at' WITH GRANT OPTION;"
+		done
+	} >&3 2>/dev/null
+	exec 3>&-
+	wait
+	rm -f /tmp/undisaster.sql /tmp/undisaster.out
+fi
+echo` + mysqlElsewhere + done
 )
 
 func (r *Runner) load(ctx context.Context, svc model.Service, id string, p plan, snapshot time.Time) error {

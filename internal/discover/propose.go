@@ -461,6 +461,7 @@ func (p *proposer) mysqlImage(d *Drill, h *header) {
 // choice is the dump picked for an app.
 type choice struct {
 	value, note, include string
+	database             string // if the dump creates it by another name than the recipe's
 	picked               bool   // though its value may still be left open
 	more                 string // for a line of its own
 	head                 *header
@@ -532,17 +533,14 @@ func (p *proposer) pick(want wanted, x string) choice {
 		case w.clash != "":
 			out.note = clashNote(w)
 			return out
-		case h != nil && h.cluster:
-			out.note = "a dump of this app's database alone, made by pg_dump. " + file + " is made by pg_dumpall, which this recipe cannot take"
-			return out
 		case h != nil && len(h.parts) > 0:
 			out.note = "a dump of this app's database alone. " + file + " holds several, and is too long to be read to its end here"
 			return out
-		case h != nil && h.database != "" && h.database != into:
-			out.note = "a dump of the database " + h.database + " alone, made without --databases or --create. " + file + " holds it, but creates it by that name, which this recipe cannot take"
-			return out
 		case d.head != nil && len(d.head.parts) > 0:
 			note += "; one of the databases in it"
+		}
+		if h := d.h; h != nil && h.database != "" && h.database != into {
+			out.database = h.database
 		}
 		out.value, out.note, out.more = w.path(), note, strings.TrimSpace(w.note+d.rarerNote())
 		return out
@@ -621,6 +619,9 @@ func clashNote(w place) string {
 
 func (p *proposer) useDump(d *Drill, c choice) {
 	d.set("dump", c.value, c.note)
+	if c.database != "" {
+		d.set("database", c.database, "the dump creates it by this name")
+	}
 	for _, x := range c.dumps {
 		if x.head == nil || len(x.head.parts) == 0 {
 			x.used = true

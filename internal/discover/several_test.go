@@ -32,12 +32,10 @@ func TestSeveralDatabasesInOneDump(t *testing.T) {
 		t.Errorf("%d drills: %s", len(got), text)
 	}
 
-	// Under another name the app's recipe cannot take it, but the one for any database can.
+	// The app's recipe has to know another name.
 	got, text = with(site("w", pressDocker, "7.2"), tree{"d.sql": maria("shop") + inDatabase("shop", "orders") + inDatabase("blog", pressTables("wp_")...)}).propose(t, true, 1<<20, "/")
-	want(t, got, "wordpress", "wordpress", "/d.sql /w", "dump="+FillIn)
-	want(t, got, "blog", "mysql", "/d.sql", "database=blog")
+	want(t, got, "wordpress", "wordpress", "/d.sql /w", "dump=d.sql", "database=blog")
 	want(t, got, "shop", "mysql", "/d.sql", "database=shop")
-	contains(t, text, "a dump of the database blog alone, made without --databases")
 
 	got, _ = tree{"d.sql": maria("") + inDatabase("mysql", "user")}.propose(t, true, 1<<20, "/")
 	want(t, got, "d", "mysql", "/d.sql", "database="+FillIn)
@@ -48,11 +46,10 @@ func TestSeveralDatabasesInOneDump(t *testing.T) {
 		"\\connect -reuse-previous=on \"dbname='my d\"\"b\\'s'\"\nCREATE TABLE public.a (\nCOPY public.a (x) FROM stdin;\nCREATE TABLE public.trap (\n\\\\connect trap\n\\.\n" +
 		"\\connect postgres\nCREATE DATABASE nextcloud WITH TEMPLATE = template0;\n\\connect nextcloud\nCREATE TABLE public.oc_filecache (\n"
 	got, text = with(tree{"n/config/config.php": fmt.Sprintf(cloudConfigPHP, "/d", "pgsql"), "n/occ": "x", "n/data/.ncdata": "x"}, tree{"all.sql": cluster}).propose(t, true, 1<<20, "/")
-	want(t, got, "nextcloud", "nextcloud", "/all.sql /n", "dump="+FillIn, "postgres=17.12")
-	want(t, got, "nextcloud-2", "postgres", "/all.sql", "database=nextcloud", "image=docker.io/library/postgres:17.12")
+	want(t, got, "nextcloud", "nextcloud", "/all.sql /n", "dump=all.sql", "postgres=17.12")
 	want(t, got, "my-d-b-s", "postgres", "/all.sql", `database=my d"b's`)
-	contains(t, text, "/all.sql is made by pg_dumpall", "Tables in it: a.")
-	if strings.Contains(text, "trap") || len(got) != 3 {
+	contains(t, text, "Tables in it: a.")
+	if strings.Contains(text, "trap") || len(got) != 2 {
 		t.Errorf("%d drills: %s", len(got), text)
 	}
 
