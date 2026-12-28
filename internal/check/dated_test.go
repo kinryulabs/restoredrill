@@ -38,7 +38,7 @@ func TestFilesDatedByName(t *testing.T) {
 	env := newEnv(t)
 	put(t, env, "d/shop-2026-01-02.archive", "x", snapTime.Add(-time.Hour))
 	c := model.Check{Type: "files", Path: "d/shop-*.archive", MinFiles: 1, Newest: model.Duration(48 * time.Hour)}
-	want(t, run(env, c), model.Fail, "in its name")
+	want(t, run(env, c), model.Error, "in its name")
 	put(t, env, "d/shop-"+snapTime.Format("2006-01-02")+".archive", "x", snapTime.Add(-2*time.Hour))
 	want(t, run(env, c), model.Pass, "")
 }

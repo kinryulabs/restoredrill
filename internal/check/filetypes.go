@@ -29,6 +29,9 @@ var typed = func() map[string]bool {
 // wrapped lists endings added by programs that encrypt files on purpose.
 var wrapped = map[string]bool{"gpg": true, "pgp": true, "asc": true, "age": true, "enc": true, "aes": true, "crypt": true, "crypt8": true, "crypt12": true, "crypt14": true, "crypt15": true, "p7m": true, "kdbx": true}
 
+// plain lists endings of files that say something about the one before the dot.
+var plain = map[string]bool{"html": true, "htm": true, "json": true, "xml": true, "xmp": true, "txt": true, "md": true, "yaml": true, "yml": true, "csv": true, "url": true, "webloc": true, "aae": true, "srt": true, "vtt": true}
+
 type mark struct {
 	at   int
 	text string
@@ -89,7 +92,7 @@ func kind(name string) bool {
 	if typed[parts[n-1]] {
 		return true
 	}
-	return n > 2 && !wrapped[parts[n-1]] && typed[parts[n-2]]
+	return n > 2 && !wrapped[parts[n-1]] && !plain[parts[n-1]] && typed[parts[n-2]]
 }
 
 func fileTypes(ctx context.Context, env *model.Env, c model.Check) verdict {
@@ -131,7 +134,7 @@ func fileTypes(ctx context.Context, env *model.Env, c model.Check) verdict {
 				rel, _ := filepath.Rel(env.Root, p)
 				examples = append(examples, show(rel))
 			}
-		} else if isPage(head[:n]) {
+		} else if ext := strings.ToLower(filepath.Ext(p)); ext != ".xls" && ext != ".doc" && isPage(head[:n]) { // many programs write those as HTML
 			if pages++; len(pageExamples) < maxExamples {
 				rel, _ := filepath.Rel(env.Root, p)
 				pageExamples = append(pageExamples, show(rel))

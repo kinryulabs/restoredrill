@@ -33,15 +33,16 @@ func (a *archive) Latest(context.Context) (model.Snapshot, error) {
 	}
 	// Dates in names count before file times, which a copy can change.
 	var dates []time.Time
-	if wild := strings.IndexAny(a.pattern, `*?[`); wild >= 0 && dated.Times([]string{a.pattern}) == nil {
+	calendar := false
+	if wild := strings.IndexAny(a.pattern, `*?[`); wild >= 0 && undatedPattern(a.pattern) {
 		names := make([]string, len(matches))
 		for i, m := range matches {
 			names[i] = m[min(wild, len(m)):]
 		}
-		dates = dated.Times(names)
+		dates, calendar = dated.Times(names)
 	}
 	a.file, a.info = "", nil
-	var at, date time.Time
+	var date time.Time
 	for i, m := range matches {
 		info, err := os.Stat(m) // "latest" is often a link
 		if err != nil || !info.Mode().IsRegular() {
@@ -50,12 +51,12 @@ func (a *archive) Latest(context.Context) (model.Snapshot, error) {
 		made, named := info.ModTime(), time.Time{}
 		if dates != nil {
 			named = dates[i]
-			if last := dated.Latest(named); last.Before(made) {
+			if last := dated.Latest(named); calendar && last.Before(made) {
 				made = last
 			}
 		}
 		if oldEnough(made, a.older) && (a.info == nil || cmp.Or(named.Compare(date), info.ModTime().Compare(a.info.ModTime())) > 0) {
-			a.file, a.info, at, date = m, info, made, named
+			a.file, a.info, date = m, info, named
 		}
 	}
 	if a.info == nil {
@@ -68,7 +69,10 @@ func (a *archive) Latest(context.Context) (model.Snapshot, error) {
 		}
 		return model.Snapshot{}, explain(ErrNoSnapshot, "there is no archive at %s", a.pattern)
 	}
-	return model.Snapshot{ID: filepath.Base(a.file), Time: at}, nil
+	if !calendar {
+		date = time.Time{}
+	}
+	return model.Snapshot{ID: filepath.Base(a.file), Time: a.info.ModTime(), Named: date}, nil
 }
 
 // Size is that of the archive itself, which for a compressed one is less than needed.
@@ -130,6 +134,11 @@ func (a *archive) Restore(ctx context.Context, _ model.Snapshot, dest string) er
 		return explain(ErrDamaged, "the archive %s is damaged or cut off: %s", filepath.Base(a.file), short)
 	}
 	return fmt.Errorf("tar could not unpack the archive: %s", short)
+}
+
+func undatedPattern(p string) bool {
+	at, _ := dated.Times([]string{p})
+	return at == nil
 }
 
 func isZstd(file string) bool {

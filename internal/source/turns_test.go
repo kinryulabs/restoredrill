@@ -20,8 +20,9 @@ func TestTaggedJobs(t *testing.T) {
 		all []listed
 		ok  bool
 	}{
-		"a new host every day":    {[]listed{at("a", 1), at("b", 2), at("c", 3)}, true},
-		"a new host now and then": {[]listed{at("a", 1), at("a", 2), at("b", 3), at("b", 4)}, true},
+		"a new host every day":    {[]listed{at("0123456789ab", 1), at("1123456789ab", 2), at("2123456789ab", 3)}, true},
+		"a new host now and then": {[]listed{at("0123456789ab", 1), at("0123456789ab", 2), at("1123456789ab", 3), at("1123456789ab", 4)}, true},
+		"the other one stopped":   {[]listed{at("web1", 1), at("web2", 2), at("web2", 3)}, false},
 		"two at once":             {[]listed{at("a", 1), at("b", 1), at("a", 2), at("b", 2)}, false},
 		"one of two stopped":      {[]listed{at("a", 1), at("b", 2), at("a", 3), at("b", 4), at("b", 5), at("b", 6)}, false},
 	} {
@@ -52,7 +53,7 @@ func TestArchiveDatedByName(t *testing.T) {
 		t.Fatal(err)
 	}
 	snap, err := src.Latest(context.Background())
-	if age := time.Since(snap.Time); err != nil || snap.ID != "app-"+names[0]+".tar" || age < 37*24*time.Hour || age > 41*24*time.Hour {
+	if err != nil || snap.ID != "app-"+names[0]+".tar" || !snap.OldByName(30*24*time.Hour) || snap.OldByName(60*24*time.Hour) {
 		t.Errorf("%+v, %v", snap, err)
 	}
 }

@@ -44,7 +44,7 @@ func files(ctx context.Context, env *model.Env, c model.Check) verdict {
 		return unproven("The time of the backup is not known, so the age of the files cannot be judged.")
 	}
 	if needTime && !named.IsZero() && env.Snapshot.Time.Sub(dated.Latest(named)) > c.Newest.D() {
-		return fail("The newest has the date %s in its name, long before the backup; the limit is %s. Its file date may be newer, as old files get when they are copied again and again.",
+		return unproven("The newest has the date %s in its name, long before the backup; the limit is %s. Its file date may be newer, as old files get when they are copied again and again. If the date means something else, name the file without *.",
 			named.Format("2 Jan 2006"), span(c.Newest.D()))
 	}
 	// The app may already be running on this copy and writing to it. A file changed
@@ -119,6 +119,8 @@ func files(ctx context.Context, env *model.Env, c model.Check) verdict {
 	switch {
 	case !newest.IsZero() && age <= c.Newest.D():
 		return pass("Found %s; the newest was changed %s before the backup.%s", have, span(max(age, 0)), unopened)
+	case changedSince > 0 && len(env.Containers) == 0:
+		return unproven("The only recent files in %s have a later date than the backup, so its age cannot be judged. If the command in the source does not keep the files' dates, switch this check off with an empty value: dump_age or newest, by the recipe.", show(c.Path))
 	case changedSince > 0:
 		return unproven("The only recent files in %s were changed after the backup was made, probably by the app during this drill, so its age cannot be judged.", show(c.Path))
 	}

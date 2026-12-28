@@ -40,6 +40,7 @@ const (
 	// Limits for each container. They stop a broken app from taking the host
 	// down; they are generous enough for a database or a PHP or Java app.
 	pidsLimit   = 1024
+	shmSize     = "1g" // counts against the memory limit
 	memoryLimit = "2g" // swap is set to the same total, so none is added
 
 	labelBase = "undisaster"
@@ -177,7 +178,7 @@ func (c *cli) Start(ctx context.Context, runID string, svc model.Service, binds 
 	if !serviceRe.MatchString(svc.Name) || strings.EqualFold(svc.Name, "localhost") {
 		return "", fmt.Errorf("bad service name %q: use letters, digits, - and _", svc.Name)
 	}
-	mounts, err := bindArgs(binds)
+	mounts, err := bindArgs(binds, c.bin == "podman")
 	if err != nil {
 		return "", fmt.Errorf("service %s: %w", svc.Name, err)
 	}
@@ -244,6 +245,7 @@ func (c *cli) createArgs(runID, name, host string) []string {
 		"--security-opt=label=level:"+selinuxLevel(runID),
 		"--cap-drop=ALL",
 		"--pids-limit="+strconv.Itoa(pidsLimit),
+		"--shm-size="+shmSize, // PostgreSQL builds large indexes in it; the engines' own 64 MB can be too little
 		"--memory="+memoryLimit,
 		"--memory-swap="+memoryLimit,
 		"--no-healthcheck",
@@ -283,7 +285,7 @@ func selinuxLevel(runID string) string {
 }
 
 // bindArgs turns host path -> container path into arguments, parents first.
-func bindArgs(binds map[string]string) ([]string, error) {
+func bindArgs(binds map[string]string, podman bool) ([]string, error) {
 	hosts := make([]string, 0, len(binds))
 	for h := range binds {
 		hosts = append(hosts, h)
@@ -301,8 +303,8 @@ func bindArgs(binds map[string]string) ([]string, error) {
 		if !filepath.IsAbs(h) || !path.IsAbs(to) || path.Clean(to) == "/" {
 			return nil, fmt.Errorf("mount %q to %q: both must be absolute paths", h, to)
 		}
-		if strings.ContainsAny(h+to, ":\n\r\x00") {
-			return nil, fmt.Errorf("mount %q to %q: the engine cannot mount a path with a colon or line break", h, to)
+		if strings.ContainsAny(h+to, "\n\r\x00") || strings.Contains(to, ":") || strings.Contains(h, ":") && strings.ContainsAny(h+to, `,"`) {
+			return nil, fmt.Errorf("mount %q to %q: the engine cannot mount such a path", h, to)
 		}
 		// Docker would create a missing folder, as root.
 		fi, err := os.Lstat(h)
@@ -314,6 +316,14 @@ func bindArgs(binds map[string]string) ([]string, error) {
 		}
 		if _, err := os.Lstat(filepath.Join(h, MarkerFile)); err == nil {
 			return nil, fmt.Errorf("mount %q: refusing the run folder itself, mount something below it", h)
+		}
+		if strings.Contains(h, ":") {
+			bind := "--mount=type=bind,source=" + h + ",target=" + to
+			if podman {
+				bind += ",relabel=private" // docker has no such option
+			}
+			args = append(args, bind)
+			continue
 		}
 		args = append(args, "--volume="+h+":"+to+":Z")
 	}

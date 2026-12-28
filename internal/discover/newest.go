@@ -34,7 +34,7 @@ func (l *latest) add(e source.Entry) {
 		if l.not[i] {
 			continue
 		}
-		at := dated.Times([]string{e.Path, like})
+		at, _ := dated.Times([]string{e.Path, like})
 		if at == nil {
 			l.not[i] = true
 			continue
@@ -51,6 +51,9 @@ func (l *latest) newest() (source.Entry, time.Time) {
 	either := !l.not[dayFirst] && !l.not[monthFirst] // 06-09-2026 can be in June or in September
 	for i := range written {
 		if !l.not[i] && !(either && (i == dayFirst || i == monthFirst)) {
+			if i == len(written)-1 { // seconds, or another number: not to be judged by
+				return l.byName[i], time.Time{}
+			}
 			return l.byName[i], l.named[i]
 		}
 	}
@@ -86,6 +89,6 @@ func (p *proposer) old(d *Drill, x *dump) {
 		d.note(CheckThis+"by its name, the newest dump, %s, is from %s, but by its file time from %s. %s", p.show(x.newest.Path), x.named.Format(day), x.newest.ModTime.Format(day), why)
 	}
 	if fails {
-		d.note("The newest dump is %d days older than the backup, so this drill will fail (dump_age). Does the job that writes the dump still run?", int(age.Hours()/24))
+		d.note("The newest dump is %d days older than the backup, so this drill will not pass (dump_age). Does the job that writes the dump still run?", int(age.Hours()/24))
 	}
 }

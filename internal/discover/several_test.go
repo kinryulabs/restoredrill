@@ -78,7 +78,7 @@ func TestNamesTellTheNewestDump(t *testing.T) {
 		"the month first":      {map[string]time.Time{"d/shop-04-28-2026.sql": copied.Add(time.Minute), "d/shop-05-03-2026.sql": copied}, "d/shop-05-03-2026.sql", "from 3 May 2026"},
 		"a folder that stays":  {map[string]time.Time{"old-2020-01-01/shop.sql": copied}, "old-2020-01-01/shop.sql", ""},
 		"day or month":         {map[string]time.Time{"d/shop-06-09-2026.sql": copied, "d/shop-07-08-2026.sql": copied.Add(-time.Minute)}, "d/shop-06-09-2026.sql", ""},
-		"seconds since 1970":   {map[string]time.Time{"d/shop-1777777777.sql": copied, "d/shop-1777777000.sql": copied.Add(time.Minute)}, "d/shop-1777777777.sql", "from 3 May 2026"},
+		"seconds since 1970":   {map[string]time.Time{"d/shop-1777777777.sql": copied, "d/shop-1777777000.sql": copied.Add(time.Minute)}, "d/shop-1777777777.sql", ""},
 		"the name is of later": {map[string]time.Time{"d/shop-2026-06-20.sql": copied}, "d/shop-2026-06-20.sql", "Is the date in its name right?"},
 	} {
 		t.Run(name, func(t *testing.T) {

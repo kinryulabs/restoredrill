@@ -83,7 +83,7 @@ func TestBindArgs(t *testing.T) {
 	if err := os.Symlink("/etc", link); err != nil {
 		t.Fatal(err)
 	}
-	got, err := bindArgs(map[string]string{sub: "/data/x", dir: "/data"})
+	got, err := bindArgs(map[string]string{sub: "/data/x", dir: "/data"}, true)
 	want := []string{"--volume=" + dir + ":/data:Z", "--volume=" + sub + ":/data/x:Z"}
 	if err != nil || !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %q, %v", got, err)
@@ -94,7 +94,7 @@ func TestBindArgs(t *testing.T) {
 		{"rel": "/x"}, {dir: "x"}, {dir: "/"}, {dir: "/x/.."}, {dir: "/x:ro"},
 		{dir + "/none": "/x"}, {link: "/x"}, {marked: "/x"},
 	} {
-		if a, err := bindArgs(b); err == nil {
+		if a, err := bindArgs(b, true); err == nil {
 			t.Errorf("accepted %v as %q", b, a)
 		}
 	}
@@ -335,5 +335,19 @@ func TestTail(t *testing.T) {
 	}
 	if got := tail(strings.Repeat("x", 900)+"end", 500); len(got) != 503 || !strings.HasSuffix(got, "end") {
 		t.Errorf("tail = %d bytes", len(got))
+	}
+}
+
+// date -Iseconds puts colons into names.
+func TestMountWithColon(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "db-2026-12-28T16:24:51.archive")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for podman, want := range map[bool]string{true: ",relabel=private", false: ""} {
+		got, err := bindArgs(map[string]string{file: "/dump"}, podman)
+		if want = "--mount=type=bind,source=" + file + ",target=/dump" + want; err != nil || len(got) != 1 || got[0] != want {
+			t.Errorf("%v, %v", got, err)
+		}
 	}
 }

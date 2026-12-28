@@ -3,6 +3,7 @@ package drill
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"compress/bzip2"
 	"compress/gzip"
 	"context"
@@ -106,7 +107,7 @@ func (r *Runner) load(ctx context.Context, svc model.Service, id string, p plan,
 	}
 	if limit := l.Newest.D(); limit > 0 && !p.named.IsZero() {
 		if snapshot.Sub(dated.Latest(p.named)) > limit {
-			return failed("The dump is recent", "The newest dump has the date %s in its name, long before the backup; the limit is %s. Its file date is newer, so old dumps may be copied again and again.",
+			return unproven("The dump is recent", "The newest dump has the date %s in its name, long before the backup; the limit is %s. Its file date is newer, so old dumps may be copied again and again. If the date means something else, name the dump without *.",
 				p.named.Format("2 Jan 2006"), human(limit))
 		}
 	}
@@ -162,8 +163,10 @@ var (
 	// The dump needs something that this server was not built with.
 	noExtension = regexp.MustCompile(`(?:extension "([\w-]+)" is not available|could not open extension control file ".*/([\w-]+)\.control"|could not access file "(?:\$libdir/)?([\w./-]+)")`)
 	otherServer = regexp.MustCompile(`unrecognized (?:configuration )?parameter "|unrecognized privilege type|must be loaded via shared_preload_libraries`)
-	serverLine  = regexp.MustCompile(`(?m)^server=(\d+)\S*`)
-	dumpedFrom  = regexp.MustCompile(`(?i)dumped from database version:? (\d+)\S*`)
+	// The drill's own database ran out of something.
+	noRoom     = regexp.MustCompile(`No space left on device|^ERROR (?:1021|1026|1041|1114)\b|Got error 28\b|errno:? 28\b|(?:ERROR|error):\s+(?:out of (?:shared )?memory|could not (?:resize shared memory|extend file))`)
+	serverLine = regexp.MustCompile(`(?m)^server=(\d+)\S*`)
+	dumpedFrom = regexp.MustCompile(`(?i)dumped from database version:? (\d+)\S*`)
 	// Differences between the drill's database server and the real one, not lost data.
 	// Roles are not recreated here; pg_dumpall drops and creates the database it runs in;
 	// newer dumps name settings and psql commands that older servers do not know.
@@ -208,6 +211,8 @@ func judgeLoad(out, dumpVersion string, drops func(map[int]bool) (map[int]bool, 
 			return unproven(claim, "The dump was made by a newer database version than the image in this drill. Set the image to the version of the live server.")
 		case tooBig.MatchString(line):
 			return unproven(claim, "The dump holds a row larger than this database accepts, or the database stopped while loading it. Run with --verbose to see the message.")
+		case errorLine.MatchString(line) && noRoom.MatchString(line):
+			return unproven(claim, "The database in this drill ran out of memory or disk space while loading the dump. Run with --verbose to see the message.")
 		case harmless.MatchString(line):
 			ignored++
 		case errorLine.MatchString(line):
@@ -242,7 +247,7 @@ func judgeLoad(out, dumpVersion string, drops func(map[int]bool) (map[int]bool, 
 		return unproven(claim, "The database client was killed while loading, perhaps for lack of memory.")
 	case extension != "":
 		return unproven(claim, "The dump needs the database extension %s, which the image in this drill does not have. Set the image to the one the live server uses.", strconv.Quote(extension))
-	case bad > 0 && strings.HasPrefix(dumpVersion, "M") && dumpVersion != productOf(out):
+	case bad > 0 && strings.HasPrefix(dumpVersion, "M") && strings.Fields(dumpVersion)[0] != productOf(out):
 		return unproven(claim, "The dump was made by %s, the image in this drill is another product, and the dump did not load without errors. Set the image to the one the live server uses.", dumpVersion)
 	case bad > 0 && newer(dumpVersion, out):
 		return unproven(claim, "The dump comes from database version %s, which is newer than the image in this drill, and it did not load without errors. Set the image to the version of the live server.", dumpVersion)
@@ -273,8 +278,23 @@ func productOf(out string) string {
 
 const mariaDB, mySQL = "MariaDB", "MySQL"
 
+var (
+	serverMinor = regexp.MustCompile(`(?m)^server=(\d+)\.(\d+)`)
+	mysqlServer = regexp.MustCompile(`(?m)^-- Server version\s+(\d+\.\d+)`)
+)
+
+func atoi(s string) int {
+	n, _ := strconv.Atoi(s)
+	return n
+}
+
 // newer reports whether the dump comes from a later major version than the server's.
 func newer(dumpVersion, out string) bool {
+	if _, dump, ok := strings.Cut(dumpVersion, " "); ok { // MySQL and MariaDB
+		m := serverMinor.FindStringSubmatch(out)
+		a := strings.Split(dump, ".")
+		return m != nil && len(a) == 2 && cmp.Or(cmp.Compare(atoi(a[0]), atoi(m[1])), cmp.Compare(atoi(a[1]), atoi(m[2]))) > 0
+	}
 	if dumpVersion == "" { // a custom archive says it through pg_restore
 		if m := dumpedFrom.FindStringSubmatch(out); m != nil {
 			dumpVersion = m[1]
@@ -429,6 +449,9 @@ func unpack(ctx context.Context, src, dst string, limit int64) (d dump, err erro
 		d.version = mySQL
 		if bytes.Contains(ends.head, []byte("MariaDB")) {
 			d.version = mariaDB
+		}
+		if m := mysqlServer.FindSubmatch(ends.head); m != nil {
+			d.version += " " + string(m[1])
 		}
 	}
 	if m := mysqlMade.FindSubmatch(ends.tail); m != nil {

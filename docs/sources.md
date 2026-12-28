@@ -46,7 +46,7 @@ source:
 
 ## archive
 
-Tar files, plain or compressed, such as those of docker-volume-backup. Needs GNU tar, and `zstd` or `xz` for archives made with them. The newest match is used: by the dates in the names if all of them have one, else by file time.
+Tar files, plain or compressed, such as those of docker-volume-backup. Needs GNU tar, and `zstd` or `xz` for archives made with them. The newest match is used: by the dates in the names if all of them have one, else by file time. If its name is much older than its file, the result is an `ERROR`: a copy job may go on after the backup job has died.
 
 ```yaml
 source:
@@ -56,7 +56,7 @@ source:
 
 ## command
 
-Everything else. `time_command` prints when the newest backup was made, and after a space its name. `command` restores it into the folder it is started in, and finds that name in `$UNDISASTER_SNAPSHOT`. Without a zone the time counts as local. Printing nothing means there is no backup, which is a `FAIL`.
+Everything else. `time_command` prints when the newest backup was made, and after a space its name. `command` restores it into the folder it is started in, and finds that name in `$UNDISASTER_SNAPSHOT`. Without a zone the time counts as local. Printing nothing means there is no backup, which is a `FAIL`. If the command does not keep the files' dates, as with `age -d … > app.sql`, set the recipe's `dump_age` to `""`.
 
 What these commands do is up to you: have them read, and not write. A command that stops with an error gives `ERROR`, never `FAIL`, as nobody but the backup program knows what it means.
 

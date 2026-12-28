@@ -76,7 +76,11 @@ func readHeader(ctx context.Context, in io.Reader) *header {
 		if magic[0] == 0x28 {
 			tool = "zstd"
 		}
-		cmd := exec.CommandContext(ctx, tool, "--decompress", "--stdout", "--quiet")
+		args := []string{"--decompress", "--stdout", "--quiet"}
+		if tool == "zstd" {
+			args = append(args, "--long=31")
+		}
+		cmd := exec.CommandContext(ctx, tool, args...)
 		cmd.Stdin, cmd.WaitDelay = br, 5*time.Second
 		out, err := cmd.StdoutPipe()
 		if err != nil || cmd.Start() != nil {

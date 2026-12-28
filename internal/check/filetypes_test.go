@@ -82,10 +82,19 @@ func TestErrorPagesInsteadOfFiles(t *testing.T) {
 		put(t, env, fmt.Sprintf("p/%d.jpg", i), "\xff\xd8\xff photo", snapTime)
 	}
 	c := model.Check{Type: "file_types", Path: "p"}
-	page := func(i int) { put(t, env, fmt.Sprintf("p/%d.jpg", i), "\n<HTML><title>502 Bad Gateway</title>", snapTime) }
+	page := func(i int) {
+		put(t, env, fmt.Sprintf("p/%d.jpg", i), "\n<HTML><title>502 Bad Gateway</title>", snapTime)
+	}
 	page(0)
 	page(1)
 	want(t, run(env, c), model.Pass, "")
 	page(2)
 	want(t, run(env, c), model.Fail, "error messages")
+
+	env = newEnv(t)
+	for i := range 12 {
+		put(t, env, fmt.Sprintf("p/%d.xls", i), "<html><table>", snapTime)
+		put(t, env, fmt.Sprintf("p/%d.jpg.html", i), "<!DOCTYPE html>", snapTime)
+	}
+	want(t, run(env, c), model.Pass, "")
 }

@@ -338,6 +338,7 @@ func TestShorten(t *testing.T) {
 		"\n  \n":                    "",
 		"warning\nFatal: no luck\n": "no luck",
 		"a\nb\n":                    "b",
+		"Data integrity error: x\nPlatform: y\nSSH: None\n":                            "Data integrity error: x",
 		"ignoring error for /x: bad blob\nFatal: There were 1 errors\n":                "/x: bad blob",
 		`{"message_type":"exit_error","code":1,"message":"Fatal: unable\nmore of it"}`: "unable",
 		strings.Repeat("é", 400): strings.Repeat("é", 300) + "…",
