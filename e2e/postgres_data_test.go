@@ -199,6 +199,24 @@ END
 	run("query-returns-text", "healthy", model.Error, map[string]string{"query": "SELECT 'secret'"}, "one whole number")
 }
 
+// Some servers write down every CREATE and DROP. Until version 17 that cannot be turned off
+// by a setting.
+func TestPostgresDataEventTrigger(t *testing.T) {
+	l := newLab(t)
+	const image = "docker.io/library/postgres:16.16"
+	db := l.cluster("data", image)
+	db.fill()
+	db.sql("shop", `CREATE TABLE changes (what text);
+		CREATE FUNCTION note_change() RETURNS event_trigger LANGUAGE plpgsql AS $$BEGIN INSERT INTO changes VALUES (tg_tag); END$$;
+		CREATE EVENT TRIGGER "Note it" ON ddl_command_end EXECUTE FUNCTION note_change();
+		CREATE EVENT TRIGGER always ON ddl_command_start EXECUTE FUNCTION note_change();
+		ALTER EVENT TRIGGER always ENABLE ALWAYS;`)
+	db.base("data", "")
+	l.stop(db.name)
+	l.backup("healthy")
+	l.drill(drill{name: "healthy", recipe: "postgres-data", want: model.Pass, vars: shopVars(image, nil)})
+}
+
 // The newest major version checks every page itself. The server also has a tablespace and
 // a language that the image lacks.
 func TestPostgresDataChecksums(t *testing.T) {

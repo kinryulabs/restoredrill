@@ -6,15 +6,18 @@ vars:
   min_users: {help: "fewest user accounts you would expect", default: "1"}
   min_repos: {help: "fewest repositories you would expect, all owners together", default: "1"}
   used_within: {help: "someone logged in, pushed or commented at most this long before the backup; empty to skip", default: "30d"}
-  max_branches_off: {help: "branches that may be at another commit than the database says, for backups made while people were pushing", default: "0"}
+  max_branches_off: {help: "branches that may be at another commit than the database says, or repositories it does not know, for backups made while people were working", default: "0"}
+  secret_key_elsewhere: {help: "yes if you keep SECRET_KEY outside the data folder, and have a copy of it", default: "no"}
   max_missing: {help: "attachments, LFS files and packages that may be missing or have the wrong size", default: "0"}
 services:
   - name: forgejo
     image: "codeberg.org/forgejo/forgejo:${version}"
     mounts:
       - {from: "${data}", to: /data}
+    # Keeps app.ini as it was in the backup, then does what the image does.
+    command: [sh, -c, "cp /data/gitea/conf/app.ini /tmp/restored.ini; exec s6-svscan /etc/s6"]
     # The image writes these over the restored app.ini, which may name a certificate, a
-    # Redis server or another port.
+    # Redis or search server, files with keys, or another port.
     env:
       FORGEJO__server__PROTOCOL: http
       FORGEJO__server__HTTP_ADDR: ""
@@ -24,12 +27,18 @@ services:
       FORGEJO__cache__ADAPTER: memory
       FORGEJO__session__PROVIDER: memory
       FORGEJO__queue__TYPE: channel
+      FORGEJO__indexer__ISSUE_INDEXER_TYPE: db # reads no index from the backup
+      FORGEJO__indexer__REPO_INDEXER_ENABLED: "false"
+      FORGEJO__security__SECRET_KEY_URI: ""
+      FORGEJO__security__INTERNAL_TOKEN_URI: ""
+      FORGEJO__server__LFS_JWT_SECRET_URI: ""
+      FORGEJO__oauth2__JWT_SECRET_URI: ""
     ready:
       http: {url: "http://forgejo:3000/api/healthz"}
       timeout: 10m # a newer version first brings the database up to date
 checks:
   - type: files
-    name: Forgejo's settings and keys are in the backup
+    name: Forgejo's settings are in the backup
     path: "${data}/gitea/conf/app.ini"
     min_bytes: 1
   - type: sqlite
@@ -47,7 +56,7 @@ checks:
   - type: files_match
     name: Every repository is there
     path: "${data}/gitea/gitea.db"
-    query: SELECT lower(owner_name) || '/' || lower_name || '.git/HEAD' FROM repository WHERE status <> 1 # 1 is still being copied from elsewhere
+    query: SELECT lower(owner_name) || '/' || lower_name || '.git/HEAD' FROM repository WHERE status NOT IN (1, 3) # still being copied from elsewhere, or known to be broken
     root: "${data}/git/repositories"
     min: "${min_repos}"
   - type: files_match
@@ -67,7 +76,31 @@ checks:
     name: Forgejo runs on the restored data
     http: {url: "http://forgejo:3000/api/healthz", contains: '"status": "pass"'} # also asks the database
   - type: exec
-    name: The database and the repositories agree on the latest commit of every branch
+    name: The key that Forgejo encrypts secrets with is in the backup
+    service: forgejo
+    show: true
+    # Without it, two-factor logins, the secrets of Actions and the passwords of mirrors
+    # are lost. An empty SECRET_KEY is no loss: then the live server uses a built-in one.
+    command:
+      - sh
+      - -c
+      - |
+        [ "$1" != yes ] || exit 0
+        [ -s /tmp/restored.ini ] || { echo "app.ini could not be read"; exit 126; }
+        value() { tr -d '\r' < /tmp/restored.ini | awk -v key="$1" '/^[ \t]*\[/ { gsub(/[ \t]/, ""); in_it = $0 == "[security]"; next }
+          in_it { at = index($0, "="); name = substr($0, 1, at - 1); gsub(/[ \t]/, "", name)
+            if (at && name == key) { text = substr($0, at + 1); gsub(/^[ \t"`]+|[ \t"`]+$/, "", text); print "=" text } }' | tail -n 1; }
+        uri=$(value SECRET_KEY_URI)
+        case $uri in
+          ''|=) [ -n "$(value SECRET_KEY)" ] || { echo "app.ini has no SECRET_KEY"; exit 1; };;
+          *) file=$${uri#=file:}; file=$${file#//}
+            case $file in /*) ;; *) file=/data/gitea/$file;; esac
+            [ -s "$file" ] || { echo "app.ini names a file for SECRET_KEY that is not in the data folder"; exit 1; };;
+        esac
+      - sh
+      - "${secret_key_elsewhere}"
+  - type: exec
+    name: The database knows every repository, and the latest commit of every branch
     service: forgejo
     show: true
     # Finds a database that is older than the repositories, or the other way round.
@@ -80,12 +113,19 @@ checks:
         sqlite3 -readonly -separator ' ' /data/gitea/gitea.db > /tmp/branches \
           "SELECT lower(r.owner_name) || '/' || r.lower_name, b.commit_id, b.name
            FROM branch b JOIN repository r ON r.id = b.repo_id
-           WHERE NOT b.is_deleted AND r.status <> 1" || exit 126 # nothing was tested
+           WHERE NOT b.is_deleted AND r.status NOT IN (1, 3)" || exit 126 # nothing was tested
         off=0
         while read -r repo commit branch; do
           at=$(git -C "/data/git/repositories/$repo.git" rev-parse --verify --quiet "refs/heads/$branch")
           [ "$at" = "$commit" ] || { off=$((off + 1)); echo "$repo branch $branch"; }
         done < /tmp/branches
+        sqlite3 -readonly /data/gitea/gitea.db "SELECT lower(owner_name) || '/' || lower_name FROM repository" > /tmp/repos || exit 126
+        cd /data/git/repositories
+        for repo in */*.git; do
+          repo=$${repo%.git}
+          [ ! -d "$repo.git" ] || grep -qxF -e "$repo" -e "$${repo%.wiki}" /tmp/repos ||
+            { off=$((off + 1)); echo "$repo is not in the database"; }
+        done
         [ "$off" -le "$1" ]
       - sh
       - "${max_branches_off}"
@@ -102,10 +142,12 @@ checks:
       - sh
       - -c
       - |
-        bad=0
+        bad=0 killed=0
         for repo in /data/git/repositories/*/*.git; do
           [ -d "$repo" ] || continue
           out=$(git -C "$repo" fsck --full --no-dangling --no-progress 2>&1) && continue
+          [ $? -le 128 ] || { killed=1; continue; } # as when memory runs out
           echo "$out" | grep -qvE '^((error|warning) in |notice: |warning: )' && bad=1 && echo "$${repo#/data/git/repositories/}"
         done
-        exit $bad
+        [ $bad = 0 ] || exit 1
+        [ $killed = 0 ] || { echo "git was stopped before it had looked at everything"; exit 126; }
