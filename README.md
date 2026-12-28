@@ -80,7 +80,12 @@ notify:
 | `nextcloud`, `nextcloud-mysql` | with PostgreSQL, or MariaDB and MySQL: the dump loads, every file users stored is there in full, Nextcloud starts |
 | `immich` | the dump loads, every original photo and video is there and matches its checksum, the server starts |
 | `forgejo` | with SQLite: every repository is there, undamaged and at the commit the database knows, attachments and packages are complete, the server runs |
+| `gitea` | with SQLite: the same as `forgejo`, and the server lists the repositories |
 | `paperless` | with PostgreSQL: the dump loads, every document is there and matches its checksum, the server starts |
+| `bookstack` | with MariaDB or MySQL: the dump loads, every image and attachment is there, the newest page opens |
+| `wordpress` | with MariaDB or MySQL: the dump loads, every upload, the theme and all active plugins are there, visitors see the site |
+| `jellyfin` | accounts, libraries and what people watched are there, pictures and, if you like, every film are complete, the server runs |
+| `homeassistant` | accounts, devices, history and every automation are there, it starts with its own settings and not in recovery mode |
 | `postgres`, `mysql`, `mongodb` | a dump loads into a real server, and your own query or collection holds enough data |
 | `files` | a folder restores, with enough files, recent ones, and photos and documents that are not scrambled |
 
