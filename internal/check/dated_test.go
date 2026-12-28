@@ -4,6 +4,8 @@ import (
 	"path"
 	"testing"
 	"time"
+
+	"github.com/kinryulabs/undisaster/internal/model"
 )
 
 func TestNewestByName(t *testing.T) {
@@ -30,4 +32,13 @@ func TestNewestByName(t *testing.T) {
 			t.Errorf("%s: %s, %v, %v", name, got, at, err)
 		}
 	}
+}
+
+func TestFilesDatedByName(t *testing.T) {
+	env := newEnv(t)
+	put(t, env, "d/shop-2026-01-02.archive", "x", snapTime.Add(-time.Hour))
+	c := model.Check{Type: "files", Path: "d/shop-*.archive", MinFiles: 1, Newest: model.Duration(48 * time.Hour)}
+	want(t, run(env, c), model.Fail, "in its name")
+	put(t, env, "d/shop-"+snapTime.Format("2006-01-02")+".archive", "x", snapTime.Add(-2*time.Hour))
+	want(t, run(env, c), model.Pass, "")
 }

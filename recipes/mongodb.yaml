@@ -21,7 +21,7 @@ services:
     image: "docker.io/library/mongo:${version}"
     command: [sleep, infinity]
     mounts:
-      - {from: "${folder}", to: /dump}
+      - {from: "${folder}/${dump}", to: /dump.archive} # the newest match
     ready:
       exec: ["true"]
 checks:
@@ -40,9 +40,8 @@ checks:
       - -c
       - |
         mongosh --quiet --host=mongo --eval 1 >/dev/null 2>&1 || exit 126 # nothing was tested
-        cd /dump || exit 126
-        file=$(find . -type f -path "./$1" -printf '%T@ %p\n' | sort -n | tail -n 1 | cut -d' ' -f2-)
-        [ -n "$file" ] || { echo "no dump of that name"; exit 1; }
+        file=/dump.archive
+        [ -f "$file" ] || { echo "it is a folder, and not made with --archive"; exit 1; }
         gzip=
         [ "$(head -c 2 "$file" | od -An -tx1 | tr -d ' ')" = 1f8b ] && gzip=--gzip
         mongorestore --host=mongo --archive="$file" $gzip > /tmp/log 2>&1
@@ -52,8 +51,6 @@ checks:
         fi
         [ $code = 0 ] || { echo "the dump is damaged or cut off, or not made with --archive"; exit 1; }
         grep -q ' 0 document(s) failed to restore' /tmp/log || { echo "some documents did not load"; exit 1; }
-      - bash
-      - "${dump}"
   - type: exec
     name: The collection holds enough documents
     service: tools
