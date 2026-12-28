@@ -202,7 +202,7 @@ Checks that the dump loads, is recent and holds accounts and pages; that every i
 
 - For the linuxserver.io image and BookStack 25.11 or newer. Make the dump with `mariadb-dump` or `mysqldump`, with `--single-transaction`.
 - With `STORAGE_TYPE` set to `local_secure` or `local_secure_restricted`, set `images` to `www/images`. The logo and icons are always looked for in `www/uploads/images`. For files kept in S3 the check fails.
-- BookStack does not store file sizes. A cut-off file is noticed if it is a JPEG, PNG or WebP image, a PDF, or a zip or office file. Smaller copies of images may be missing, as BookStack makes them again.
+- BookStack does not store file sizes. A cut-off file is noticed if it is a JPEG, PNG or WebP image, a PDF, or a zip or office file. An empty file is noticed unless its name says that it is text, or says nothing, as BookStack takes empty files too. Smaller copies of images may be missing, as BookStack makes them again.
 - `used_within` looks at the last login or change. Raise it for a wiki that is rarely used. BookStack stores these times without their time zone, so a result close to the limit is an error.
 - Keep `APP_KEY` too. It is often only in your compose file, and the drill cannot check it. Without it, people who log in with a second factor have to set that up again.
 

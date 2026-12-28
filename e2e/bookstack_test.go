@@ -94,6 +94,8 @@ func TestBookStack(t *testing.T) {
 	upload("image-gallery", "image", "bread.jpg", map[string]string{"type": "gallery", "uploaded_to": bread}, photo(l, 1))
 	upload("attachments", "file", "letter.pdf", map[string]string{"name": "Letter", "uploaded_to": bread}, letterPDF)
 	upload("attachments", "file", "notes.txt", map[string]string{"name": "Notes", "uploaded_to": bread}, []byte("Dear gran"))
+	upload("attachments", "file", "empty.txt", map[string]string{"name": "Nothing", "uploaded_to": bread}, nil)
+	upload("attachments", "file", "song.mp3", map[string]string{"name": "Song", "uploaded_to": bread}, []byte("ID3 la la la"))
 	post("attachments", map[string]string{"name": "A link", "uploaded_to": bread, "link": "https://example.com"})
 
 	sql(`INSERT INTO images (name, url, path, type, created_by, updated_by, uploaded_to, created_at, updated_at) VALUES ('logo.jpg',
@@ -149,6 +151,7 @@ END`)
 	broken("one-attachment-lost", letter+`rm "$f"`)
 	broken("one-attachment-cut-off", letter+`truncate -s 3000 "$f"`)
 	broken("one-attachment-scrambled", letter+`head -c 6000 /dev/urandom > "$f"`)
+	broken("one-attachment-emptied", `f=$(find files -name '*-mp3'); [ -f "$f" ]; : > "$f"`)
 	broken("one-attachment-zeroed", letter+`: > "$f"; truncate -s 6000 "$f"`)
 
 	run := func(name, tag string, want model.Status, dump string, says ...string) {
@@ -162,7 +165,7 @@ END`)
 		}
 		l.drill(drill{name: name, tag: tag, recipe: "bookstack", want: want, says: says, vars: vars})
 	}
-	run("healthy", "healthy", model.Pass, "good.sql", "Every attachment", "All 2 files")
+	run("healthy", "healthy", model.Pass, "good.sql", "Every attachment", "All 4 files")
 	run("healthy-all-databases", "healthy", model.Pass, "all.sql", "Every attachment")
 	run("secure-images", "secure-images", model.Pass, "good.sql", "Every uploaded image")
 	run("time-zone", "healthy", model.Pass, "time-zone.sql", "BookStack was in use")
@@ -175,9 +178,10 @@ END`)
 	run("one-image-lost", "one-image-lost", model.Fail, "good.sql", "Every uploaded image", "missing")
 	run("one-image-cut-off", "one-image-cut-off", model.Fail, "good.sql", "is cut off", ".jpg")
 	run("one-image-scrambled", "one-image-scrambled", model.Fail, "good.sql", "cut off or scrambled", ".jpg")
-	run("one-attachment-lost", "one-attachment-lost", model.Fail, "good.sql", "Every attachment", "1 of 2 files", "missing")
+	run("one-attachment-lost", "one-attachment-lost", model.Fail, "good.sql", "Every attachment", "1 of 4 files", "missing")
 	run("one-attachment-cut-off", "one-attachment-cut-off", model.Fail, "good.sql", "is cut off", "-pdf")
 	run("one-attachment-scrambled", "one-attachment-scrambled", model.Fail, "good.sql", "scrambled", "-pdf")
+	run("one-attachment-emptied", "one-attachment-emptied", model.Fail, "good.sql", "is cut off", "-mp3")
 	run("one-attachment-zeroed", "one-attachment-zeroed", model.Fail, "good.sql", "Every attachment", "only zeros")
 	run("dump-missing", "healthy", model.Fail, "gone.sql", "does not contain", "gone.sql")
 	run("dump-empty", "healthy", model.Fail, "empty.sql", "is empty")
