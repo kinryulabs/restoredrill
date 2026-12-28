@@ -277,6 +277,9 @@ func preflight(ctx context.Context, cfg *model.Config, names []string, out io.Wr
 			if err := os.MkdirAll(cfg.WorkDir, 0o700); err != nil {
 				return "", err
 			}
+			if d.SampleBytes > 0 { // what else is restored is only known after listing everything
+				size = min(size, d.SampleBytes)
+			}
 			if err := disk.Room(cfg.WorkDir, size); err != nil {
 				return "", fmt.Errorf("the restore does not fit into work_dir: %w", err)
 			}
@@ -332,6 +335,9 @@ func run(ctx context.Context, cfg *model.Config, o options, names []string, stdo
 	if err != nil {
 		return 2, err
 	}
+	if len(drills) == 0 {
+		return 2, errors.New("the config has no drills to run")
+	}
 	for _, f := range []string{o.html, o.metrics} { // better now than after hours of drills
 		if f == "" {
 			continue
@@ -353,10 +359,11 @@ func run(ctx context.Context, cfg *model.Config, o options, names []string, stdo
 		})
 	}
 
-	// The longest unproven go first, so that none is always the one there is no time for.
+	// Those not tried for longest go first, so that none is always the one there is no
+	// time for. Sorting by the last pass would let one that never passes go first for ever.
 	if len(names) == 0 {
 		drills = slices.Clone(drills)
-		slices.SortStableFunc(drills, func(a, b model.Drill) int { return provenAt(stateOf(a)).Compare(provenAt(stateOf(b))) })
+		slices.SortStableFunc(drills, func(a, b model.Drill) int { return triedAt(stateOf(a)).Compare(triedAt(stateOf(b))) })
 	}
 
 	unlock, err := drill.Lock(cfg.WorkDir)
@@ -473,11 +480,11 @@ func run(ctx context.Context, cfg *model.Config, o options, names []string, stdo
 	}
 	if o.html != "" || o.metrics != "" {
 		states, err := allStates(cfg, time.Now())
-		if err != nil {
-			return 2, err
+		if err == nil {
+			err = writePages(o, states)
 		}
-		if err := writePages(o, states); err != nil {
-			return 2, err
+		if err != nil {
+			return worstCode(code, model.Error), err
 		}
 	}
 	return code, nil
@@ -495,11 +502,11 @@ func writePages(o options, states []report.State) error {
 	return errors.Join(errs...)
 }
 
-func provenAt(s report.State) time.Time {
-	if s.LastPass == nil {
+func triedAt(s report.State) time.Time {
+	if s.Last == nil {
 		return time.Time{}
 	}
-	return s.LastPass.Started
+	return s.Last.Started
 }
 
 // isDue leaves a little slack, so a daily timer does not skip every other day.
@@ -528,8 +535,7 @@ func allStates(cfg *model.Config, now time.Time) ([]report.State, error) {
 	if err != nil {
 		return nil, err
 	}
-	others, err := report.Others(cfg.Others, now)
-	return append(own, others...), err
+	return append(own, report.Others(cfg.Others, now)...), nil
 }
 
 func status(cfg *model.Config, o options, stdout io.Writer) (int, error) {

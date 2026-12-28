@@ -119,9 +119,9 @@ type Recipe struct {
 	Name        string         `yaml:"name"`
 	Description string         `yaml:"description"`
 	Vars        map[string]Var `yaml:"vars"`
-	Services    []Service      `yaml:"services"` // started in order
-	Checks      []Check        `yaml:"checks"`   // run in order after all services are ready
-	Sample      *Sampling      `yaml:"sample"`
+	Services    []Service      `yaml:"services"`        // started in order
+	Checks      []Check        `yaml:"checks"`          // run in order after all services are ready
+	Sample      *Sampling      `yaml:"sample" json:"-"` // changes no verdict of a full drill
 }
 
 // Sampling says which folders may be restored in part, because no check needs the

@@ -179,7 +179,11 @@ func drillName(r model.Result) string {
 func noTicks(s string) string { return strings.ReplaceAll(s, "`", "'") }
 
 // noLinks is for where nothing can stop an app from making a link out of an address.
-func noLinks(s string) string { return strings.ReplaceAll(s, "://", "[:]//") }
+func noLinks(s string) string {
+	return bareWeb.ReplaceAllString(strings.ReplaceAll(s, "://", "[:]//"), "$1[.]")
+}
+
+var bareWeb = regexp.MustCompile(`(?i)\b(www)\.`)
 
 // width is the length in UTF-16 units, which is never less than in characters.
 func width(s string) int { return len(utf16.Encode([]rune(s))) }

@@ -213,6 +213,8 @@ type State struct {
 	LastPass *model.Result
 	History  []model.Result // in the order they were saved, oldest first
 	Overdue  bool           // no pass within Drill.Every, or never one at all
+	// Problem says why nothing is known, for what other machines sent.
+	Problem string
 	// Changed means the latest result was made with other settings.
 	Changed bool
 }

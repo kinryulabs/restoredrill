@@ -109,6 +109,8 @@ func answerFor(s State) answer {
 		every = "in the last " + span(s.Drill.Every.D())
 	}
 	switch {
+	case s.Problem != "":
+		return answer{"Not known", "unsure", s.Problem}
 	case s.Last == nil && s.Changed:
 		return answer{"Not known", "unsure", "The settings of this drill changed since the last drill, so earlier results no longer prove anything."}
 	case s.Last == nil:

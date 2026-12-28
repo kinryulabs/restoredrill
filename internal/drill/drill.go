@@ -411,6 +411,9 @@ func (r *Runner) run(ctx context.Context, d model.Drill, runDir string, res *mod
 		env.Unopened = t.left.has
 		res.UnopenedFiles, res.UnopenedBytes = t.left.files, t.left.bytes
 		c.Detail += fmt.Sprintf(" Of the %d files in the sampled folders, %d were picked at random; the others were only looked up in the backup's own list.", t.part.rest.files, len(t.part.picked))
+		if n := t.part.tooLarge; n > 0 {
+			c.Detail += fmt.Sprintf(" %d are larger than sample allows (%s), so no drill ever opens them.", n, disk.Text(d.SampleBytes))
+		}
 	}
 	add(res, c)
 

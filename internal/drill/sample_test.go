@@ -147,3 +147,64 @@ func TestStandInsStayInside(t *testing.T) {
 		t.Error("a file was written outside the restored folder")
 	}
 }
+
+func TestSampleKeepsEmptyAndReadOnlyFolders(t *testing.T) {
+	dir := library(t)
+	if err := os.Mkdir(filepath.Join(dir, "app/none"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	locked := filepath.Join(dir, "app/photos/3")
+	if err := os.Chmod(locked, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(locked, 0o755) })
+	d := sampleDrill(model.Check{Type: "files", Path: "app/photos/3", MinFiles: 100})
+	d.Loaded.Sample.Paths = append(d.Loaded.Sample.Paths, "app/none")
+	d.Loaded.Services = []model.Service{{Name: "app", Mounts: []model.Mount{{From: "app/none", To: "/none"}}, Ready: model.Probe{Exec: []string{"true"}}}}
+	src, err := source.New(model.SourceSpec{Type: "dir", Path: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	work := t.TempDir()
+	t.Cleanup(func() { _ = makeWritable(work) }) // the fake engine cannot
+	if res := (&Runner{Source: src, WorkDir: work, Engine: &fakeEngine{}}).Run(context.Background(), d); strings.Contains(res.Summary, "does not contain") || strings.Contains(res.Summary, "permission") {
+		t.Errorf("%+v", res)
+	}
+}
+
+func TestSampleSaysWhatIsTooLarge(t *testing.T) {
+	dir := library(t)
+	for i := range 3 {
+		write(t, dir, fmt.Sprintf("app/photos/huge%d.bin", i), strings.Repeat("x", 1_000_001))
+	}
+	res := runSample(t, dir, sampleDrill())
+	if res.Status != model.Pass || !strings.Contains(fmt.Sprint(res.Checks), "3 are larger than sample allows") {
+		t.Errorf("%+v", res)
+	}
+}
+
+// changing loses files between the listing and the restore, as when rsync is running.
+type changing struct {
+	source.Picker
+	model.Source
+	dir string
+}
+
+func (c changing) RestoreOnly(ctx context.Context, s model.Snapshot, dest string, paths []string) error {
+	if err := os.RemoveAll(filepath.Join(c.dir, "app/photos/7")); err != nil {
+		return err
+	}
+	return c.Picker.RestoreOnly(ctx, s, dest, paths)
+}
+
+func TestBackupThatChangesIsNotBlamed(t *testing.T) {
+	dir := library(t)
+	src, err := source.New(model.SourceSpec{Type: "dir", Path: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := (&Runner{Source: changing{src.(source.Picker), src, dir}, WorkDir: t.TempDir()}).Run(context.Background(), sampleDrill())
+	if res.Status != model.Error || !strings.Contains(res.Summary, "changed while") {
+		t.Errorf("%+v", res)
+	}
+}

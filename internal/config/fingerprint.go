@@ -15,11 +15,19 @@ import (
 func fingerprint(d *model.Drill) (string, error) {
 	sorted := func(list []string) []string { return slices.Sorted(slices.Values(list)) }
 	// Maps are written in key order, so the same drill always gives the same text.
-	text, err := json.Marshal([]any{
+	parts := []any{
 		d.Source.Type, source.WithoutPassword(d.Source.Repo), d.Source.Host, d.Source.Path, d.Source.DatedBy, d.MaxAge,
 		sorted(d.Source.Tags), sorted(d.Source.Include),
-		d.Source.Command, d.Source.TimeCommand, d.Loaded, d.SampleBytes > 0, d.Source.OlderThan,
-	})
+		d.Source.Command, d.Source.TimeCommand, d.Loaded,
+	}
+	// Added later. They only count when set, or an update would void every earlier result.
+	if d.SampleBytes > 0 {
+		parts = append(parts, "sample")
+	}
+	if d.Source.OlderThan > 0 {
+		parts = append(parts, "older_than", d.Source.OlderThan)
+	}
+	text, err := json.Marshal(parts)
 	if err != nil {
 		return "", err
 	}

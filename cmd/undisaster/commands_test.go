@@ -101,7 +101,7 @@ func TestTimeLimitAndOrder(t *testing.T) {
 	cfg, _ := folders(t, "", "a", "b", "c")
 	expect(t, 0, "", "run", "a", "-c", cfg)
 	expect(t, 0, "", "run", "c", "-c", cfg)
-	// b was never proven, then a is the oldest.
+	// b was never tried, then a is the oldest.
 	out := expect(t, 0, "", "run", "--jobs", "1", "-c", cfg)
 	if i, j, k := strings.Index(out, "b came back"), strings.Index(out, "a came back"), strings.Index(out, "c came back"); i < 0 || j < i || k < j {
 		t.Errorf("wrong order:\n%s", out)
@@ -158,4 +158,46 @@ func TestNotifyTestAndPing(t *testing.T) {
 	}
 	cfg, _ = folders(t, fmt.Sprintf("notify: [{webhook: %q}]\n", srv.URL+"/gone"), "one")
 	expect(t, 2, "", "notify-test", "-c", cfg)
+}
+
+func TestDrillThatNeverPassesDoesNotStarveOthers(t *testing.T) {
+	cfg, dir := folders(t, "", "bad", "good")
+	os.RemoveAll(filepath.Join(dir, "bad", "a.jpg"))
+	expect(t, 1, "", "run", "bad", "-c", cfg)
+	out := expect(t, 1, "good came back", "run", "--jobs", "1", "-c", cfg)
+	if strings.Index(out, "good came back") > strings.Index(out, "bad would not") {
+		t.Errorf("the drill that cannot pass went first again:\n%s", out)
+	}
+}
+
+// What another machine sent must not hide a failure here.
+func TestBadFileFromOthers(t *testing.T) {
+	cfg, dir := folders(t, "others: [in/*.json]\n", "one")
+	put(t, filepath.Join(dir, "in/nas.json"), "[{")
+	os.RemoveAll(filepath.Join(dir, "one", "a.jpg"))
+	page := filepath.Join(dir, "page.html")
+	expect(t, 1, "would not", "run", "-c", cfg, "--html", page)
+	expect(t, 1, "one: ", "status", "-c", cfg)
+	if data, _ := os.ReadFile(page); !bytes.Contains(data, []byte("nas")) || !bytes.Contains(data, []byte("cannot be used")) {
+		t.Error("the page does not name the machine")
+	}
+	only := filepath.Join(dir, "only.yaml")
+	put(t, only, "state_dir: state2\nothers: [in/*.json]\n")
+	expect(t, 2, "no drills to run", "run", "-c", only)
+}
+
+func TestCheckWithSample(t *testing.T) {
+	cfg, dir := folders(t, "", "one")
+	f, err := os.Create(filepath.Join(dir, "one/huge"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if err := f.Truncate(1 << 43); err != nil {
+		t.Skip("no such large files here")
+	}
+	expect(t, 2, "does not fit", "check", "-c", cfg)
+	data, _ := os.ReadFile(cfg)
+	put(t, cfg, strings.Replace(string(data), "max_age: 1h", "max_age: 1h, sample: 1m", 1))
+	expect(t, 0, "ok", "check", "-c", cfg)
 }

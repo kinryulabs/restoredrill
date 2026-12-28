@@ -30,9 +30,9 @@ func TestOthers(t *testing.T) {
 	put("nas.json", data)
 	all := []string{filepath.Join(dir, "*.json")}
 
-	got, err := Others(all, now)
-	if err != nil || len(got) != 2 || got[0].Drill.Name != "nas: photos" || got[0].Overdue || got[0].LastPass != got[0].Last || !got[1].Overdue {
-		t.Fatalf("%v %+v", err, got)
+	got := Others(all, now)
+	if len(got) != 2 || got[0].Drill.Name != "nas: photos" || got[0].Overdue || got[0].LastPass != got[0].Last || !got[1].Overdue {
+		t.Fatalf("%+v", got)
 	}
 	var page, text bytes.Buffer
 	if err := HTML(&page, got, now); err != nil || strings.Contains(page.String(), "<b>mail") || !strings.Contains(page.String(), "nas: photos") {
@@ -41,24 +41,41 @@ func TestOthers(t *testing.T) {
 	StatusText(&text, got, now)
 
 	// The machine has sent nothing since: what looked fine then no longer is.
-	if got, _ = Others(all, now.Add(10*24*time.Hour)); !got[0].Overdue {
+	if got = Others(all, now.Add(10*24*time.Hour)); !got[0].Overdue {
 		t.Error("a machine that went silent still counts as proven")
 	}
 	// Its clock was wrong.
-	if got, _ = Others(all, now.Add(-48*time.Hour)); !got[0].Overdue || got[0].LastPass != nil {
+	if got = Others(all, now.Add(-48*time.Hour)); !got[0].Overdue || got[0].LastPass != nil {
 		t.Error("a pass from the future counts")
 	}
 
-	put("nas.json", data[:len(data)/2])
-	if _, err := Others(all, now); err == nil {
-		t.Error("a file that was cut off is accepted")
+	// What cannot be used must neither pass for proven nor hide the rest.
+	put("ok.json", data)
+	for name, text := range map[string]string{"cut off": string(data[:len(data)/2]), "older version": `[{"drill":"x"}]`, "not JSON": "hello", "twice": `[{"drill":"x","every_seconds":1},{"drill":"x","every_seconds":1}]`} {
+		put("nas.json", []byte(text))
+		got := Others(all, now)
+		if len(got) != 3 || !got[0].Overdue || got[0].Problem == "" || got[1].Overdue {
+			t.Errorf("%s: %+v", name, got)
+		}
 	}
-	put("nas.json", []byte(`[{"drill":"x"}]`))
-	if _, err := Others(all, now); err == nil {
-		t.Error("a file without every_seconds is accepted")
-	}
-	if _, err := Others([]string{filepath.Join(dir, "absent.json")}, now); err == nil {
+	if got := Others([]string{filepath.Join(dir, "absent.json")}, now); len(got) != 1 || !got[0].Overdue {
 		t.Error("a missing file goes unnoticed")
+	}
+	if err := os.Mkdir(filepath.Join(dir, "more"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	put("more/ok.json", data)
+	page.Reset()
+	if err := Metrics(&page, Others([]string{filepath.Join(dir, "ok.json"), filepath.Join(dir, "more/*.json")}, now), now); err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	for _, line := range strings.Split(page.String(), "\n") {
+		name, _, _ := strings.Cut(line, "} ")
+		if strings.Contains(line, "{") && seen[name] {
+			t.Errorf("the same metric twice: %s", line)
+		}
+		seen[name] = true
 	}
 }
 

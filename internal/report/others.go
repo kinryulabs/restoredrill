@@ -6,7 +6,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 
@@ -40,32 +39,40 @@ const largestOther = 16 << 20
 
 // Others reads what other machines wrote with "status --json". Each file is named after
 // its machine. Whether a drill is overdue is judged again: a machine that stopped
-// sending files looked fine when it sent the last one.
-func Others(patterns []string, now time.Time) ([]State, error) {
-	var files []string
-	for _, p := range patterns {
-		found, err := filepath.Glob(p)
-		if err != nil {
-			return nil, fmt.Errorf("others: %q is not a valid pattern", p)
-		}
-		if len(found) == 0 {
-			return nil, fmt.Errorf("others: there is no file %s, so nothing is known about other machines", p)
-		}
-		files = append(files, found...)
-	}
-	slices.Sort(files)
+// sending files looked fine when it sent the last one. A file that cannot be used counts
+// as a machine of which nothing is proven, so that it hides none of the rest.
+func Others(patterns []string, now time.Time) []State {
 	var out []State
-	for _, file := range slices.Compact(files) {
-		rows, err := readRows(file)
-		if err != nil {
-			return nil, fmt.Errorf("others: %s: %w", file, err)
+	bad := func(name, why string) {
+		out = append(out, State{Drill: model.Drill{Name: name}, Overdue: true, Problem: why})
+	}
+	seen := map[string]bool{}
+	for _, p := range patterns {
+		files, err := filepath.Glob(p)
+		if err != nil || len(files) == 0 {
+			bad(p, "There is no such file from another machine.")
 		}
-		machine := strings.TrimSuffix(filepath.Base(file), filepath.Ext(file))
-		for _, r := range rows {
-			out = append(out, r.state(machine, now))
+		for _, file := range files {
+			if seen[file] {
+				continue
+			}
+			seen[file] = true
+			machine := strings.TrimSuffix(filepath.Base(file), filepath.Ext(file))
+			rows, err := readRows(file)
+			switch {
+			case err != nil:
+				bad(machine, "Its file cannot be used: "+err.Error()+".")
+			case seen["machine "+machine]:
+				bad(file, "Two files have this name. Give each machine its own.")
+			default:
+				seen["machine "+machine] = true
+				for _, r := range rows {
+					out = append(out, r.state(machine, now))
+				}
+			}
 		}
 	}
-	return out, nil
+	return out
 }
 
 func readRows(file string) ([]Row, error) {
@@ -82,7 +89,12 @@ func readRows(file string) ([]Row, error) {
 	if err := json.Unmarshal(data, &rows); err != nil || len(data) > largestOther {
 		return nil, fmt.Errorf(`it is not what "undisaster status --json" prints, or was cut off`)
 	}
+	names := map[string]bool{}
 	for _, r := range rows {
+		if names[r.Drill] {
+			return nil, fmt.Errorf("it holds the drill %q twice", clean(r.Drill))
+		}
+		names[r.Drill] = true
 		if r.Drill == "" || r.Every <= 0 || (r.Last != nil && !known(r.Last.Status)) {
 			return nil, fmt.Errorf(`it is not what this version of "undisaster status --json" prints`)
 		}

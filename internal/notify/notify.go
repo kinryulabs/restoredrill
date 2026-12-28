@@ -217,7 +217,7 @@ func ntfy(ctx context.Context, n model.Notify, r model.Result) error {
 		}
 		headers["Authorization"] = "Bearer " + token
 	}
-	return post(ctx, n.Ntfy, []byte(message(r)), headers)
+	return post(ctx, n.Ntfy, []byte(noLinks(message(r))), headers)
 }
 
 func title(r model.Result) string {

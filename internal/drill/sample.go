@@ -27,7 +27,7 @@ const (
 	// 96 times in 100. More files would mostly cost time.
 	sampleFiles = 1000
 	// What is always restored is named one by one to the source.
-	maxNamed      = 20_000
+	maxNamed      = 2000    // restic compares every file with every name
 	maxNamedBytes = 1 << 20 // the system limits a command line to about 2 MB
 )
 
@@ -46,6 +46,7 @@ type sampling struct {
 	inside     string   // below this folder, everything is already named
 	size       int64    // of what is restored
 	pickable   int64
+	tooLarge   int64 // files that no sample of this size can ever open
 	rest       struct{ files, bytes int64 }
 	picked     []source.Entry
 
@@ -96,6 +97,9 @@ func (s *sampling) add(e source.Entry) error {
 	}
 	switch in, above := s.place(e.Path); {
 	case above && e.Type == "dir":
+		if slices.Contains(s.folders, e.Path) {
+			return s.write(e) // nothing brings an empty one along
+		}
 		return nil // comes along with what is in it
 	case in && !s.keep[path.Base(e.Path)] && e.Type == "dir":
 		return s.write(e)
@@ -141,6 +145,9 @@ func (s *sampling) offer(e source.Entry) error {
 	s.rest.bytes += e.Size
 	if slices.ContainsFunc(s.listed, func(f string) bool { return f == "." || strings.HasPrefix(e.Path, f+"/") }) {
 		return s.write(e)
+	}
+	if e.Size > s.limit {
+		s.tooLarge++
 	}
 	if e.Size > 0 && e.Size <= s.limit && !strings.ContainsRune(e.Path, '\uFFFD') {
 		s.pickable++
@@ -204,7 +211,7 @@ func (s *sampling) standIns(ctx context.Context, dir string) (*unopened, error) 
 		return nil, err
 	}
 	defer root.Close()
-	u := &unopened{ids: map[fileID]struct{}{}}
+	u := &unopened{ids: map[fileID]struct{}{}, locked: map[string]fs.FileMode{}}
 	in := bufio.NewReaderSize(f, 1<<20)
 	for n := 0; ; n++ {
 		if n%1024 == 0 && ctx.Err() != nil {
@@ -212,7 +219,7 @@ func (s *sampling) standIns(ctx context.Context, dir string) (*unopened, error) 
 		}
 		size, err := binary.ReadVarint(in)
 		if err == io.EOF {
-			return u, nil
+			return u, u.relock(root)
 		}
 		date, err1 := binary.ReadVarint(in)
 		length, err2 := binary.ReadUvarint(in)
@@ -231,13 +238,16 @@ func (s *sampling) standIns(ctx context.Context, dir string) (*unopened, error) 
 
 func (u *unopened) standIn(root *os.Root, name string, size int64, date time.Time) error {
 	if size < 0 {
-		return root.MkdirAll(name, 0o755)
+		return u.mkdir(root, name)
 	}
-	f, err := root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	f, err := create(root, name)
 	if errors.Is(err, fs.ErrNotExist) {
-		if err = root.MkdirAll(filepath.Dir(name), 0o755); err == nil {
-			f, err = root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+		if err = u.mkdir(root, filepath.Dir(name)); err == nil {
+			f, err = create(root, name)
 		}
+	}
+	if errors.Is(err, fs.ErrPermission) && u.unlock(root, filepath.Dir(name)) {
+		f, err = create(root, name)
 	}
 	if errors.Is(err, fs.ErrExist) {
 		return nil // it is in the sample
@@ -261,10 +271,50 @@ func (u *unopened) standIn(root *os.Root, name string, size int64, date time.Tim
 	return root.Chtimes(name, date, date)
 }
 
+func create(root *os.Root, name string) (*os.File, error) {
+	return root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+}
+
+func (u *unopened) mkdir(root *os.Root, name string) error {
+	err := root.MkdirAll(name, 0o755)
+	// The deepest folder that is there is the one that may be read-only.
+	for up := filepath.Dir(name); errors.Is(err, fs.ErrPermission); up = filepath.Dir(up) {
+		if info, statErr := root.Lstat(up); statErr == nil && info.IsDir() {
+			if !u.unlock(root, up) {
+				return err
+			}
+			return root.MkdirAll(name, 0o755)
+		}
+		if up == "." {
+			return err
+		}
+	}
+	return err
+}
+
+// unlock lets files be put into a folder that was backed up read-only, until relock.
+func (u *unopened) unlock(root *os.Root, dir string) bool {
+	info, err := root.Lstat(dir)
+	if _, done := u.locked[dir]; done || err != nil || !info.IsDir() || root.Chmod(dir, info.Mode().Perm()|0o700) != nil {
+		return false
+	}
+	u.locked[dir] = info.Mode()
+	return true
+}
+
+func (u *unopened) relock(root *os.Root) error {
+	var errs []error
+	for dir, mode := range u.locked {
+		errs = append(errs, root.Chmod(dir, mode&(fs.ModePerm|fs.ModeSetuid|fs.ModeSetgid|fs.ModeSticky)))
+	}
+	return errors.Join(errs...)
+}
+
 // unopened knows the files of which only name, size and date are known.
 type unopened struct {
 	ids          map[fileID]struct{}
 	files, bytes int64
+	locked       map[string]fs.FileMode // read-only folders, with the mode to put back
 }
 
 type fileID struct{ dev, ino uint64 }
