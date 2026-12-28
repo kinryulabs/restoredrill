@@ -1,0 +1,159 @@
+name: jellyfin
+description: Jellyfin 10.11 or newer in its official image. Proves that the server starts, and that its accounts, libraries, what people watched, and pictures come back. Can check the films and music too.
+vars:
+  config: {help: "Jellyfin's folder inside the backup; the one mounted at /config, which holds config, data and metadata", required: true}
+  version: {help: "Jellyfin version; must match the live server, never older", default: "12.4"}
+  media: {help: "the folder with your films and music inside the backup; empty if they are not in it, and then they are not checked", default: ""}
+  media_path: {help: "where Jellyfin sees that folder, such as /media", default: /media}
+  min_users: {help: "fewest accounts you would expect", default: "1"}
+  min_items: {help: "fewest films, episodes, songs, books and photos you would expect in the libraries, all together", default: "1"}
+  used_within: {help: "someone used the server at most this long before the backup; empty to skip", default: "30d"}
+  max_missing: {help: "pictures, and again films and songs, that may be missing or have the wrong size", default: "0"}
+  max_cut_off: {help: "pictures that may be cut off or scrambled, if some are like that on the live server too", default: "0"}
+services:
+  # Readies the throwaway copy before Jellyfin starts: adds a key to ask it questions with.
+  - name: tools
+    image: docker.io/library/python:3.14.11-alpine
+    mounts:
+      - {from: "${config}", to: /config}
+    command:
+      - python3
+      - -I
+      - -c
+      - |
+        import os, sqlite3, time
+        # Without this file Jellyfin listens at its normal port, on all addresses, without a certificate.
+        try: os.remove("/config/config/network.xml")
+        except OSError: pass
+        try:
+            # rw: a missing database must not be created here.
+            with sqlite3.connect("file:/config/data/jellyfin.db?mode=rw", uri=True) as db:
+                now = time.strftime("%Y-%m-%d %H:%M:%S")
+                db.execute("INSERT INTO ApiKeys (DateCreated, DateLastActivity, Name, AccessToken) VALUES (?, ?, 'undisaster', 'undisaster')", (now, now))
+            db.close()
+        except sqlite3.Error:
+            pass # the checks below say what is wrong
+        open("/tmp/ready", "w").close()
+        while True: time.sleep(3600)
+    ready:
+      exec: [test, -f, /tmp/ready]
+  - name: jellyfin
+    image: "docker.io/jellyfin/jellyfin:${version}"
+    mounts:
+      - {from: "${config}", to: /config}
+    ready:
+      # While it only shows its start-up page, it says "Degraded".
+      http: {url: "http://jellyfin:8096/health", contains: Healthy}
+      timeout: 15m # a newer version first brings the database up to date
+checks:
+  - type: files
+    name: Jellyfin's settings are in the backup
+    path: "${config}/config/system.xml"
+    min_bytes: 1
+  - type: sqlite
+    name: The database is undamaged and has user accounts
+    path: "${config}/data/jellyfin.db"
+    query: SELECT count(*) FROM Users
+    min: "${min_users}"
+  - type: sqlite
+    name: The libraries have films, episodes, songs, books or photos in them
+    path: "${config}/data/jellyfin.db"
+    query: >-
+      SELECT count(*) FROM BaseItems WHERE MediaType IN ('Video', 'Audio', 'Book', 'Photo')
+      AND NOT IsFolder AND NOT IsVirtualItem AND ExtraType IS NULL
+    min: "${min_items}"
+  - type: sqlite
+    name: Jellyfin was in use shortly before the backup
+    path: "${config}/data/jellyfin.db"
+    query: >-
+      SELECT max(t) || 'Z' FROM (SELECT max(LastActivityDate) AS t FROM Users
+      UNION ALL SELECT max(DateLastActivity) FROM Devices UNION ALL SELECT max(LastPlayedDate) FROM UserData)
+    newest: "${used_within}" # stored in UTC without saying so
+  - type: files_match
+    name: The settings of every library are there
+    path: "${config}/data/jellyfin.db"
+    query: SELECT Path || '/options.xml' FROM BaseItems WHERE Type LIKE '%.CollectionFolder' AND Path LIKE '/config/%'
+    root: "${config}"
+    strip_prefix: /config/
+  - type: files_match
+    name: Every poster and other picture that Jellyfin keeps is there
+    path: "${config}/data/jellyfin.db"
+    # The others lie beside the films, or are made again when needed.
+    query: >-
+      SELECT replace(Path, '%MetadataPath%', '/config/metadata') FROM BaseItemImageInfos
+      WHERE Path LIKE '/config/metadata/%' OR Path LIKE '\%MetadataPath\%/%' ESCAPE '\'
+      UNION SELECT Path FROM ImageInfos WHERE Path LIKE '/config/%'
+    root: "${config}"
+    strip_prefix: /config/
+    min: 0
+    max_missing: "${max_missing}"
+  - type: files_match
+    name: Every film, episode and song is there in full, if the drill was told where they are
+    path: "${config}/data/jellyfin.db"
+    query: >-
+      SELECT Path, nullif(Size, 0) FROM BaseItems WHERE '${media}' <> '' AND NOT IsFolder AND NOT IsVirtualItem
+      AND MediaType IN ('Video', 'Audio', 'Book', 'Photo') AND substr(Path, 1, length('${media_path}') + 1) = '${media_path}/'
+    root: "./${media}" # an empty path is refused
+    strip_prefix: "${media_path}/"
+    min: 0
+    max_missing: "${max_missing}"
+  - type: exec
+    name: No picture is cut off or scrambled
+    service: tools
+    show: true
+    command:
+      - python3
+      - -I
+      - -c
+      - |
+        import os, re, sys
+        def cut(path):
+            with open(path, "rb") as f: data = f.read()
+            if data.startswith(b"\x89PNG"): return b"IEND" not in data[-70000:]
+            if data.startswith(b"RIFF"): return int.from_bytes(data[4:8], "little") + 8 > len(data)
+            if data.startswith(b"\xff\xd8\xff"):
+                # The end must come after the start of the last picture: the first can be a preview.
+                starts = [m.start() for m in re.finditer(rb"\xff\xda\x00[\x08\x0a\x0c\x0e][\x01-\x04]", data)]
+                return data.find(b"\xff\xd9", starts[-1] if starts else 0) < 0
+            # Other known kinds, and text such as SVG, are left alone.
+            if data[4:8] == b"ftyp" or data.startswith((b"GIF8", b"BM", b"II*", b"MM\x00")): return False
+            return not data or any(c < 9 for c in data[:12] + data[-1000:])
+        bad = []
+        for folder, _, names in os.walk("/config/metadata"):
+            for name in names:
+                path = os.path.join(folder, name)
+                if name.lower().endswith((".jpg", ".jpeg", ".png", ".webp")) and os.path.isfile(path) and cut(path):
+                    bad.append(path[len("/config/"):])
+        if len(bad) > int(sys.argv[1]):
+            print("\n".join(bad))
+            sys.exit(1)
+      - "${max_cut_off}"
+  - type: http
+    name: Jellyfin runs, and does not ask to be set up anew
+    http: {url: "http://jellyfin:8096/System/Info/Public", contains: '"StartupWizardCompleted":true'}
+  - type: exec
+    name: Jellyfin shows its accounts and what is in the libraries
+    service: tools
+    show: true
+    command:
+      - python3
+      - -I
+      - -c
+      - |
+        import json, sys, urllib.error, urllib.request
+        def stop(code, why): print(why); sys.exit(code)
+        def ask(path):
+            try:
+                r = urllib.request.Request("http://jellyfin:8096/" + path, headers={"Authorization": 'MediaBrowser Token="undisaster"'})
+                with urllib.request.urlopen(r, timeout=120) as answer: return json.load(answer)
+            except urllib.error.HTTPError as e:
+                if e.code in (401, 403): stop(126, "Jellyfin did not accept the key made for this drill")
+                stop(1, f"Jellyfin answered with HTTP status {e.code}")
+            except Exception:
+                stop(1, "Jellyfin did not answer")
+        users = len(ask("Users"))
+        if users < int(sys.argv[1]): stop(1, f"it shows {users} accounts, and at least {sys.argv[1]} were expected")
+        items = ask("Items?recursive=true&limit=1&enableTotalRecordCount=true&mediaTypes=Video,Audio,Book,Photo")["TotalRecordCount"]
+        if items < int(sys.argv[2]): stop(1, f"it shows {items} films, songs and the like, and at least {sys.argv[2]} were expected")
+      - "${min_users}"
+      - "${min_items}"
