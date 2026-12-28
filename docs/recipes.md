@@ -267,7 +267,7 @@ Checks that the history is undamaged and recent; that the files in `.storage` wi
 - An automation counts as lost if it last worked according to the history, and is gone after the restore. If your history leaves out automations, this is not noticed.
 - A missing integration that is only set up in `configuration.yaml` is noticed if one of its entities still worked when the backup was made.
 - If it reports an integration that you deleted from `custom_components` long ago, remove its entry on the live server, or raise `max_missing`.
-- The live server's port, address and certificate, under `http`, are taken out of the throwaway copy.
+- The live server's port, address and certificate, under `http`, are taken out of the throwaway copy, also in packages and included files.
 - Not checked: folders outside `/config`, such as `/media` and `/ssl`, and add-ons, which only exist in Home Assistant OS.
 
 ### mongodb
