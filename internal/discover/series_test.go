@@ -86,8 +86,6 @@ func TestImmichPattern(t *testing.T) {
 }
 
 func TestMongoPatternCrossesFolders(t *testing.T) {
-	got, _ := tree{"d/shop-2026-06-08.archive": "x", "d/shop-x/y.archive": "x"}.propose(t, true, 0, "/d")
-	_ = got
 	s := tree{"d/shop-2026-06-08.archive": "x", "d/shop-x/y.archive": "x"}.scan(t, true, 1)
 	for _, d := range s.sorted() {
 		if d.newest.Path == "d/shop-2026-06-08.archive" {
