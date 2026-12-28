@@ -10,7 +10,8 @@ vars:
   min_pages: {help: "fewest pages you would expect, without drafts and the recycle bin", default: "1"}
   used_within: {help: "someone logged in or changed something at most this long before the backup; empty to skip", default: "30d"}
   max_missing: {help: "images, and again attachments, that may be missing", default: "0"}
-  max_cut_off: {help: "images, PDF and office files that may lack their end, if some are like that on the live server too", default: "0"}
+  max_cut_off: {help: "images, PDF and office files that may be cut off or scrambled, if some are like that on the live server too", default: "0"}
+  max_damaged: {help: "percent of images, PDFs and the like that may hold something else than their name says; many more point to ransomware or a failing disk", default: "5"}
   dump_age: {help: "the dump was written at most this long before the backup; empty to skip", default: "2d"}
 services:
   - name: database
@@ -60,6 +61,7 @@ checks:
   - type: file_types
     name: Images, PDFs and the like hold what their names say
     path: "${data}/www"
+    max_damaged: "${max_damaged}"
   - type: files
     name: The dump was written shortly before the backup
     path: "${dump}"
@@ -172,11 +174,11 @@ checks:
             $last = preg_match_all('/\xff\xda\x00[\x08\x0a\x0c\x0e][\x01-\x04]/', $all, $m, PREG_OFFSET_CAPTURE) ? end($m[0])[1] : 0;
             return strpos($all, "\xff\xd9", $last) === false;
           }
-          // Attachments are called something-pdf, so the check of names above passes them over.
-          // Text and other known kinds are left alone: they were called that on the live server too.
-          // An office file with a password starts like an old one.
+          // Attachments are called something-pdf. Text and other known kinds are left alone: they were
+          // called that on the live server too. An office file with a password starts like an old one.
           if (preg_match('/^(?:....ftyp|GIF8|BM|II\*|MM\x00|\xd0\xcf\x11\xe0|Rar!|7z|\x1f\x8b)/s', $head)) return false;
-          return $size == 0 || preg_match('/-(pdf|png|jpe?g|webp|zip|docx|xlsx|pptx|odt|ods|odp|epub)$/i', $file) && preg_match('/[\x00-\x08]/', $head . substr($tail, 0, 1000));
+          return preg_match('/[-.](pdf|png|jpe?g|webp|zip|docx|xlsx|pptx|odt|ods|odp|epub)$/i', $file)
+            && ($size == 0 || preg_match('/[\x00-\x08]/', $head . substr($tail, 0, 1000)));
         }
         $bad = [];
         foreach (["files", "uploads", "images"] as $folder) {

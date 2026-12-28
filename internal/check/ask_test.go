@@ -63,6 +63,12 @@ func TestLostAnswers(t *testing.T) {
 			}
 			return hang(ctx)
 		}, model.Pass, "All 2 files", 2},
+		{"connection breaks once", list, func(_ context.Context, n int, mark string, w io.Writer) error {
+			if n > 1 {
+				return good(mark, w)
+			}
+			return fmt.Errorf("%w: ERROR 2026 (HY000): TLS/SSL error: Broken pipe (32)", exitError(1))
+		}, model.Pass, "All 2 files", 2},
 		{"hangs always", list, func(ctx context.Context, _ int, _ string, _ io.Writer) error { return hang(ctx) }, model.Error, "no complete answer", 3},
 		{"complete, and then an odd end", list, func(_ context.Context, _ int, mark string, w io.Writer) error {
 			return errors.Join(good(mark, w), errors.New("connection lost"))

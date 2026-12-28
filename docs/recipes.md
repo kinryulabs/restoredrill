@@ -128,6 +128,23 @@ vars:
 - Best with Forgejo stopped. Otherwise dump and copy at a quiet time, or raise `max_branches_off` a little: a push in between counts as a branch that disagrees.
 - `app.ini` still names your live database. The drill replaces those settings by its own.
 
+### gitea
+
+```yaml
+recipe: gitea
+vars:
+  data: srv/gitea        # mounted at /data; holds git and gitea
+  version: 28.5.0
+```
+
+Checks the same as `forgejo`, and also that every repository on disk is known to the database, and that Gitea lists the repositories for an administrator.
+
+- For the default SQLite database and the normal image only, not the rootless one, whose folders are laid out differently.
+- Stopping Gitea during the backup is safest. If you copy the folder while it runs, include `gitea.db-wal` or `gitea.db-journal` when there is one: changes are in there. For a backup made while people push, raise `max_branches_off` a little.
+- If the drill reports branches that disagree although nobody pushed, run "Sync missed branches from git data to databases" under *Site administration*. If it reports a repository that is not in the database, look for it there under "Unadopted Repositories", and adopt or delete it.
+- `git fsck` reads every object. With many large repositories, raise `timeout` in the drill.
+- Not checked: avatars, the files and logs of Actions, and storage moved elsewhere in `app.ini`, such as S3. For attachments, LFS files or packages kept elsewhere the check fails.
+
 ### paperless
 
 ```yaml
@@ -161,6 +178,89 @@ vars:
 
 - Stopping Paperless during the backup is safest. If you copy the folder while it runs and there is a `db.sqlite3-wal`, include it.
 - MariaDB is not covered.
+
+### bookstack
+
+```yaml
+recipe: bookstack
+vars:
+  data: srv/bookstack        # mounted at /config; holds www
+  dump: srv/bookstack/dump-*.sql
+  version: 26.12.1
+  image: docker.io/library/mariadb:11.8.10
+```
+
+Checks that the dump loads, is recent and holds accounts and pages; that every image and attachment the database lists is on disk, and not cut off; and that BookStack starts and opens its newest page.
+
+- For the linuxserver.io image and BookStack 25.11 or newer. Make the dump with `mariadb-dump` or `mysqldump`, with `--single-transaction`.
+- With `STORAGE_TYPE` set to `local_secure` or `local_secure_restricted`, set `images` to `www/images`. For files kept in S3 the check fails.
+- BookStack does not store file sizes. A cut-off file is noticed if it is a JPEG, PNG or WebP image, a PDF, or a zip or office file. Smaller copies of images may be missing, as BookStack makes them again.
+- `used_within` looks at the last login or change. Raise it for a wiki that is rarely used.
+- Keep `APP_KEY` too. It is often only in your compose file, and the drill cannot check it. Without it, people who log in with a second factor have to set that up again.
+
+### wordpress
+
+```yaml
+recipe: wordpress
+vars:
+  html: srv/blog/html        # holds wp-config.php and wp-content
+  dump: srv/blog/dump-*.sql
+  version: 7.2.0             # or with the PHP version: 7.2.0-php8.3
+  image: docker.io/library/mariadb:11.8.10
+  table_prefix: wp_
+```
+
+Checks that the dump loads, is recent and holds accounts and published pages; that every upload is on disk, with the other sizes of each image, and not cut off; that the theme and all active plugins are in the backup; and that the front page and the newest page open.
+
+- `html` can be the whole folder, or only `wp-config.php`, `.htaccess` and `wp-content`. Program files that are missing come from the image.
+- `wp-config.php` is not edited. The drill defines its own database in a file that PHP runs first. It also deletes `object-cache.php` and `advanced-cache.php` from the throwaway copy: they need a cache server, or answer with saved pages.
+- The site is asked for under its own address, as if through a proxy. Nothing leaves the drill's network.
+- `used_within` looks at the last time WordPress checked for updates, which visits set off twice a day, and at the last post or comment.
+- If the drill reports files that are also missing or broken on the live server, raise `max_missing` or `max_cut_off`.
+- Plugins that shrink images do not tell WordPress the new size. So a cut-off image or PDF is recognised by its missing end, and only other files by their size.
+- Not checked: the tables and files of single plugins, the other sites of a multisite network, and folders moved with `WP_CONTENT_DIR` or `UPLOADS`. If uploads are kept elsewhere, such as in S3, the check fails.
+
+### jellyfin
+
+```yaml
+recipe: jellyfin
+vars:
+  config: srv/jellyfin/config    # mounted at /config; holds config, data and metadata
+  version: 12.4
+  media: srv/media               # leave out if your films are not in this backup
+  media_path: /media             # where Jellyfin sees that folder
+```
+
+Checks that the database is undamaged, has accounts and library items, and was in use shortly before the backup; that the libraries' settings and the pictures Jellyfin keeps are there; and that Jellyfin starts and shows its accounts and items. With `media`, also that every film, episode and song is there with the right size.
+
+- For the official image and Jellyfin 10.11 or newer, which keeps everything in `jellyfin.db`. The linuxserver.io image lays out its folders differently.
+- Stopping Jellyfin during the backup is safest. If you copy the folder while it runs, include `jellyfin.db-wal`: the newest changes are in there. A few lost hours are not noticed.
+- **Without `media`, nothing is said about the films and songs themselves.** The database, with what everybody watched, does come back without them.
+- Jellyfin can fetch most pictures again. If you leave out `metadata` on purpose, raise `max_missing`.
+- `config/network.xml` is deleted from the throwaway copy, as the live server's address and certificate are of no use in a drill.
+- Films and songs are compared by size only, not opened.
+- Not checked: plugins, subtitles and preview images for seeking.
+
+### homeassistant
+
+```yaml
+recipe: homeassistant
+vars:
+  config: srv/homeassistant    # mounted at /config; holds configuration.yaml and .storage
+  version: 2026.12.3
+  min_entities: "50"
+```
+
+Checks that the history is undamaged and recent; that the files in `.storage` with accounts, devices and integrations are there and whole; that Home Assistant starts with its own settings and not in recovery mode; that no automation, script or scene got lost; and that integrations added by hand, as with HACS, are in the backup.
+
+- For the container image and the default SQLite history. Not for the `.tar` files that Home Assistant's own backup writes, and not for a history kept in MariaDB or PostgreSQL.
+- `.storage` starts with a dot. Backup jobs that copy `*` leave it out, and with it every account and device.
+- Stopping Home Assistant during the backup is safest. If you copy the folder while it runs, include `home-assistant_v2.db-wal`: the newest history is in there. Without it, the drill only fails if more than `used_within` is lost.
+- The restored copy cannot reach your devices, so they show up as unavailable. That is expected and not a failure.
+- An automation counts as lost if it last worked according to the history, and is gone after the restore. If your history leaves out automations, this is not noticed.
+- If it reports an integration that you deleted from `custom_components` long ago, remove its entry on the live server, or raise `max_missing`.
+- The live server's port, address and certificate, under `http`, are taken out of the throwaway copy.
+- Not checked: folders outside `/config`, such as `/media` and `/ssl`, and add-ons, which only exist in Home Assistant OS.
 
 ### mongodb
 

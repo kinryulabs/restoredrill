@@ -193,6 +193,9 @@ func sqlCheck(ctx context.Context, env *model.Env, c model.Check) verdict {
 	return judge(c, env.Snapshot.Time, rows)
 }
 
+// lostContact now and then happens to MariaDB's client on a busy machine.
+var lostContact = regexp.MustCompile(`(?i)broken pipe|connection reset|lost connection|server closed|gone away|ERROR 20(06|13|26)`)
+
 var queryProblems = []struct {
 	match *regexp.Regexp
 	say   string
@@ -202,8 +205,9 @@ var queryProblems = []struct {
 	{regexp.MustCompile(`(?i)syntax`), "The query in the recipe is not valid for this database."},
 	{regexp.MustCompile(`(?i)permission denied|command denied`), "The database user in the recipe is not allowed to run the query."},
 	{regexp.MustCompile(`(?i)unknown database|database .* does not exist`), "The database named in the recipe does not exist, so the query could not be run."},
+	{lostContact, "The connection to the database broke, so the query could not be run."},
 	{regexp.MustCompile(`(?i)password|authentication|access denied|role .* does not exist`), "The database refused the login in the recipe, so the query could not be run."},
-	{regexp.MustCompile(`(?i)connect|server closed|gone away`), "The database could not be reached, so the query could not be run."},
+	{regexp.MustCompile(`(?i)connect`), "The database could not be reached, so the query could not be run."},
 }
 
 // queryFailed words an error without quoting it: database errors can repeat row
@@ -239,7 +243,9 @@ func queryFailed(ctx context.Context, env *model.Env, service string, err error)
 	}
 	for _, p := range queryProblems {
 		if p.match.MatchString(err.Error()) {
-			return unproven("%s", p.say)
+			v := unproven("%s", p.say)
+			v.again = p.match == lostContact
+			return v
 		}
 	}
 	return unproven("The database reported an error, so the query gave no answer.")
