@@ -81,7 +81,8 @@ checks:
   - type: sql
     name: The database has Immich's tables in it
     service: database
-    query: SELECT count(*) FROM pg_catalog.pg_tables WHERE tablename = 'asset'
+    # Before version 1.136 it was called assets. The queries below then end in an error.
+    query: SELECT count(*) FROM pg_catalog.pg_tables WHERE tablename IN ('asset', 'assets')
     min: 1
   - type: sql
     name: The user accounts are there
@@ -99,9 +100,10 @@ checks:
     # Files in the trash are still on disk. Those with status deleted are being removed.
     # External libraries are somewhere else. The videos in the motion photos of Android
     # phones are taken out of the photos, and can be again. The database holds full paths,
-    # which start with the folder the live server used.
+    # which start with the folder the live server used, or with upload/ if they are very old.
     query: >-
       SELECT CASE WHEN starts_with(a."originalPath", m.folder) THEN substr(a."originalPath", length(m.folder) + 1)
+      WHEN starts_with(a."originalPath", 'upload/') THEN substr(a."originalPath", 8)
       ELSE a."originalPath" END, e."fileSizeInByte"
       FROM asset a
       LEFT JOIN asset_exif e ON e."assetId" = a.id
@@ -126,7 +128,7 @@ checks:
       - |
         export PGHOST=database PGUSER=postgres PGDATABASE="$DB_DATABASE_NAME"
         psql -XAtq --set=ON_ERROR_STOP=1 > /tmp/sums <<'END' || exit 126 # nothing was tested
-        SELECT encode(checksum, 'hex') || '  ' || "originalPath" FROM asset
+        SELECT encode(checksum, 'hex') || '  ' || regexp_replace("originalPath", '^(/usr/src/app/)?upload/', '/data/') FROM asset
         WHERE NOT "isExternal" AND NOT "isOffline" AND status <> 'deleted' AND "originalPath" NOT LIKE '%/encoded-video/%-MP.mp4'
         END
         # In a sample, files with the sticky bit were not restored but only looked up.
