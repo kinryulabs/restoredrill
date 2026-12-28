@@ -146,7 +146,7 @@ During a drill your data exists a second time, unencrypted, in `work_dir`. Put t
 
 ## Limits
 
-- Young software. Every built-in recipe was tested against the real app, with good backups and with ones broken on purpose, on rootless podman. With Docker, a database and a web server are tested on every change, but not every recipe. **Rootful podman has not been tested yet.** Reports are welcome.
+- Young software. Every built-in recipe was tested against the real app, with good backups and with ones broken on purpose, on rootless podman. With Docker, and with podman run by root, a database and a web server are tested on every change, but not every recipe. Reports are welcome.
 - A pass proves what the recipe checks and nothing more.
 - Each container gets at most 2 GB of memory, unless the recipe says otherwise.
 - A plain folder has no backup date, so its newest file stands in for it. See [`dated_by`](docs/sources.md#dir).
