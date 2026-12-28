@@ -118,6 +118,7 @@ func TestPostgresData(t *testing.T) {
 	unlisted("unlisted-table-cut-off", "truncate -s 819200 "+orders)
 	unlisted("unlisted-table-emptied", ": > "+orders)
 	unlisted("unlisted-table-damaged", "head -c 8192 /dev/urandom | dd of="+orders+" bs=8192 seek=20 conv=notrunc 2>/dev/null")
+	unlisted("unlisted-table-zeroed-inside", "dd if=/dev/zero of="+orders+" bs=8192 seek=20 count=3 conv=notrunc 2>/dev/null")
 	unlisted("unlisted-index-lost", "rm "+index)
 	unlisted("unlisted-index-cut-off", "truncate -s 81920 "+index)
 	unlisted("unlisted-long-text-cut-off", "truncate -s 8192 "+letters)
@@ -157,6 +158,9 @@ END
 	l.stop(db.name)
 	l.asRoot(`cp -a "$1" data`, volume)
 	l.backup("copy-while-stopped")
+	broken("copy-while-stopped-table-zeroed-inside", "dd if=/dev/zero of="+orders+" bs=8192 seek=20 count=3 conv=notrunc 2>/dev/null")
+	// As a crash leaves them, while a table grows.
+	broken("copy-while-stopped-unused-pages", "truncate -s +40960 "+orders)
 	l.asRoot("rm -r data")
 
 	run := func(name, tag string, want model.Status, vars map[string]string, says ...string) {
@@ -169,6 +173,7 @@ END
 	run("healthy-unlisted", "unlisted", model.Pass, nil)
 	run("healthy-by-hand", "by-hand", model.Pass, map[string]string{"min": "20300"})
 	run("healthy-copy-while-stopped", "copy-while-stopped", model.Pass, nil)
+	run("healthy-unused-pages", "copy-while-stopped-unused-pages", model.Pass, nil)
 	run("healthy-snapshot", "copy-while-running", model.Pass, map[string]string{"snapshot": "yes"})
 	run("by-hand-table-lost", "by-hand-table-lost", model.Fail, map[string]string{"min": "1"}, whole, "public.orders has lost its file")
 	run("wal-left-out", "wal-left-out", model.Fail, nil, recovers, "WAL it needs is missing")
@@ -185,6 +190,8 @@ END
 	run("unlisted-table-cut-off", "unlisted-table-cut-off", model.Fail, map[string]string{"min": "1"}, whole, "public.orders has lost rows")
 	run("unlisted-table-emptied", "unlisted-table-emptied", model.Fail, nil, whole, "public.orders has lost rows")
 	run("unlisted-table-damaged", "unlisted-table-damaged", model.Fail, nil, whole, "public.orders")
+	run("unlisted-table-zeroed-inside", "unlisted-table-zeroed-inside", model.Fail, map[string]string{"min": "1"}, whole, "public.orders has lost rows")
+	run("copy-while-stopped-table-zeroed-inside", "copy-while-stopped-table-zeroed-inside", model.Fail, map[string]string{"min": "1"}, whole, "public.orders has lost rows")
 	run("unlisted-index-lost", "unlisted-index-lost", model.Fail, nil, whole, "public.orders_pkey")
 	run("unlisted-index-cut-off", "unlisted-index-cut-off", model.Fail, nil, whole, "public.orders_pkey")
 	run("unlisted-long-text-cut-off", "unlisted-long-text-cut-off", model.Fail, nil, whole, "public.letters")
@@ -249,6 +256,7 @@ func testPostgresDataHoles(t *testing.T, image string) {
 	}
 	broken("table-lost", "rm "+customers)
 	broken("table-cut-off", "truncate -s 16384 "+customers)
+	broken("table-zeroed-inside", "dd if=/dev/zero of="+customers+" bs=8192 seek=3 count=2 conv=notrunc 2>/dev/null")
 	broken("table-without-index-lost", "rm "+lines)
 	broken("table-without-index-cut-off", "truncate -s 16384 "+lines)
 	// Much is new since the copy.
@@ -269,6 +277,7 @@ func testPostgresDataHoles(t *testing.T, image string) {
 	run("healthy-much-new", model.Pass)
 	run("table-lost", model.Fail, "No table or index is damaged", "public.customers has lost its file")
 	run("table-cut-off", model.Fail, "No table or index is damaged", "public.customers has lost rows")
+	run("table-zeroed-inside", model.Fail, "No table or index is damaged", "public.customers has lost rows")
 	run("table-without-index-lost", model.Fail, "No table or index is damaged", "public.lines has lost its file")
 	run("table-without-index-cut-off", model.Error, "public.lines has empty pages in it")
 }
