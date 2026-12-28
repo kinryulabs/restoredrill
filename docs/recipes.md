@@ -87,7 +87,7 @@ vars:
 
 Checks that the dump loads with its extensions, is recent and holds accounts; that every original the database lists is on disk with the right size and the checksum Immich stored for it; and that the server starts and finds its administrator.
 
-- Immich writes a dump into `backups` every night by itself, and the example uses those. One made with `pg_dump` or `pg_dumpall` works too. If your `DB_DATABASE_NAME` is not `immich`, set `database` for one made with `pg_dumpall`.
+- Immich writes a dump into `backups` every night by itself, and the example uses those. One made with `pg_dump` or `pg_dumpall` works too. If your `DB_DATABASE_NAME` is not `immich`, set `database` for one made with `pg_dumpall`. Before version 2.5, Immich made its own that way.
 - For Immich 1.136 or newer. If the drill says that Immich did not start, look at `postgres` first: Immich stops when the VectorChord version in it is too old or too new.
 - Back up the dump first and the files after it, or both at a quiet time. A photo deleted for good in between counts as missing: raise `max_missing` a little if that happens.
 - `thumbs` and `encoded-video` may be left out of the backup. Immich can make them again. The videos in Android's motion photos are in `encoded-video` too, and are not checked: they are also in the photos.
