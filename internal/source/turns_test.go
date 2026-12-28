@@ -45,7 +45,10 @@ func TestTaggedJobs(t *testing.T) {
 }
 
 func TestArchiveDatedByName(t *testing.T) {
-	dir := t.TempDir()
+	dir := filepath.Join(t.TempDir(), "1712345678") // a number, no date
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	now := time.Now()
 	names := []string{now.AddDate(0, 0, -40).Format("2006-01-02"), now.AddDate(0, 0, -50).Format("2006-01-02")}
 	for i, n := range names { // copied just now, the oldest last

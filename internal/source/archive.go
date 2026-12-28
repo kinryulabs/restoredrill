@@ -33,7 +33,7 @@ func (a *archive) Latest(context.Context) (model.Snapshot, error) {
 	}
 	// Dates in names count before file times, which a copy can change.
 	var dates []time.Time
-	if wild := strings.IndexAny(a.pattern, `*?[`); wild >= 0 && dated.Times([]string{a.pattern}) == nil {
+	if wild := strings.IndexAny(a.pattern, `*?[`); wild >= 0 && !dated.Fixed(a.pattern) {
 		names := make([]string, len(matches))
 		for i, m := range matches {
 			names[i] = m[min(wild, len(m)):]

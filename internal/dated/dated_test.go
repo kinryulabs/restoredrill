@@ -52,3 +52,14 @@ func TestStrip(t *testing.T) {
 		}
 	}
 }
+
+func TestFixed(t *testing.T) {
+	for pattern, want := range map[string]bool{
+		"/tmp/1712345678/app-*.tar": false, "/2026-01-02/app-*.tar": false, "app-*.tar": false,
+		"/x/app-2026-12-28-*.tar": true, "/x/app.tar": true,
+	} {
+		if Fixed(pattern) != want {
+			t.Error(pattern)
+		}
+	}
+}

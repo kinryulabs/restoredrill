@@ -5,6 +5,7 @@ package dated
 import (
 	"regexp"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -38,6 +39,16 @@ func Times(names []string) []time.Time {
 		}
 	}
 	return nil
+}
+
+// Fixed tells whether a pattern names a date itself, beside its wildcards. Folders on the
+// way to the first wildcard do not count.
+func Fixed(pattern string) bool {
+	wild := strings.IndexAny(pattern, `*?[`)
+	if wild < 0 {
+		return true
+	}
+	return Times([]string{pattern[strings.LastIndexByte(pattern[:wild], '/')+1:]}) != nil
 }
 
 func all(names []string, read func(string) (time.Time, bool)) []time.Time {

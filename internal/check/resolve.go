@@ -90,7 +90,7 @@ func resolveDated(root, pattern string) (string, time.Time, error) {
 		found = next
 	}
 	var dates []time.Time
-	if dated.Times([]string{clean}) == nil { // else the pattern names a date itself
+	if !dated.Fixed(clean) { // else the pattern names a date itself
 		names := make([]string, len(found))
 		for i, f := range found {
 			names[i] = f.name
