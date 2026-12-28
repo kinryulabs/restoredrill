@@ -83,7 +83,23 @@ services:
         except (OSError, ValueError, KeyError, TypeError): pass
         found["integrations"] = sorted(busy)
 
-        # The live server's port, address and certificate are of no use here.
+        # The live server's port, address and certificate are of no use here. They can also
+        # be in a file of their own, as a package.
+        def without_http(text, main):
+            lines, keep = text.split("\n"), []
+            while lines:
+                line = lines.pop(0)
+                at = re.match(r"""([ \t]*)(["']?)http\2[ \t]*:""", line)
+                if at:
+                    deep, block = len(at[1]), [line]
+                    while lines and (not lines[0].strip() or lines[0].lstrip()[0] == "#" or len(lines[0]) - len(lines[0].lstrip()) > deep): block.append(lines.pop(0))
+                    if main and deep == 0: continue
+                    if re.search(r"\b(ssl_\w+|server_host|server_port)\b|!include", "\n".join(block)):
+                        keep.append(at[1] + "http: {}")
+                        continue
+                    line = "\n".join(block)
+                keep.append(line)
+            return "\n".join(keep) + "\n"
         try:
             http = load("http")
             if "stable" in http["data"]:
@@ -92,15 +108,15 @@ services:
                 http["data"]["pending"] = None
                 save("http", http)
         except (OSError, ValueError, KeyError, TypeError, AttributeError): pass
-        try:
-            with open("/config/configuration.yaml", encoding="utf-8", newline="") as f: lines = f.read().split("\n")
-            keep, http = [], False
-            for line in lines:
-                if re.match(r"""(["']?)http\1[ \t]*:""", line): http = True
-                elif line.strip() and line[0] not in " \t#": http = False # the next setting
-                if not http: keep.append(line)
-            with open("/config/configuration.yaml", "w", encoding="utf-8", newline="") as f: f.write("\n".join(keep) + "\n")
-        except (OSError, ValueError): pass
+        for folder, folders, names in os.walk("/config"):
+            folders[:] = [f for f in folders if f[0] != "." and f not in ("custom_components", "www")]
+            for file in [os.path.join(folder, n) for n in names if n.endswith((".yaml", ".yml"))]:
+                try:
+                    with open(file, encoding="utf-8", newline="") as f: text = f.read()
+                    new = without_http(text, file == "/config/configuration.yaml")
+                    if new.rstrip("\n") != text.rstrip("\n"):
+                        with open(file, "w", encoding="utf-8", newline="") as f: f.write(new)
+                except (OSError, ValueError): pass
         with open("/config/.undisaster.json", "w") as f: json.dump(found, f)
         with open("/config/.undisaster.py", "w") as f: f.write(sys.argv[1])
         open("/tmp/ready", "w").close()

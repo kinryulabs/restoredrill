@@ -6,7 +6,7 @@ vars:
   min_users: {help: "fewest user accounts you would expect", default: "1"}
   min_repos: {help: "fewest repositories you would expect, all owners together", default: "1"}
   used_within: {help: "someone logged in, pushed or commented at most this long before the backup; empty to skip", default: "30d"}
-  secret_key_elsewhere: {help: "yes if app.ini on the live server has no SECRET_KEY, because it is in the environment", default: "no"}
+  secret_key_elsewhere: {help: "yes if you keep SECRET_KEY outside the data folder, and have a copy of it", default: "no"}
   max_branches_off: {help: "branches that may be at another commit than the database says, or repositories it does not know, for backups made while people were working", default: "0"}
   max_missing: {help: "attachments, LFS files and packages that may be missing or have the wrong size", default: "0"}
 services:
@@ -15,11 +15,13 @@ services:
     mounts:
       - {from: "${data}", to: /data}
     # The image writes these over the restored app.ini, which may name a certificate, a
-    # Redis server or another port.
+    # Redis server, files with keys, another user or another port.
     env:
+      GITEA____RUN_USER: git
       GITEA__server__PROTOCOL: http
       GITEA__server__HTTP_ADDR: ""
       GITEA__server__HTTP_PORT: "3000"
+      GITEA__server__USE_PROXY_PROTOCOL: "false"
       GITEA__database__DB_TYPE: sqlite3
       GITEA__database__PATH: /data/gitea/gitea.db
       GITEA__cache__ADAPTER: memory
@@ -27,12 +29,18 @@ services:
       GITEA__queue__TYPE: channel
       GITEA__indexer__ISSUE_INDEXER_TYPE: db # needs no search server, and no index from the backup
       GITEA__indexer__REPO_INDEXER_ENABLED: "false"
-    # Looks at the settings before the image and Gitea add to them.
+      GITEA__security__SECRET_KEY_URI: ""
+      GITEA__security__INTERNAL_TOKEN_URI: ""
+      GITEA__server__LFS_JWT_SECRET_URI: ""
+      GITEA__oauth2__JWT_SECRET_URI: ""
+    # Keeps app.ini as it was in the backup, and takes out the settings of single queues,
+    # which may name a Redis server too. Then does what the image does.
     command:
       - sh
       - -c
       - |
-        grep -qE '^[[:space:]]*SECRET_KEY(_URI)?[[:space:]]*=' /data/gitea/conf/app.ini 2>/dev/null && touch /has-secret-key
+        cp /data/gitea/conf/app.ini /tmp/restored.ini &&
+          awk '/^[ \t]*\[/ { skip = /^[ \t]*\[[ \t]*queue\./ } !skip' /tmp/restored.ini > /data/gitea/conf/app.ini
         exec /usr/bin/s6-svscan /etc/s6
     ready:
       http: {url: "http://gitea:3000/api/healthz"}
@@ -78,11 +86,23 @@ checks:
     service: gitea
     show: true
     # An empty SECRET_KEY is fine: the image writes that when it is set up without the
-    # web page, and Gitea then uses a built-in key. Only a lost line is a loss.
+    # web page, and Gitea then uses a built-in key. Only a lost line or file is a loss.
     command:
       - sh
       - -c
-      - '[ -f /has-secret-key ] || [ "$1" = yes ] || { echo "app.ini has no line for SECRET_KEY"; exit 1; }'
+      - |
+        [ "$1" != yes ] || exit 0
+        [ -s /tmp/restored.ini ] || { echo "app.ini could not be read"; exit 126; }
+        value() { tr -d '\r' < /tmp/restored.ini | awk -v key="$1" '/^[ \t]*\[/ { gsub(/[ \t]/, ""); in_it = $0 == "[security]"; next }
+          in_it { at = index($0, "="); name = substr($0, 1, at - 1); gsub(/[ \t]/, "", name)
+            if (at && name == key) { text = substr($0, at + 1); gsub(/^[ \t"`]+|[ \t"`]+$/, "", text); print "=" text } }' | tail -n 1; }
+        uri=$(value SECRET_KEY_URI)
+        case $uri in
+          ''|=) [ -n "$(value SECRET_KEY)" ] || { echo "app.ini has no SECRET_KEY"; exit 1; };;
+          *) file=$${uri#=file:}; file=$${file#//}
+            case $file in /*) ;; *) file=/data/gitea/$file;; esac
+            [ -s "$file" ] || { echo "app.ini names a file for SECRET_KEY that is not in the data folder"; exit 1; };;
+        esac
       - sh
       - "${secret_key_elsewhere}"
   - type: http
