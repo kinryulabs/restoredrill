@@ -81,6 +81,25 @@ checks:
           fi
         fi
 
+        # Recovery makes files anew, and longer, where the WAL writes to them. What a lost
+        # file held besides comes back as empty pages. So note what is there now, and
+        # which files the WAL itself creates.
+        find base global pg_tblspc -type f -exec stat -c '%s %n' {} + | awk -v full=$(($(field 'Blocks per segment of large relation') * $(field 'Database block size'))) '
+          $2 ~ /\/[0-9]+(\.[0-9]+)?$/ { n = split($2, part, "."); size[part[1], n > 1 ? part[2] + 0 : 0] = $1; seen[part[1]] = 1 }
+          END { for (f in seen) if ((f, 0) in size) {
+            total = 0; for (i = 0; (f, i) in size; i++) { total += size[f, i]; if (size[f, i] < full) break }
+            printf "%s %.0f\n", f, total } }' > /tmp/before
+        from=$${lsn:-$(field "Latest checkpoint's REDO location")}
+        line=$(sed -n 's/^START WAL.*(file \(.\{8\}\).*/\1/p' backup_label 2>/dev/null)
+        [ -n "$line" ] && line=$((0x$line)) || line=$(field "Latest checkpoint's TimeLineID")
+        wal() { pg_waldump -p pg_wal -t "$line" -s "$from" "$@" 2>/dev/null; }
+        : > /tmp/made; : > /tmp/copied
+        if wal -n 1 >/dev/null; then
+          wal -r Storage | sed -n 's/.*desc: CREATE \([^ ;]*\).*/\1/p' | sort -u > /tmp/made
+          wal -r Database | sed -n 's/.*desc: CREATE.* to .*\/\([0-9]*\).*/\1/p' | sort -u > /tmp/copied
+          touch /tmp/wal-read
+        fi
+
         # The live server's settings name its own files, programs and archive.
         rm -rf tablespace_map postmaster.pid postgresql.auto.conf recovery.signal standby.signal pg_replslot/*
         [ -e pg_wal ] || { rm -f pg_wal; mkdir pg_wal; }
@@ -194,23 +213,50 @@ checks:
                 echo "the extension pageinspect, which this check needs, cannot be created in the database $db" >> /tmp/unsure
               else echo "the image lacks the extensions pageinspect and amcheck, which this check needs" >> /tmp/unsure; fi; continue; }
           # What amcheck cannot see: a file that is gone, and a table that lost its end.
-          run "$db" >> /tmp/bad <<'END' || echo "the tables of the database $db cannot all be read" >> /tmp/bad
+          run "$db" > /tmp/out <<'END' || echo "the tables of the database $db cannot all be read" >> /tmp/bad
         CREATE TEMP TABLE rel AS SELECT c.oid, c.relkind, c.relpages, c.relpersistence, pg_relation_filepath(c.oid) AS path,
           coalesce(t.oid, c.oid)::regclass::text AS name
           FROM pg_class c LEFT JOIN pg_class t ON t.reltoastrelid = c.oid WHERE c.relpersistence <> 't' AND pg_relation_filepath(c.oid) IS NOT NULL;
         CREATE TEMP TABLE there AS SELECT *, (pg_stat_file(path, true)).size AS size FROM rel;
         SELECT DISTINCT name || ' has lost its file' FROM there WHERE size IS NULL;
+        CREATE TEMP TABLE before (path text, size bigint);
+        \copy before FROM '/tmp/before' (DELIMITER ' ')
+        CREATE TEMP TABLE made (path text);
+        \copy made FROM '/tmp/made'
+        CREATE TEMP TABLE copied (db oid);
+        \copy copied FROM '/tmp/copied'
+        CREATE TEMP TABLE grown AS SELECT t.*, b.size AS had FROM there t LEFT JOIN before b USING (path)
+          WHERE t.relpersistence = 'p' AND t.size > coalesce(b.size, 0);
+        SELECT DISTINCT name || ' has lost its file' FROM grown WHERE had IS NULL AND path NOT IN (SELECT path FROM made)
+          AND (SELECT oid FROM pg_database WHERE datname = current_database()) NOT IN (SELECT db FROM copied);
+        -- Pages that recovery put there without content. A few are normal while a table grows.
+        CREATE TEMP TABLE hole AS SELECT oid AS tab, block FROM grown, generate_series(coalesce(had, 0) / current_setting('block_size')::int, size / current_setting('block_size')::int - 1) block
+          WHERE relkind IN ('r', 'm', 't') AND (page_header(get_raw_page(oid::regclass::text, block))).upper = 0;
         CREATE TEMP TABLE pair AS SELECT DISTINCT ON (t.oid) t.name, t.oid AS tab, i.oid AS idx
           FROM there t JOIN pg_index x ON x.indrelid = t.oid JOIN there i ON i.oid = x.indexrelid JOIN pg_class c ON c.oid = i.oid JOIN pg_am a ON a.oid = c.relam
           WHERE a.amname = 'btree' AND x.indisvalid AND x.indpred IS NULL AND t.size IS NOT NULL AND i.size IS NOT NULL ORDER BY t.oid, i.size;
+        -- Only leaf pages point to rows, and the first entry of one is a mere border, unless it is the last page.
         SELECT format($$SELECT %L || ' has lost rows at its end' WHERE (SELECT max((coalesce(tids[cardinality(tids)], htid)::text::point)[0])
-          FROM generate_series(1, pg_relation_size(%s::oid) / current_setting('block_size')::int - 1) p, bt_page_items(%L, p))
-          >= pg_relation_size(%s::oid) / current_setting('block_size')::int$$, name, idx, idx::regclass, tab) FROM pair \gexec
+          FROM generate_series(1, pg_relation_size(%s::oid) / current_setting('block_size')::int - 1) p, bt_page_stats(%L, p) s, bt_page_items(%L, p) i
+          WHERE s.btpo_level = 0 AND s.type IN ('l', 'r') AND (i.itemoffset > 1 OR s.btpo_next = 0))
+          >= pg_relation_size(%s::oid) / current_setting('block_size')::int$$, name, idx, idx::regclass, idx::regclass, tab) FROM pair \gexec
+        SELECT format($$SELECT %L || ' has lost rows' WHERE EXISTS (SELECT 1
+          FROM generate_series(1, pg_relation_size(%s::oid) / current_setting('block_size')::int - 1) p, bt_page_stats(%L, p) s, bt_page_items(%L, p) i,
+          unnest(coalesce(i.tids, ARRAY[i.htid])) t JOIN hole h ON h.tab = %s AND h.block = (t::text::point)[0]
+          WHERE s.btpo_level = 0 AND s.type IN ('l', 'r') AND (i.itemoffset > 1 OR s.btpo_next = 0))$$, name, idx, idx::regclass, idx::regclass, tab)
+          FROM pair WHERE tab IN (SELECT tab FROM hole) \gexec
+        -- Without an index nothing tells whether such pages held rows. At the very end they did not.
+        SELECT DISTINCT '?' || name || ' has empty pages in it, so rows may be missing: it was cut short in the backup, or grew just then' FROM grown g JOIN hole h ON h.tab = g.oid
+          WHERE g.had IS NOT NULL AND g.oid NOT IN (SELECT tab FROM pair)
+          AND h.block < (SELECT max(b) FROM generate_series(g.had / current_setting('block_size')::int, g.size / current_setting('block_size')::int - 1) b WHERE b NOT IN (SELECT block FROM hole WHERE tab = g.oid));
         -- Without an index there are only the statistics. Since PostgreSQL 18 these can come from another server.
         -- Recovery empties unlogged tables, which no backup holds.
         SELECT name || ' is shorter than it was' FROM there WHERE relkind IN ('r', 'm') AND relpersistence = 'p' AND size / current_setting('block_size')::int < relpages
           AND oid NOT IN (SELECT tab FROM pair) AND current_setting('server_version_num')::int < 180000;
         END
+          sed '/^?/d' /tmp/out >> /tmp/bad
+          sed -n 's/^?//p' /tmp/out >> /tmp/unsure
+          [ -e /tmp/wal-read ] || ! grep -q 'has lost its file' /tmp/out || { echo "the WAL could not be read, so files may be missing unseen"; exit 126; }
         done < /tmp/databases
 
         pg_amcheck --all --install-missing --heapallindexed --jobs=2 >/tmp/log 2>&1

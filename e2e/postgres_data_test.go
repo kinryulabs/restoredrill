@@ -134,6 +134,7 @@ SELECT pg_backup_start('e2e', true);
 SELECT pg_switch_wal();
 \! cp -a "$PGDATA" ` + l.live + `/data
 INSERT INTO orders (note) SELECT 'late' FROM generate_series(1, 100);
+CREATE TABLE fresh AS SELECT i FROM generate_series(1, 5000) i;
 SELECT pg_switch_wal();
 \t \a
 \o ` + l.live + `/label
@@ -143,6 +144,7 @@ SELECT labelfile FROM pg_backup_stop(false);
 END
 		psql --username=boss --dbname=shop --file=/tmp/backup.sql >/dev/null`)
 	l.backup("by-hand")
+	broken("by-hand-table-lost", "rm "+orders)
 	broken("last-wal-lost", `start=$(sed -n 's/^START WAL.*file \(.*\))/\1/p' backup_label); mv pg_wal/$start .; rm pg_wal/0*; mv $start pg_wal/`)
 	l.asRoot("rm -r data")
 
@@ -168,6 +170,7 @@ END
 	run("healthy-by-hand", "by-hand", model.Pass, map[string]string{"min": "20300"})
 	run("healthy-copy-while-stopped", "copy-while-stopped", model.Pass, nil)
 	run("healthy-snapshot", "copy-while-running", model.Pass, map[string]string{"snapshot": "yes"})
+	run("by-hand-table-lost", "by-hand-table-lost", model.Fail, map[string]string{"min": "1"}, whole, "public.orders has lost its file")
 	run("wal-left-out", "wal-left-out", model.Fail, nil, recovers, "WAL it needs is missing")
 	run("last-wal-lost", "last-wal-lost", model.Fail, nil, recovers, "WAL it needs is missing")
 	run("folder-left-out", "folder-left-out", model.Fail, nil, recovers, "base/", "missing")
@@ -197,6 +200,77 @@ END
 	run("another-database", "healthy", model.Error, map[string]string{"database": "gone"}, "no database gone", "shop")
 	run("query-for-another-app", "healthy", model.Error, map[string]string{"query": "SELECT count(*) FROM no_such_table"}, "query does not work")
 	run("query-returns-text", "healthy", model.Error, map[string]string{"query": "SELECT 'secret'"}, "one whole number")
+}
+
+// Recovery gives a lost or shortened file its length back where the WAL writes to it, and
+// leaves empty pages in between. It also makes files and pages that came after the copy.
+func TestPostgresDataHoles(t *testing.T) {
+	testPostgresDataHoles(t, recipeDefault(t, "postgres-data", "image"))
+}
+
+func TestPostgresDataHoles14(t *testing.T) {
+	testPostgresDataHoles(t, "docker.io/library/postgres:14.25")
+}
+
+func testPostgresDataHoles(t *testing.T, image string) {
+	l := newLab(t)
+	db := l.cluster("data", image)
+	db.fill()
+	db.sql("shop", `CREATE TABLE customers (id int PRIMARY KEY, name text);
+		INSERT INTO customers SELECT i, 'name ' || i FROM generate_series(1, 5000) i;
+		CREATE TABLE lines (line text);
+		INSERT INTO lines SELECT md5(i::text) FROM generate_series(1, 5000) i;
+		-- An index with borders beyond the end of the table.
+		CREATE TABLE kinds (id int, kind int);
+		CREATE INDEX ON kinds (kind);
+		INSERT INTO kinds SELECT i, 1 FROM generate_series(1, 200000) i;
+		DELETE FROM kinds WHERE id > 1000;`)
+	db.sql("shop", "VACUUM kinds")
+	db.sql("shop", "CHECKPOINT")
+	volume := strings.TrimSpace(l.sh("", "podman", "inspect", "--format={{range .Mounts}}{{if .Name}}{{.Source}}{{end}}{{end}}", db.name))
+	copied := func(folder string) {
+		l.Helper()
+		l.sh("", "podman", "pause", db.name)
+		l.asRoot(`cp -a "$1" "$2"; rm -f "$2/postmaster.pid"`, volume, folder)
+		l.sh("", "podman", "unpause", db.name)
+	}
+	customers, lines := db.file("'customers'"), db.file("'lines'")
+	copied("data")
+	db.sql("shop", "UPDATE customers SET name = 'new' WHERE id = 5000; INSERT INTO lines SELECT 'new' FROM generate_series(1, 300)")
+	copied("later")
+	// What a program copied at first, with the WAL of the whole time.
+	l.asRoot("for d in pg_wal global/pg_control; do rm -r data/$d; mv later/$d data/$d; done; rm -r later")
+	l.backup("healthy")
+	broken := func(tag, damage string) {
+		l.Helper()
+		l.asRoot("cp -a data good; cd data; " + damage)
+		l.backup(tag, "--exclude="+l.live+"/good")
+		l.asRoot("rm -r data; mv good data")
+	}
+	broken("table-lost", "rm "+customers)
+	broken("table-cut-off", "truncate -s 16384 "+customers)
+	broken("table-without-index-lost", "rm "+lines)
+	broken("table-without-index-cut-off", "truncate -s 16384 "+lines)
+	// Much is new since the copy.
+	db.sql("shop", `CREATE TABLE fresh (id int PRIMARY KEY, name text); INSERT INTO fresh SELECT i, 'name ' || i FROM generate_series(1, 20000) i;
+		CREATE TABLE fresh_lines (line text); INSERT INTO fresh_lines SELECT md5(i::text) FROM generate_series(1, 20000) i;
+		INSERT INTO customers SELECT i, 'name ' || i FROM generate_series(5001, 20000) i`)
+	db.exec(`for n in 1 2 3 4; do psql -qU boss shop -c "INSERT INTO lines SELECT md5(i::text) FROM generate_series(1, 20000) i" & done; wait`)
+	db.sql("shop", "VACUUM FULL orders")
+	copied("later")
+	l.asRoot("for d in pg_wal global/pg_control; do rm -r data/$d; mv later/$d data/$d; done; rm -r later")
+	l.backup("healthy-much-new")
+
+	run := func(name string, want model.Status, says ...string) {
+		l.Helper()
+		l.drill(drill{name: name, recipe: "postgres-data", want: want, says: says, vars: shopVars(image, map[string]string{"snapshot": "yes"})})
+	}
+	run("healthy", model.Pass)
+	run("healthy-much-new", model.Pass)
+	run("table-lost", model.Fail, "No table or index is damaged", "public.customers has lost its file")
+	run("table-cut-off", model.Fail, "No table or index is damaged", "public.customers has lost rows")
+	run("table-without-index-lost", model.Fail, "No table or index is damaged", "public.lines has lost its file")
+	run("table-without-index-cut-off", model.Error, "public.lines has empty pages in it")
 }
 
 // Some servers write down every CREATE and DROP. Until version 17 that cannot be turned off
