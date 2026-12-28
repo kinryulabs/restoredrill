@@ -33,7 +33,7 @@ var typed = func() map[string]bool {
 var wrapped = map[string]bool{"gpg": true, "pgp": true, "asc": true, "age": true, "enc": true, "aes": true, "crypt": true, "crypt8": true, "crypt12": true, "crypt14": true, "crypt15": true, "p7m": true, "kdbx": true}
 
 // plain lists endings of files that say something about the one before the dot.
-var plain = map[string]bool{"html": true, "htm": true, "json": true, "xml": true, "xmp": true, "txt": true, "md": true, "yaml": true, "yml": true, "csv": true, "url": true, "webloc": true, "aae": true, "srt": true, "vtt": true, "sig": true, "par2": true, "lnk": true, "torrent": true}
+var plain = map[string]bool{"html": true, "htm": true, "json": true, "xml": true, "xmp": true, "txt": true, "md": true, "yaml": true, "yml": true, "csv": true, "url": true, "webloc": true, "aae": true, "srt": true, "vtt": true, "sig": true, "par2": true, "asd": true, "reapeaks": true, "lnk": true, "torrent": true}
 
 type mark struct {
 	at   int
@@ -48,6 +48,7 @@ var marks = []mark{
 	{4, "ftyp"}, {4, "moov"}, {4, "mdat"}, {4, "wide"}, {4, "free"}, {4, "skip"}, {4, "pnot"},
 	// Nextcloud encrypts files itself when told to, under their own names.
 	{0, "HBEGIN:"},
+	{0, "RF64"}, {0, "RCLONE\x00\x00"},
 }
 
 const headSize = 1024

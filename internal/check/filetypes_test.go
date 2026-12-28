@@ -34,6 +34,7 @@ func TestFileTypes(t *testing.T) {
 		{"parts of a split file", map[string][]byte{"a.7z.001": []byte("7z\xbc\xaf"), "a.7z.002": random, "a.7z.003": random,
 			"b.tgz.part_aa": []byte("\x1f\x8b"), "b.tgz.part_ab": random, "c.zip.aaa": []byte("PK"), "c.zip.aab": random, "d.jpg.par2": random}, 0, model.Pass},
 		{"encrypted and renamed with a number", map[string][]byte{"a.jpg.725": random}, 0, model.Fail},
+		{"notes of music programs, and rclone", map[string][]byte{"a.wav": []byte("RF64"), "a.wav.asd": random, "p.jpg.bin": []byte("RCLONE\x00\x00")}, 0, model.Pass},
 		{"encrypted on purpose", map[string][]byte{"a.pdf.gpg": random, "b.zip.age": random}, 0, model.Pass},
 		{"zeros", map[string][]byte{"a.png": make([]byte, 4096)}, 0, model.Fail},
 		{"empty", map[string][]byte{"a.png": nil}, 0, model.Fail},

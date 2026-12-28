@@ -78,6 +78,9 @@ func testForgejoDatabase(t *testing.T, recipe, image string, env []string, kind,
 	if kind == "postgres" {
 		l.must(sql("CREATE ROLE postgres SUPERUSER LOGIN PASSWORD '" + fakePassword + "'"))
 		all = "pg_dumpall --username=liveuser"
+	} else {
+		// The server prefers these to root@'%' for an app in a network of podman or docker.
+		l.must(sql("CREATE USER root@'10.%' IDENTIFIED BY '" + fakePassword + "'; CREATE USER root@'172.%' IDENTIFIED BY '" + fakePassword + "'"))
 	}
 	l.sh("", "sh", "-ec", `podman exec "$1" sh -ec "$2" > dumps/all.sql`, "sh", db, all)
 	dump("empty-database.sql", "nothing")

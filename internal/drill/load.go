@@ -80,29 +80,44 @@ done
 trap '' PIPE # that session can end early, as when the login is wrong
 if [ "$1" = root ] && mkfifo /tmp/undisaster.sql; then
 	$c --user=root --force -n -N < /tmp/undisaster.sql > /tmp/undisaster.out 2>/dev/null &
+	helper=$!
 	exec 3> /tmp/undisaster.sql
-	echo 'SELECT 1;' >&3
-	i=0; while [ ! -s /tmp/undisaster.out ] && kill -0 $! 2>/dev/null && [ $i -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
+	# Sends a question to that session, and waits for its answer.
+	ask() {
+		: > /tmp/undisaster.out
+		printf '%s\n' "$1" "SELECT 'answered';" >&3
+		i=0; while ! grep -q answered /tmp/undisaster.out && kill -0 $helper 2>/dev/null && [ $i -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
+	}
+	ask 'SELECT 1;'
 fi
 $c --max-allowed-packet=1G --user="$1" "$2" < ` + dumpInContainer + ` 2>&1 >/dev/null 3>&-; code=$?
 if [ -p /tmp/undisaster.sql ]; then
-	pw=$(printf %s "$MYSQL_PWD" | sed "s/[\\\\']/\\\\&/g")
+	quoted() { printf %s "$1" | sed "s/[\\\\']/\\\\&/g"; }
+	# Not dropped and made anew: MySQL 8 refuses that when the user has defined a view or
+	# trigger. Each server knows some of these, and the last that works counts. The live
+	# server can know the user at more hosts, and the closest one to the app is used.
+	login() {
+		user=$(quoted "$1") pw=$(quoted "$2")
+		ask "SELECT CONCAT('at=', host) FROM mysql.user WHERE user = '$user';"
+		for at in localhost % $(sed -n 's/^at=\([][A-Za-z0-9.:%_/-]*\)$/\1/p' /tmp/undisaster.out); do
+			printf '%s\n' "CREATE USER IF NOT EXISTS '$user'@'$at' IDENTIFIED BY '$pw';" \
+				"ALTER USER '$user'@'$at' IDENTIFIED WITH mysql_native_password BY '$pw';" \
+				"ALTER USER '$user'@'$at' IDENTIFIED WITH caching_sha2_password BY '$pw';" \
+				"ALTER USER '$user'@'$at' IDENTIFIED BY '$pw';" \
+				"ALTER USER '$user'@'$at' REQUIRE NONE;" \
+				"ALTER USER '$user'@'$at' WITH MAX_QUERIES_PER_HOUR 0 MAX_UPDATES_PER_HOUR 0 MAX_CONNECTIONS_PER_HOUR 0 MAX_USER_CONNECTIONS 0;" \
+				"ALTER USER '$user'@'$at' PASSWORD EXPIRE NEVER;" \
+				"ALTER USER '$user'@'$at' ACCOUNT UNLOCK;" \
+				"GRANT ALL PRIVILEGES ON $3.* TO '$user'@'$at' WITH GRANT OPTION;"
+		done >&3
+	}
 	{
-		echo 'SET sql_log_bin = 0; FLUSH PRIVILEGES;'
-		for at in localhost %; do
-			# Not dropped and made anew: MySQL 8 refuses that when root has defined a view or trigger.
-			# Each server knows some of these, and the last that works counts.
-			printf '%s\n' "CREATE USER IF NOT EXISTS root@'$at' IDENTIFIED BY '$pw';" \
-				"ALTER USER root@'$at' IDENTIFIED WITH mysql_native_password BY '$pw';" \
-				"ALTER USER root@'$at' IDENTIFIED WITH caching_sha2_password BY '$pw';" \
-				"ALTER USER root@'$at' IDENTIFIED BY '$pw';" \
-				"ALTER USER root@'$at' REQUIRE NONE;" \
-				"ALTER USER root@'$at' WITH MAX_QUERIES_PER_HOUR 0 MAX_UPDATES_PER_HOUR 0 MAX_CONNECTIONS_PER_HOUR 0 MAX_USER_CONNECTIONS 0;" \
-				"ALTER USER root@'$at' PASSWORD EXPIRE NEVER;" \
-				"ALTER USER root@'$at' ACCOUNT UNLOCK;"
-			echo "GRANT ALL PRIVILEGES ON *.* TO root@'$at' WITH GRANT OPTION;"
-		done
-	} >&3 2>/dev/null
+		echo 'SET sql_log_bin = 0; FLUSH PRIVILEGES;' >&3
+		login root "$MYSQL_PWD" '*'
+		# The user that the image made for the app, if the recipe asks for one.
+		app=${MARIADB_USER:-$MYSQL_USER} db=${MARIADB_DATABASE:-$MYSQL_DATABASE}
+		[ -z "$app" ] || [ "$app" = root ] || [ -z "$db" ] || login "$app" "${MARIADB_PASSWORD:-$MYSQL_PASSWORD}" "$(printf '\140%s\140' "$db")"
+	} 2>/dev/null
 	exec 3>&-
 	wait
 	rm -f /tmp/undisaster.sql /tmp/undisaster.out
