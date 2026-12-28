@@ -63,9 +63,14 @@ func HelperImages() []string { return []string{helperImage} }
 type cli struct {
 	bin      string // podman | docker
 	rootless bool   // rootless podman
-	label    string // labelBase, except in tests, which must not see real runs
-	scope    string // Cleanup never goes beyond it
-	storage  string // where the engine keeps containers, "" when unknown
+	// mayGainPrivileges leaves out no-new-privileges for podman run by root with AppArmor.
+	// Together they stop programs in the container from sending signals to themselves, and
+	// those written in Go then hang, such as the one that starts PostgreSQL. AppArmor and
+	// the short list of capabilities remain.
+	mayGainPrivileges bool
+	label             string // labelBase, except in tests, which must not see real runs
+	scope             string // Cleanup never goes beyond it
+	storage           string // where the engine keeps containers, "" when unknown
 
 	mu      sync.Mutex        // guards network and container creation
 	helpers map[string]string // run ID -> probe container
@@ -110,18 +115,19 @@ func open(bin, scope string) (*cli, error) {
 	defer cancel()
 	c := &cli{bin: bin, label: labelBase, scope: scope, helpers: map[string]string{}}
 	if bin == "podman" {
-		out, err := c.run(ctx, nil, nil, "info", "--format", "{{.Host.Security.Rootless}} {{.Host.ServiceIsRemote}} {{.Store.GraphRoot}}")
+		out, err := c.run(ctx, nil, nil, "info", "--format", "{{.Host.Security.Rootless}} {{.Host.ServiceIsRemote}} {{.Host.Security.AppArmorEnabled}} {{.Store.GraphRoot}}")
 		if err != nil {
 			return nil, err
 		}
-		f := strings.SplitN(strings.TrimSpace(out), " ", 3)
-		if len(f) != 3 {
+		f := strings.SplitN(strings.TrimSpace(out), " ", 4)
+		if len(f) != 4 {
 			return nil, fmt.Errorf("podman info: unexpected output %q", tail(out, 100))
 		}
 		if f[1] == "true" {
 			return nil, errors.New("podman is a remote client here: undisaster needs podman on the same machine")
 		}
-		c.rootless, c.storage = f[0] == "true", f[2]
+		c.rootless, c.storage = f[0] == "true", f[3]
+		c.mayGainPrivileges = !c.rootless && f[2] == "true"
 		return c, nil
 	}
 	out, err := c.run(ctx, nil, nil, "--version")
@@ -232,7 +238,6 @@ func (c *cli) createArgs(runID, name, host string) []string {
 		// Nothing listens there, so outside names fail at once. On docker this
 		// also stops the built-in DNS from forwarding through the host.
 		"--dns=127.0.0.1",
-		"--security-opt=no-new-privileges",
 		// One SELinux level for the whole run: ":Z" then keeps other containers
 		// out while two services can still share a folder. No effect elsewhere.
 		"--security-opt=label=level:"+selinuxLevel(runID),
@@ -243,6 +248,9 @@ func (c *cli) createArgs(runID, name, host string) []string {
 		"--no-healthcheck",
 		"--log-opt=max-size=10m",
 	)
+	if !c.mayGainPrivileges {
+		a = append(a, "--security-opt=no-new-privileges")
+	}
 	a = append(a, ipv6Off()...)
 	if c.bin == "podman" {
 		// Podman's default log driver can be the system journal, where a restored
