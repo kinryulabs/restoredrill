@@ -12,13 +12,23 @@ import (
 // The config that init writes has to work with nothing changed but what it left open.
 func TestInit(t *testing.T) {
 	l := newLab(t)
-	l.asRoot("mkdir -p vaultwarden/data dumps")
+	l.asRoot("mkdir -p vaultwarden/data gitea dumps")
 	app := l.start("vaultwarden", "--publish=127.0.0.1::80", "--volume="+l.live+"/vaultwarden/data:/data",
 		"docker.io/vaultwarden/server:"+recipeDefault(t, "vaultwarden", "version"))
 	v := &vault{lab: l, url: l.address(app, "80")}
 	l.wait("vaultwarden starts", func() error { _, err := request("GET", v.url+"/alive", nil, nil); return err })
 	v.signUp("someone@example.com")
 	v.attach(v.addLogin(), 5000)
+	l.stop(app)
+
+	// Only its database tells it from a Forgejo.
+	app = l.start("gitea", "--publish=127.0.0.1::3000", "--volume="+l.live+"/gitea:/data", "--env=GITEA__security__INSTALL_LOCK=true",
+		"--env=APP_NAME=Our code", "docker.io/gitea/gitea:"+recipeDefault(t, "gitea", "version"))
+	f := &forge{lab: l, url: l.address(app, "3000"), user: "someone"}
+	l.wait("gitea starts", func() error { _, err := request("GET", f.url+"/api/healthz", nil, nil); return err })
+	l.sh("", "podman", "exec", "--user=git", app, "gitea", "admin", "user", "create", "--username=someone", "--email=someone@example.com",
+		"--password="+fakePassword, "--must-change-password=false", "--admin")
+	f.addRepo("notes")
 	l.stop(app)
 
 	db := l.start("postgres", "--env=POSTGRES_PASSWORD="+fakePassword, recipeDefault(t, "postgres", "image"))
@@ -36,12 +46,15 @@ func TestInit(t *testing.T) {
 	text, err := os.ReadFile(config)
 	l.must(err)
 	filled := strings.Replace(string(text), "query: FILL-IN", "query: SELECT count(*) FROM orders", 1)
+	if !strings.Contains(filled, "recipe: gitea\n") || strings.Contains(filled, "Forgejo") {
+		t.Error("the Gitea was not recognised for sure")
+	}
 	if n := strings.Count(filled, ": FILL-IN"); n > 0 {
 		t.Errorf("%d more to fill in", n)
 	}
 	l.must(os.WriteFile(config, []byte("state_dir: state\n"+filled), 0o600))
 	out, _, code := runBinary(t, config)
-	if code != 0 || strings.Count(out, "came back") != 2 {
+	if code != 0 || strings.Count(out, "came back") != 3 {
 		t.Errorf("exit %d:\n%s\n%s", code, out, filled)
 	}
 }
