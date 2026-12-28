@@ -36,6 +36,7 @@ The backup is only read. To learn the database and version, dumps and SQLite dat
 | `wp-config.php` next to `wp-content` | `wordpress` |
 | `www` folder of the linuxserver.io image with BookStack's `.env` | `bookstack` |
 | `.HA_VERSION` or other files of Home Assistant's config folder | `homeassistant` |
+| `data/jellyfin.db` | `jellyfin`, with your films if the database proves where they are |
 | `.sql`, `.dump`, `.backup`, `.archive`, also compressed | the app whose tables they hold, or else `postgres`, `mysql` or `mongodb` |
 | none of these | `files`, for each folder backed up |
 
