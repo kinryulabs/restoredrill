@@ -63,10 +63,10 @@ func runSample(t *testing.T, dir string, d model.Drill) model.Result {
 
 func TestSample(t *testing.T) {
 	res := runSample(t, library(t), sampleDrill())
-	if res.Status != model.Pass || res.UnopenedFiles != 2000 || res.RestoredFiles != 1000+4 {
+	if res.Status != model.Pass || res.UnopenedFiles != 2001 || res.RestoredFiles != 1000+4 {
 		t.Fatalf("%+v", res)
 	}
-	if !strings.Contains(res.Summary, "2000 of its") {
+	if !strings.Contains(res.Summary, "2001 of its") {
 		t.Error(res.Summary)
 	}
 }
@@ -206,5 +206,21 @@ func TestBackupThatChangesIsNotBlamed(t *testing.T) {
 	res := (&Runner{Source: changing{src.(source.Picker), src, dir}, WorkDir: t.TempDir()}).Run(context.Background(), sampleDrill())
 	if res.Status != model.Error || !strings.Contains(res.Summary, "changed while") {
 		t.Errorf("%+v", res)
+	}
+}
+
+// Photos that are gone are the backup's fault, not that of the sample's size.
+func TestSampleOfNothing(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, "app/db.sql", "x")
+	for i := range 1100 {
+		write(t, dir, fmt.Sprintf("app/photos/%d.jpg", i), "")
+	}
+	res := runSample(t, dir, sampleDrill(model.Check{Type: "files", Path: "app/photos", MinBytes: 1}))
+	if res.Status != model.Fail {
+		t.Errorf("%+v", res)
+	}
+	if n, _ := held(&res); n != 1101 {
+		t.Errorf("%d files held", n)
 	}
 }

@@ -70,7 +70,7 @@ func TestCommands(t *testing.T) {
 	expect(t, 1, "Not known", "status", "-c", cfg)
 	expect(t, 2, `no drill called "three"`, "run", "three", "-c", cfg)
 	expect(t, 2, "--jobs must be", "run", "--jobs", "-5", "-c", cfg)
-	expect(t, 2, "--for must be", "run", "--for", "-5s", "-c", cfg)
+	expect(t, 2, "use forms like", "run", "--for", "-5s", "-c", cfg)
 	if out := expect(t, 0, "PASS", "run", "one", "one", "-c", cfg); strings.Count(out, "came back") != 1 {
 		t.Errorf("a drill named twice ran twice:\n%s", out)
 	}
@@ -200,4 +200,37 @@ func TestCheckWithSample(t *testing.T) {
 	data, _ := os.ReadFile(cfg)
 	put(t, cfg, strings.Replace(string(data), "max_age: 1h", "max_age: 1h, sample: 1m", 1))
 	expect(t, 0, "ok", "check", "-c", cfg)
+}
+
+// Without time for a drill, what is known about its backup still counts.
+func TestNoTimeLeftHidesNoFailure(t *testing.T) {
+	cfg, dir := folders(t, "", "bad", "good")
+	expect(t, 0, "", "run", "-c", cfg)
+	os.RemoveAll(filepath.Join(dir, "bad", "a.jpg"))
+	expect(t, 1, "", "run", "bad", "-c", cfg)
+	expect(t, 1, "no time left for", "run", "--due", "--for", "1ns", "-c", cfg)
+
+	cfg, dir = folders(t, "", "old", "good")
+	expect(t, 0, "", "run", "-c", cfg)
+	past := time.Now().Add(-90 * time.Minute)
+	if err := os.Chtimes(filepath.Join(dir, "old", "a.jpg"), past, past); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(filepath.Join(dir, "old"), past, past); err != nil {
+		t.Fatal(err)
+	}
+	expect(t, 1, "too old", "run", "--due", "--for", "1ns", "-c", cfg)
+	expect(t, 2, "7d", "run", "--for", "soon", "-c", cfg)
+}
+
+// A pattern in a path is fine for a full restore, and a sample says what it needs.
+func TestPatternInSampledFolder(t *testing.T) {
+	dir := t.TempDir()
+	put(t, filepath.Join(dir, "b/photos-2026/a.txt"), "hello")
+	text := "state_dir: state\nwork_dir: work\ndrills:\n  - {name: x, max_age: 1h, source: {type: dir, path: b}, recipe: files, vars: {path: photos-*}}\n"
+	cfg := filepath.Join(dir, "c.yaml")
+	put(t, cfg, text)
+	expect(t, 0, "x came back", "run", "-c", cfg)
+	put(t, cfg, strings.Replace(text, "max_age: 1h", "max_age: 1h, sample: 1g", 1))
+	expect(t, 2, "plain paths", "validate", "-c", cfg)
 }

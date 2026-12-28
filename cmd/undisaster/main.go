@@ -102,7 +102,14 @@ func dispatch(ctx context.Context, args []string, stdout, stderr io.Writer) (int
 	fs.BoolVar(&o.verbose, "verbose", false, "")
 	fs.BoolVar(&o.due, "due", false, "")
 	fs.IntVar(&o.jobs, "jobs", 0, "")
-	fs.DurationVar(&o.max, "for", 0, "")
+	fs.Func("for", "", func(s string) error {
+		var d model.Duration
+		if err := d.UnmarshalText([]byte(s)); err != nil {
+			return err
+		}
+		o.max = d.D()
+		return nil
+	})
 	fs.StringVar(&o.backup.Repo, "repo", "", "")
 	fs.StringVar(&o.backup.PasswordFile, "password-file", "", "")
 	fs.StringVar(&o.backup.PasswordCommand, "password-command", "", "")
@@ -353,9 +360,14 @@ func run(ctx context.Context, cfg *model.Config, o options, names []string, stdo
 	stateOf := func(d model.Drill) report.State {
 		return states[slices.IndexFunc(states, func(s report.State) bool { return s.Drill.Name == d.Name })]
 	}
+	stale := map[string]bool{}
 	if o.due {
 		drills = slices.DeleteFunc(slices.Clone(drills), func(d model.Drill) bool {
-			return !isDue(stateOf(d), time.Now()) && !backupIsStale(ctx, d)
+			if isDue(stateOf(d), time.Now()) {
+				return false
+			}
+			stale[d.Name] = backupIsStale(ctx, d)
+			return !stale[d.Name]
 		})
 	}
 
@@ -393,9 +405,6 @@ func run(ctx context.Context, cfg *model.Config, o options, names []string, stdo
 	}
 	if o.jobs < 0 || o.jobs > config.MaxJobs {
 		return 2, fmt.Errorf("--jobs must be from 1 to %d, or left out", config.MaxJobs)
-	}
-	if o.max < 0 {
-		return 2, errors.New("--for must be a time such as 3h")
 	}
 	jobs := cmp.Or(o.jobs, cfg.Jobs)
 	if jobs == 0 {
@@ -468,7 +477,17 @@ func run(ctx context.Context, cfg *model.Config, o options, names []string, stdo
 		fmt.Fprintf(stderr, "undisaster: no time left for: %s. They go first next time.\n", strings.Join(waiting, ", "))
 		for _, r := range waiting {
 			i := slices.IndexFunc(states, func(s report.State) bool { return s.Drill.Name == r })
-			if states[i].Overdue {
+			s := states[i]
+			if s.Last != nil { // still the latest that is known
+				code = worstCode(code, s.Last.Status)
+			}
+			if _, looked := stale[r]; o.due && !looked {
+				stale[r] = backupIsStale(ctx, s.Drill)
+			}
+			if stale[r] {
+				fmt.Fprintf(stderr, "undisaster: %s: its newest backup is too old or cannot be looked up.\n", r)
+			}
+			if s.Overdue || stale[r] {
 				code = worstCode(code, model.Fail)
 			}
 		}

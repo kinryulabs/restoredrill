@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"strings"
@@ -85,20 +86,26 @@ func (c *cli) failure(ctx context.Context, sub, stderr string, err error) error 
 }
 
 func (c *cli) runBoth(ctx context.Context, extraEnv []string, stdin []byte, args ...string) (string, string, error) {
+	stdout := &capped{max: maxStdout}
+	errOut, err := c.runTo(ctx, extraEnv, stdin, stdout, args...)
+	if stdout.full != nil {
+		err = stdout.full // rather than how the client died of it
+	}
+	return stdout.b.String(), errOut, err
+}
+
+func (c *cli) runTo(ctx context.Context, extraEnv []string, stdin []byte, stdout io.Writer, args ...string) (string, error) {
 	cmd := c.command(ctx, extraEnv, args...)
 	if stdin != nil {
 		cmd.Stdin = bytes.NewReader(stdin)
 	}
-	stdout, stderr := &capped{max: maxStdout}, &last{max: keepStderr}
+	stderr := &last{max: keepStderr}
 	cmd.Stdout, cmd.Stderr = stdout, stderr
 	err := cmd.Run()
 	if errors.Is(err, exec.ErrWaitDelay) && ctx.Err() == nil {
 		err = nil // the command succeeded; a child kept the pipe open
 	}
-	if stdout.full != nil {
-		err = stdout.full // rather than how the client died of it
-	}
-	return stdout.b.String(), string(stderr.b), err
+	return string(stderr.b), err
 }
 
 func (c *cli) combined(ctx context.Context, args ...string) string {

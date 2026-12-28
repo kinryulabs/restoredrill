@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"syscall"
@@ -27,10 +28,32 @@ type fakeEngine struct {
 	exec         func(argv []string, stdin string) (string, error)
 	http         func(p model.HTTPProbe) (int, string, error)
 	stopped      bool
+	noMark       bool
 }
 
 func (f *fakeEngine) Exec(_ context.Context, id string, argv []string, stdin []byte) (string, error) {
 	return f.exec(argv, string(stdin))
+}
+
+var markText = regexp.MustCompile(`SELECT '(\w+)';\n\\q\n$`)
+
+// ExecTo adds the end mark that a real client would return.
+func (f *fakeEngine) ExecTo(_ context.Context, id string, argv []string, stdin []byte, w io.Writer) error {
+	out, err := f.exec(argv, string(stdin))
+	if m := markText.FindSubmatch(stdin); m != nil && err == nil && !f.noMark {
+		end := "\n"
+		if id == "c1" {
+			end = "\x00"
+		}
+		if out != "" && !strings.HasSuffix(out, end) {
+			out += end
+		}
+		out += string(m[1]) + end
+	}
+	if _, werr := io.WriteString(w, out); werr != nil && err == nil {
+		err = werr
+	}
+	return err
 }
 func (f *fakeEngine) HTTP(_ context.Context, _ string, p model.HTTPProbe) (int, string, error) {
 	return f.http(p)
@@ -383,7 +406,6 @@ func TestSQL(t *testing.T) {
 		{"engine trouble is not the query's fault", "pg", "", fmt.Errorf("%w: syntax error in container config", exitError(125)), model.Check{}, model.Error, "client could not be run"},
 		{"engine trouble without a status", "pg", "", errors.New("connection to the engine: password"), model.Check{}, model.Error, "client could not be run"},
 		{"no client", "pg", "", exitError(127), model.Check{}, model.Error, "client was not found"},
-		{"too much output", "pg", "", errors.New("podman exec: output is larger than 64 MiB"), model.Check{}, model.Error, "more data"},
 		{"no load", "plain", "", nil, model.Check{}, model.Error, "does not set up a database"},
 		{"unknown service", "nope", "", nil, model.Check{}, model.Error, "does not set up a database"},
 	} {
@@ -393,7 +415,7 @@ func TestSQL(t *testing.T) {
 				if strings.Contains(strings.Join(argv, " "), "hunter2") {
 					t.Error("password in argv")
 				}
-				if stdin != "hunter2\nSELECT 1\n;\n" {
+				if !strings.HasPrefix(stdin, "hunter2\nSELECT 1\n;\n") || !markText.MatchString(stdin) {
 					t.Errorf("stdin %q", stdin)
 				}
 				return tc.out, tc.err
@@ -436,7 +458,7 @@ printf ' %s%s ' "$PGPASSWORD" "$MYSQL_PWD"
 			cmd.Env = []string{"PATH=" + bin}
 			cmd.Stdin = strings.NewReader(stdin)
 			out, err := cmd.Output()
-			got = string(out)
+			got = markText.ReplaceAllString(string(out), "")
 			return "1\x00", err
 		}}
 		run(env, model.Check{Type: "sql", Service: service, Query: "SELECT 1;"})

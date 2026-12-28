@@ -142,6 +142,12 @@ func validateSample(p *problems, where string, d *model.Drill) {
 		p.add("%s: sample works with the source types restic and dir, not with %s", where, d.Source.Type)
 	case d.Loaded.Sample == nil:
 		p.add("%s: the recipe %s needs every file, so sample does not work with it. Leave it out", where, d.Loaded.Name)
+	default:
+		for _, f := range slices.Concat(d.Loaded.Sample.Paths, d.Loaded.Sample.Listed) {
+			if strings.ContainsAny(f, `*?[\`) {
+				p.add("%s: sample works only with plain paths, and %q has a *, ?, [ or backslash. Write the path in full, or leave out sample", where, f)
+			}
+		}
 	}
 	n, _ := strconv.ParseInt(m[1], 10, 64)
 	d.SampleBytes = n * map[string]int64{"m": 1e6, "g": 1e9, "t": 1e12}[m[2]]

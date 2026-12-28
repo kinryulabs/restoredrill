@@ -51,6 +51,9 @@ func (a *archive) Latest(context.Context) (model.Snapshot, error) {
 // Size is that of the archive itself, which for a compressed one is less than needed.
 func (a *archive) Size(context.Context, model.Snapshot) (int64, error) { return a.info.Size(), nil }
 
+// A program that writes an archive can pause this long between two parts of it.
+const stillWritten = 5 * time.Minute
+
 var (
 	// tar and the programs it uses to decompress say it in these ways.
 	brokenArchive = regexp.MustCompile(`(?i)unexpected eof|unexpected end of|not in \w+ format|does not look like a tar|crc error|premature|corrupt|invalid compressed|data integrity error|checksum|cannot be read|compressed data|trailing garbage|skipping to next header|decoding error|format not recognized`)
@@ -94,10 +97,10 @@ func (a *archive) Restore(ctx context.Context, _ model.Snapshot, dest string) er
 		return fmt.Errorf("%s, which this archive is compressed with, is not installed", noUnpacker.FindStringSubmatch(stderr)[1])
 	case strings.Contains(stderr, "Cannot mknod"):
 		return errors.New("the archive holds device files, which only root can restore")
+	case time.Since(a.info.ModTime()) < stillWritten:
+		return fmt.Errorf("tar could not read the archive, but it was changed only a moment ago, so it may still be being written: %s", short)
 	case brokenArchive.MatchString(stderr):
 		return explain(ErrDamaged, "the archive %s is damaged or cut off: %s", filepath.Base(a.file), short)
-	case time.Since(a.info.ModTime()) < time.Minute:
-		return fmt.Errorf("tar could not read the archive, which may still be being written: %s", short)
 	}
 	return fmt.Errorf("tar could not unpack the archive: %s", short)
 }

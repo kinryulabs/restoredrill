@@ -84,7 +84,10 @@ func sample(ctx context.Context, src source.Lister, snap model.Snapshot, rule *m
 		return nil, nil
 	}
 	s.choose()
-	if len(s.picked) == 0 {
+	if len(s.paths()) == 0 {
+		return nil, nil // nothing to leave out either: the checks will have something to say
+	}
+	if len(s.picked) == 0 && s.tooLarge > 0 {
 		return nil, unproven(sampleClaim, "Not one of the files fits into the %s that sample allows. Raise it.", disk.Text(limit))
 	}
 	return s, nil
@@ -263,10 +266,10 @@ func (u *unopened) standIn(root *os.Root, name string, size int64, date time.Tim
 	if err != nil {
 		return err
 	}
-	if id, ok := idOf(info); ok && size > 0 {
+	u.files++
+	u.bytes += size
+	if id, ok := idOf(info); ok && size > 0 { // of an empty file, everything is known
 		u.ids[id] = struct{}{}
-		u.files++
-		u.bytes += size
 	}
 	return root.Chtimes(name, date, date)
 }

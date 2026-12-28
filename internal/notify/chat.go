@@ -180,9 +180,12 @@ func noTicks(s string) string { return strings.ReplaceAll(s, "`", "'") }
 
 // noLinks is for where nothing can stop an app from making a link out of an address.
 func noLinks(s string) string {
-	return bareWeb.ReplaceAllString(strings.ReplaceAll(s, "://", "[:]//"), "$1[.]")
+	s = bareWeb.ReplaceAllString(strings.ReplaceAll(s, "://", "[:]//"), "$1[.]")
+	return strings.ReplaceAll(bareHost.ReplaceAllString(s, "[.]$1"), "@", "[at]")
 }
 
+// bareHost is the dot in evil.example.com, but not the one in photo.jpg or 1.5.
+var bareHost = regexp.MustCompile(`(?i)\.([a-z][a-z0-9-]*\.[a-z])`)
 var bareWeb = regexp.MustCompile(`(?i)\b(www)\.`)
 
 // width is the length in UTF-16 units, which is never less than in characters.

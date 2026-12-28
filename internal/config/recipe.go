@@ -256,9 +256,6 @@ func validateRecipe(p *problems, r *model.Recipe) {
 		}
 		for _, f := range slices.Concat(r.Sample.Paths, r.Sample.Listed) {
 			inTree(p, "sample: path", f)
-			if strings.ContainsAny(f, `*?[\`) {
-				p.add("sample: %q must be a plain path, without *, ?, [ or a backslash", f)
-			}
 		}
 		for _, k := range r.Sample.Keep {
 			if k == "" || k == "." || k == ".." || strings.Contains(k, "/") {

@@ -4,6 +4,7 @@ package model
 
 import (
 	"context"
+	"io"
 	"io/fs"
 	"time"
 )
@@ -254,6 +255,8 @@ type Engine interface {
 	OutOfMemory(ctx context.Context, containerID string) bool
 	// Exec returns stdout untrimmed. When the command itself fails, the error works with ExitCode.
 	Exec(ctx context.Context, containerID string, argv []string, stdin []byte) (stdout string, err error)
+	// ExecTo is Exec for output of any size.
+	ExecTo(ctx context.Context, containerID string, argv []string, stdin []byte, stdout io.Writer) error
 	// CopyIn places a host file inside the container.
 	CopyIn(ctx context.Context, containerID, hostPath, containerPath string) error
 	// HTTP makes a GET from inside the run's network, using a helper container.
