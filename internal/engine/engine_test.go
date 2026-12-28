@@ -285,6 +285,11 @@ func TestExecErrors(t *testing.T) {
 			}
 		})
 	}
+	// A command that says itself that it tested nothing. What it prints is the reason.
+	out, err := fakeCLI(t, "podman", up+"echo why; exit 126").Exec(t.Context(), "c1", []string{"x"}, nil)
+	if code, ok := model.ExitCode(err); code != 126 || ok || out != "why\n" {
+		t.Errorf("code %d, %v, output %q", code, ok, out)
+	}
 	// Every other method talks to the engine, never to the app.
 	c := fakeCLI(t, "podman", "exit 1")
 	if _, err := c.Start(t.Context(), "r", model.Service{Name: "db", Image: "x"}, nil); err == nil {

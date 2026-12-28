@@ -104,12 +104,29 @@ vars:
 
 Checks that the database is undamaged, has users and was in use shortly before the backup; that every repository is there, undamaged by `git fsck`, and at the commits the database knows; that attachments, LFS files and packages are there with the right size; and that Forgejo runs on the data.
 
-- For the default SQLite database and the normal image only, not the rootless one, whose folders are laid out differently.
+- For the default SQLite database; for others see below. And for the normal image only, not the rootless one, whose folders are laid out differently.
 - Stopping Forgejo during the backup is safest. If you copy the folder while it runs, include `gitea.db-wal`: the newest changes are in there. For a backup made while people push, raise `max_branches_off` a little.
 - If the drill reports branches that disagree although nobody pushed, Forgejo's own list may be out of date. Under *Site administration*, run "Sync missed branches from Git data to database".
 - `git fsck` reads every object. With many large repositories, raise `timeout` in the drill.
 - Commits that `git fsck` finds oddly written are accepted, as old projects have them.
 - Not checked: avatars, the files of Actions, and storage moved elsewhere in `app.ini`, such as S3. For attachments, LFS files or packages kept elsewhere the check fails.
+
+### forgejo-postgres, forgejo-mysql
+
+As `forgejo`, for PostgreSQL, and for MariaDB and MySQL:
+
+```yaml
+recipe: forgejo-postgres
+vars:
+  data: srv/forgejo
+  dump: srv/dumps/forgejo-*.sql
+  version: 17.0.5
+  postgres: "18.7"         # forgejo-mysql has image: docker.io/library/mariadb:11.8.10
+```
+
+- Make the dump with `pg_dump`, `mariadb-dump` or `mysqldump`. The archive that `forgejo dump` writes does not work.
+- Best with Forgejo stopped. Otherwise dump and copy at a quiet time, or raise `max_branches_off` a little: a push in between counts as a branch that disagrees.
+- `app.ini` still names your live database. The drill replaces those settings by its own.
 
 ### paperless
 
@@ -122,13 +139,28 @@ vars:
   postgres: "18.7"
 ```
 
-Checks that the dump loads, is recent and holds accounts and documents; that the original and the archived PDF of every document are on disk; that Paperless's own sanity check finds no error, which compares every file with its stored checksum; and that Paperless starts.
+Checks that the dump loads, is recent and holds accounts and documents; that the original and the archived PDF of every document are on disk; that Paperless's own sanity check finds no error, which compares every file with its stored checksum and names the ones that are wrong; and that Paperless starts.
 
-- For PostgreSQL only, the choice Paperless's installer suggests. Make the dump with `pg_dump`, in plain SQL or with `--format=custom`.
+- For PostgreSQL, the choice Paperless's installer suggests; for SQLite see below. Make the dump with `pg_dump`, in plain SQL or with `--format=custom`.
 - The sanity check also wants the thumbnails. A backup without them fails, although Paperless can make them again.
 - The `data` folder is not needed: with PostgreSQL it holds the search index, which Paperless builds again, and logs.
 - Keep `PAPERLESS_SECRET_KEY` and your other settings too. They are in your compose files, not in these folders, and the drill cannot check them.
 - Not for the folder that `document_exporter` writes.
+
+### paperless-sqlite
+
+As `paperless`, for SQLite:
+
+```yaml
+recipe: paperless-sqlite
+vars:
+  data: srv/paperless/data        # holds db.sqlite3
+  media: srv/paperless/media      # holds documents
+  version: 3.6.3
+```
+
+- Stopping Paperless during the backup is safest. If you copy the folder while it runs and there is a `db.sqlite3-wal`, include it.
+- MariaDB is not covered.
 
 ### mongodb
 
