@@ -84,6 +84,13 @@ type Scan struct {
 	namesLost  bool     // there were more
 	links      []string // the first maxLinks symbolic links
 
+	loose     map[string]*loose  // what lies directly in folders with a dump or an app, or on the way to one
+	readings  map[string]reading // see untangle
+	sampled   int
+	untangled bool
+	slotLike  [][]*dump // see findSlots
+	inside    []string  // dumps among an app's own files
+
 	open []*folder // the folders that lead to the present entry, from the top
 	kept int       // folders in stats that are there because of what is next to them
 }
@@ -98,7 +105,8 @@ type stat struct {
 // that were backed up. absolute says that paths belong below /.
 func NewScan(at time.Time, absolute bool, roots []string) *Scan {
 	s := &Scan{at: at, absolute: absolute, marked: map[string]marks{}, dumps: map[string]*dump{},
-		immich: map[string]source.Entry{}, immichCount: map[string]int{}, configs: map[string]settings{}, sqlite: map[string]*database{}, stats: map[string]*stat{}, names: map[string][]string{}}
+		immich: map[string]source.Entry{}, immichCount: map[string]int{}, configs: map[string]settings{}, sqlite: map[string]*database{}, stats: map[string]*stat{}, names: map[string][]string{},
+		loose: map[string]*loose{}, readings: map[string]reading{}}
 	s.stats[""] = &stat{}
 	for _, r := range roots[:min(len(roots), maxStats)] {
 		s.stats[rel(r)] = &stat{}
@@ -248,7 +256,7 @@ var (
 	// Such as Automatic_backup_2026.12.3_2026-12-28_04.45_00012345.tar.
 	haBackup   = regexp.MustCompile(`^(?:Automatic|Custom)_backup_20\d\d\.\d+\.\d.*\.tar$`)
 	immichName = regexp.MustCompile(`^immich-db-backup-\d.*\.sql(\.gz)?$`)
-	dumpName   = regexp.MustCompile(`(?i)\.(sql|psql|dump|pgdump|archive)([-_.]?[\d][-_.\dTZ]*)?(\.(gz|bz2|xz|zst))?$`)
+	dumpName   = regexp.MustCompile(`(?i)\.(sql|psql|dump|pgdump|archive|backup)([-_.]?[\d][-_.\dTZ]*)?(\.(gz|bz2|xz|zst))?$`)
 )
 
 func later(a, b source.Entry) bool {
@@ -296,6 +304,7 @@ type folder struct {
 	path    string
 	stat    stat
 	below   []folder
+	loose   loose
 	lost    bool // there were more below, with no stat
 	telling bool
 }
@@ -316,6 +325,9 @@ func (s *Scan) follow(e source.Entry, dir string) {
 		s.open = append(s.open, &folder{path: e.Path})
 	case "file":
 		top.stat.add(e)
+		if base := path.Base(e.Path); !dumpName.MatchString(base) || backupName.MatchString(base) {
+			top.loose.add(e, top.telling)
+		}
 	}
 }
 
@@ -327,6 +339,9 @@ func (s *Scan) leave() {
 	s.open = s.open[:len(s.open)-1]
 	if f.telling {
 		s.overflow = s.overflow || f.lost
+		if len(s.loose) < maxLoose {
+			s.loose[f.path] = &f.loose
+		}
 		for _, b := range f.below {
 			if s.stats[b.path] == nil && s.kept < maxStats {
 				s.kept++
@@ -459,6 +474,7 @@ func (s *Scan) Peek(each, total int64) []source.Entry {
 	if each == 0 {
 		each, total = math.MaxInt64, math.MaxInt64
 	}
+	s.untangle()
 	claimed := s.claimed()
 	var out []source.Entry
 	for _, x := range slices.Sorted(maps.Keys(s.marked)) {
@@ -484,8 +500,12 @@ func (s *Scan) Peek(each, total int64) []source.Entry {
 	}
 	var dumps []*dump
 	for key, d := range s.dumps {
-		if within(d.newest.Path, claimed) {
+		// What lies at the top of such a folder is not from a user of the app.
+		if dir := parent(d.newest.Path); below(dir, claimed) {
 			delete(s.dumps, key)
+			if len(s.inside) < maxGroups && writable(d.newest.Path) {
+				s.inside = append(s.inside, d.newest.Path)
+			}
 		} else if d.newest.Size > 0 && writable(d.newest.Path) {
 			dumps = append(dumps, d)
 		}

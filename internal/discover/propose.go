@@ -29,6 +29,9 @@ type Drill struct {
 	Include []string // paths without a slash in front; none for everything
 	Vars    []Var
 	Notes   []string
+
+	dump   *dump
+	folder string // to restore because of the dump; the rest of it is not looked at
 }
 
 type Var struct{ Name, Value, Note string }
@@ -45,7 +48,13 @@ func (s *Scan) Propose(roots []string, defaults Defaults) (drills []Drill, notes
 	for len(s.open) > 0 {
 		s.leave()
 	}
-	p := &proposer{Scan: s, defaults: defaults, claims: s.claimed(), kinds: map[string][]string{}}
+	s.untangle()
+	p := &proposer{Scan: s, defaults: defaults, claims: s.claimed(), wasDump: map[string]bool{}, kinds: map[string][]string{}}
+	p.dropOtherBackups()
+	for key := range p.dumps {
+		p.wasDump[key] = true
+	}
+	p.dropOlder()
 	p.dropRarer()
 	p.findApps()
 	for _, x := range p.kinds["vaultwarden"] {
@@ -74,13 +83,17 @@ func (s *Scan) Propose(roots []string, defaults Defaults) (drills []Drill, notes
 	}
 	p.databases()
 	p.splitSeries()
+	p.numbered()
 	if len(p.drills) == 0 {
 		p.folders(roots)
 	}
-	for i := range p.drills {
-		p.drills[i].Include = p.tidy(p.drills[i].Include)
-	}
 	p.leftOver()
+	for i, d := range p.drills {
+		if d.dump != nil {
+			d.Include = append(d.Include, d.folder)
+		}
+		p.drills[i].Include = p.tidy(d.Include)
+	}
 	return p.drills, p.notes
 }
 
@@ -88,6 +101,7 @@ type proposer struct {
 	*Scan
 	defaults Defaults
 	claims   []string
+	wasDump  map[string]bool
 	kinds    map[string][]string // app to the folders it was found in
 	drills   []Drill
 	notes    []string
@@ -490,7 +504,18 @@ func (p *proposer) pick(want wanted, x string) choice {
 		}
 	}
 	if len(candidates) == 0 {
-		return choice{value: FillIn, note: "the database dump; none was found. Without one, the files alone do not bring the app back"}
+		note := "the database dump; none was found. Without one, the files alone do not bring the app back"
+		var inside []string
+		slices.Sort(p.inside)
+		for _, f := range p.inside {
+			if slices.ContainsFunc(want.apps, func(a string) bool { return strings.Contains(strings.ToLower(path.Base(f)), a) }) || within(f, []string{x}) {
+				inside = append(inside, f)
+			}
+		}
+		if len(inside) > 0 {
+			note = "the database dump. Among the app's files there is " + p.list(inside) + ", which was not looked into, as users can put anything there. Is that it?"
+		}
+		return choice{value: FillIn, note: note}
 	}
 	var names []string
 	for _, d := range candidates {
@@ -513,7 +538,7 @@ func (p *proposer) useDump(d *Drill, c choice) {
 		x.used = true
 	}
 	if c.picked {
-		d.Include = append(d.Include, c.include)
+		d.dump, d.folder = c.dumps[0], c.include
 		p.old(d, c.newest)
 	}
 	if c.more != "" {
@@ -552,15 +577,47 @@ func (s *Scan) sorted() []*dump {
 	return out
 }
 
+var numberedOld = regexp.MustCompile(`^(.*\D)\.(\d{1,3})(?:\.(?:gz|bz2|xz|zst))?$`)
+
+// dropOlder leaves only the first of shop.sql, shop.sql.1, shop.sql.2.gz, as logrotate
+// calls them.
+func (p *proposer) dropOlder() {
+	type member struct {
+		*dump
+		number int
+	}
+	groups := map[string][]member{}
+	for _, d := range p.sorted() {
+		if d.count > 1 {
+			continue
+		}
+		if m := numberedOld.FindStringSubmatch(d.newest.Path); m != nil {
+			groups[m[1]] = append(groups[m[1]], member{d, num(m[2])})
+		} else {
+			groups[d.newest.Path] = append(groups[d.newest.Path], member{d, 0})
+		}
+	}
+	for _, all := range groups {
+		slices.SortFunc(all, func(a, b member) int { return a.number - b.number })
+		first := all[0]
+		last := first
+		for _, d := range all[1:] {
+			same, unclear := sameDatabase(first.dump, d.dump)
+			if (same || unclear) && !d.newest.ModTime.After(last.newest.ModTime) {
+				first.older++
+				delete(p.dumps, d.key)
+				last = d
+			}
+		}
+	}
+}
+
 // dropRarer leaves only the most frequent of a database's dumps that are kept for longer
 // by the week or month: the others are older than dump_age on most days.
 func (p *proposer) dropRarer() {
 	families := map[string][]*dump{}
 	for _, d := range p.sorted() {
 		if key, rank := d.family(); rank >= 0 {
-			if d.head != nil {
-				key += "\n" + d.head.engine
-			}
 			families[key] = append(families[key], d)
 		}
 	}
@@ -572,23 +629,78 @@ func (p *proposer) dropRarer() {
 			// On the day of the weekly one there may be no daily one. Weeks without mean that
 			// they have stopped, which is for the drills to tell.
 			i := slices.IndexFunc(kept, func(k *dump) bool {
-				return rank(k) < rank(d) && d.newest.ModTime.Sub(k.newest.ModTime) < 8*24*time.Hour
+				if rank(k) >= rank(d) || d.newest.ModTime.Sub(k.newest.ModTime) >= 8*24*time.Hour {
+					return false
+				}
+				same, unclear := sameDatabase(k, d)
+				if unclear && d.perhaps == "" {
+					d.perhaps = k.newest.Path
+				}
+				return same
 			})
 			if i < 0 {
 				kept = append(kept, d)
 				continue
 			}
+			seen := kept[i].holds() != nil && d.holds() != nil
+			kept[i].rarerSeen = seen && (kept[i].rarerSeen || len(kept[i].rarer) == 0)
 			kept[i].rarer = append(kept[i].rarer, rotations[rank(d)])
 			delete(p.dumps, d.key)
 		}
 	}
 }
 
-func (d *dump) rarerNote() string {
-	if len(d.rarer) == 0 {
-		return ""
+// sameDatabase tells whether two dumps, whose paths differ only by date and a word like
+// daily, are of one database: they hold the same tables, but for one or a tenth of them, as
+// an app gets new ones. If one could not be read, the words must be names of folders, as
+// backup programs have them; daily_sales can be a name of its own.
+func sameDatabase(a, b *dump) (same, unclear bool) {
+	if a.head != nil && b.head != nil && (a.head.engine != b.head.engine || a.head.name != "" && b.head.name != "" && a.head.name != b.head.name) {
+		return false, false
 	}
-	return " The " + strings.Join(slices.Compact(d.rarer), " and ") + " ones of the same database get no drill."
+	x, y := a.holds(), b.holds()
+	if len(x) == 0 || len(y) == 0 {
+		inFolder := rotationFolder(a) && rotationFolder(b)
+		return inFolder, !inFolder
+	}
+	in := map[string]bool{}
+	for _, t := range x {
+		in[t] = true
+	}
+	both := 0
+	for _, t := range y {
+		if in[t] {
+			both++
+		}
+	}
+	return both > 0 && len(x)+len(y)-2*both <= max(1, max(len(x), len(y))/10), false
+}
+
+// holds lists the tables or collections in a dump, if any were seen.
+func (d *dump) holds() []string {
+	if d.head == nil {
+		return nil
+	}
+	return append(slices.Clone(d.head.tables), d.head.collections...)
+}
+
+func rotationFolder(d *dump) bool {
+	return slices.ContainsFunc(split(parent(d.key)), func(p string) bool { return slices.Contains(rotations, strings.ToLower(p)) })
+}
+
+func (d *dump) rarerNote() string {
+	which := ""
+	if d.older > 0 {
+		which = " Older ones with a number at the end get no drill."
+	}
+	if len(d.rarer) == 0 {
+		return which
+	}
+	which += " The " + strings.Join(slices.Compact(d.rarer), " and ") + " ones of the same database get no drill."
+	if !d.rarerSeen {
+		which += " That it is the same is told from the names only: not all could be looked into."
+	}
+	return which
 }
 
 // splitSeries warns when several series look like one whose names were not understood:
@@ -619,6 +731,41 @@ func (p *proposer) splitSeries() {
 		}
 		if len(chain) > 1 {
 			p.say(checkThis+"these dumps hold the same tables and were made one after the other: %s. If they are one series, keep one drill for it, and in its dump write * for the part of the name that changes.", p.few(chain))
+		}
+	}
+}
+
+var backupName = regexp.MustCompile(`(?i)\.backup[-_.\dTZ]*(?:\.(?:gz|bz2|xz|zst))?$`)
+
+// dropOtherBackups takes files called .backup only for dumps if they are: pgAdmin calls
+// them so, and many other programs what they write.
+func (p *proposer) dropOtherBackups() {
+	var large []string
+	for _, d := range p.sorted() {
+		if !backupName.MatchString(d.newest.Path) || d.head != nil && d.head.engine != "" {
+			continue
+		}
+		if d.head == nil && d.wasLeft {
+			large = append(large, p.show(d.newest.Path))
+		}
+		delete(p.dumps, d.key)
+	}
+	if len(large) > 0 {
+		p.say("Too large to look into here, so there is no drill: %s. If pg_dump or pgAdmin made it, use the recipe postgres.", p.few(large))
+	}
+}
+
+// numbered names dumps whose names differ by a number that may be the hour or day.
+func (p *proposer) numbered() {
+	for _, all := range p.slotLike {
+		var names []string
+		for _, d := range all {
+			if p.dumps[d.key] == d {
+				names = append(names, p.show(d.newest.Path))
+			}
+		}
+		if len(names) > 2 {
+			p.say(checkThis+"these names differ only by a number: %s. If it is the hour or day, and the files are overwritten in turn, keep one drill for them, and in its dump write * for the number.", p.few(names))
 		}
 	}
 }
@@ -655,8 +802,9 @@ func (p *proposer) databases() {
 	}
 }
 
-func (p *proposer) few(items []string) string {
-	const most = 5
+func (p *proposer) few(items []string) string { return p.atMost(5, items) }
+
+func (p *proposer) atMost(most int, items []string) string {
 	text := strings.Join(items[:min(len(items), most)], ", ")
 	if n := len(items) - most; n > 0 {
 		text += " and " + number(int64(n)) + " more"
@@ -688,7 +836,7 @@ func (p *proposer) database(d *dump) {
 	}
 	w := p.place(d, engine == "mongodb")
 	include := w.include
-	out := &Drill{Recipe: engine, Name: cmp.Or(d.title(), engine), Title: "database dump " + p.show(w.path()), Include: []string{include}}
+	out := &Drill{Recipe: engine, Name: cmp.Or(d.title(), engine), Title: "database dump " + p.show(w.path()), dump: d, folder: include}
 	switch {
 	case d.newest.Size == 0:
 		out.note("The newest one, %s, is empty.", p.show(d.newest.Path))
@@ -700,6 +848,9 @@ func (p *proposer) database(d *dump) {
 	p.old(out, d.newest.ModTime)
 	if note := strings.TrimSpace(w.note + d.rarerNote()); note != "" {
 		out.note("%s", note)
+	}
+	if d.perhaps != "" {
+		out.note(checkThis+"it may be a weekly, monthly or similar copy of %s, but what they hold could not be compared. If it is, delete this drill.", p.show(d.perhaps))
 	}
 	if st := p.stats[include]; include != path.Join(d.firstDir, d.firstBase) && st != nil && st.bytes > 10<<30 {
 		out.note("Every drill restores all of %s, %s, because the dump's name changes. Keeping fewer old ones there makes it faster.", p.show(include), disk.Text(st.bytes))
@@ -779,7 +930,7 @@ var dumpWords = regexp.MustCompile(`(?i)^(?:db|dumps?|backups?|data|database|sql
 
 // title names a drill after the dump, or after a folder when the name says nothing.
 func (d *dump) title() string {
-	base := undate(d.firstBase).loose
+	base := d.undate(d.firstBase).loose
 	base = strings.ReplaceAll(dumpName.ReplaceAllString(strings.ReplaceAll(base, "*", ""), ""), "*", "")
 	for _, ext := range []string{".gz", ".bz2", ".xz", ".zst", ".sql", ".dump", ".archive", ".psql", ".pgdump"} {
 		base = strings.TrimSuffix(base, ext)
@@ -888,51 +1039,6 @@ func (p *proposer) tidy(include []string) []string {
 		return nil
 	}
 	return slices.DeleteFunc(slices.Clone(include), func(i string) bool { return below(i, include) })
-}
-
-// leftOver names the largest folders that no drill looks at.
-func (p *proposer) leftOver() {
-	covered := p.covered
-	for _, d := range p.drills {
-		if len(d.Include) == 0 {
-			return
-		}
-		covered = append(covered, d.Include...)
-	}
-	children := p.children()
-	var rest []string
-	var walk func(string)
-	walk = func(dir string) {
-		if p.stats[dir].files == 0 || within(dir, covered) {
-			return
-		}
-		if slices.ContainsFunc(covered, func(c string) bool { return within(c, []string{dir}) }) {
-			for _, c := range children[dir] {
-				walk(c)
-			}
-			return
-		}
-		rest = append(rest, dir)
-	}
-	walk("")
-	slices.SortStableFunc(rest, func(a, b string) int { return cmp.Compare(p.stats[b].bytes, p.stats[a].bytes) })
-	var text []string
-	for _, r := range rest {
-		text = append(text, fmt.Sprintf("%s (%s, %s)", p.show(r), files(p.stats[r].files), disk.Text(p.stats[r].bytes)))
-	}
-	if len(text) > 0 {
-		p.say("In the backup, but in no drill: %s. For plain folders there is the recipe files.", p.few(text))
-	}
-	if p.overflow {
-		p.say("The backup holds so much that not everything was looked at.")
-	}
-}
-
-func files(n int64) string {
-	if n == 1 {
-		return "1 file"
-	}
-	return number(n) + " files"
 }
 
 func number(n int64) string {

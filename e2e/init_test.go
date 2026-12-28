@@ -38,7 +38,8 @@ func TestInit(t *testing.T) {
 	}
 	l.wait("postgres starts", func() error { return psql("SELECT 1") })
 	l.must(psql("CREATE TABLE orders AS SELECT generate_series(1, 50) AS id"))
-	l.must(l.writeLive("dumps/shop-2026-01-02.dump", []byte(l.sh("", "podman", "exec", db, "pg_dump", "--username=postgres", "--format=custom"))))
+	l.must(l.writeLive("dumps/shop-2026-01-02.backup", []byte(l.sh("", "podman", "exec", db, "pg_dump", "--username=postgres", "--format=custom"))))
+	l.must(l.writeLive("dumps/crm-2026-01-02.sql.gpg", []byte("x")))
 	l.backup("all")
 
 	config := filepath.Join(l.dir, "c.yaml")
@@ -48,6 +49,9 @@ func TestInit(t *testing.T) {
 	filled := strings.Replace(string(text), "query: FILL-IN", "query: SELECT count(*) FROM orders", 1)
 	if !strings.Contains(filled, "recipe: gitea\n") || strings.Contains(filled, "Forgejo") {
 		t.Error("the Gitea was not recognised for sure")
+	}
+	if !strings.Contains(filled, "crm-*.sql.gpg (1 file") {
+		t.Error("the dump that cannot be tested was not named")
 	}
 	if n := strings.Count(filled, ": FILL-IN"); n > 0 {
 		t.Errorf("%d more to fill in", n)

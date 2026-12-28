@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -260,6 +261,14 @@ func TestNoPatternFindsAnotherDatabase(t *testing.T) {
 			return fmt.Sprintf("%s_2026-05-%02d_04h00m.May.%s.sql.gz", db, day, db)
 		},
 		func(db string, day int) string { return fmt.Sprintf("%s-20260%d.sql", db, day) },
+		func(db string, day int) string {
+			return fmt.Sprintf("all-2026-05-%02d_%d.sql", day, 1001+slices.Index(names, db))
+		},
+		func(db string, day int) string {
+			return fmt.Sprintf("all-2026-05-%02d_145406_%d.sql", day, 1001+slices.Index(names, db))
+		},
+		func(db string, day int) string { return fmt.Sprintf("%s-%02d.sql", db, day) },
+		func(db string, day int) string { return fmt.Sprintf("%s-2026-05-%02d.backup", db, day) },
 		// Not dumps, or not recognised as such.
 		func(db string, day int) string { return fmt.Sprintf("shop.sql-%s-202605%02d.gz", db, day) },
 		func(db string, day int) string { return fmt.Sprintf("%s.sql-notes%d.gz", db, day) },
@@ -269,12 +278,12 @@ func TestNoPatternFindsAnotherDatabase(t *testing.T) {
 	seed := uint64(time.Now().UnixNano())
 	t.Logf("seed %d", seed)
 	r := rand.New(rand.NewPCG(seed, 0))
-	open, written := 0, 0
+	open, written, unclear := 0, 0, 0
 	for range 300 {
 		root := t.TempDir()
 		owner := map[string]string{}
 		s := NewScan(now, true, nil)
-		for _, i := range r.Perm(len(names))[:2+r.IntN(5)] {
+		for nth, i := range r.Perm(len(names))[:2+r.IntN(5)] {
 			db, habit := names[i], habits[r.IntN(len(habits))]
 			for day := range 1 + r.IntN(4) {
 				p := path.Join("d", habit(db, day+1))
@@ -292,10 +301,15 @@ func TestNoPatternFindsAnotherDatabase(t *testing.T) {
 				if up := path.Dir(p); up != "d" {
 					s.Add(source.Entry{Path: up, Type: "dir"})
 				}
-				s.Add(source.Entry{Path: p, Type: "file", ModTime: now.Add(time.Duration(day) * time.Hour)})
+				s.Add(source.Entry{Path: p, Type: "file", ModTime: now.AddDate(0, 0, day).Add(time.Duration(nth) * 20 * time.Second)})
 			}
 		}
+		s.untangle()
 		for _, d := range s.sorted() {
+			if d.unclear {
+				unclear++
+				continue // and that is said
+			}
 			mine := owner[d.newest.Path]
 			for p, db := range owner { // the others are newer
 				at := now
@@ -337,8 +351,8 @@ func TestNoPatternFindsAnotherDatabase(t *testing.T) {
 			}
 		}
 	}
-	t.Logf("%d written, %d left open", written, open)
-	if open > written/10 {
+	t.Logf("%d written, %d left open, %d unclear", written, open, unclear)
+	if open+unclear > written/10 {
 		t.Error("too many were left open to be of use")
 	}
 }

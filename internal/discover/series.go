@@ -24,6 +24,13 @@ type dump struct {
 	used      bool
 	wasLeft   bool     // too large to look into
 	rarer     []string // the same database's weekly and monthly dumps, which get no drill
+	rarerSeen bool     // whether what those hold was compared
+	older     int      // how many of it logrotate has numbered
+	perhaps   string   // a dump of which this may be the weekly or monthly one
+	reading   reading
+	unclear   bool           // whether the number behind the date is a time
+	samples   []source.Entry // see untangle
+	lost      bool           // there were more
 }
 
 // Files with these in their path come with a program, not from a backup job.
@@ -34,12 +41,19 @@ func (s *Scan) addDump(e source.Entry, dir, base string) {
 	if strings.HasPrefix(dir, "usr/") || slices.ContainsFunc(parts, func(p string) bool { return slices.Contains(programs, p) }) {
 		return
 	}
-	key := seriesKey(e.Path)
+	if d := s.group(seriesKey(e.Path), e); d != nil && d.dated {
+		s.sample(d, e)
+	}
+}
+
+// group adds a dump to a series.
+func (s *Scan) group(key string, e source.Entry) *dump {
+	dir, base := parent(e.Path), path.Base(e.Path)
 	d := s.dumps[key]
 	if d == nil {
 		if len(s.dumps) >= maxGroups {
 			s.overflow = true
-			return
+			return nil
 		}
 		d = &dump{key: key, firstDir: dir, firstBase: base, sameDir: true, sameBase: true, newest: e}
 		s.dumps[key] = d
@@ -48,10 +62,11 @@ func (s *Scan) addDump(e source.Entry, dir, base string) {
 	d.sameDir = d.sameDir && dir == d.firstDir
 	d.sameBase = d.sameBase && base == d.firstBase
 	d.dated = d.dated || undate(base).full
-	d.datedDir = d.datedDir || slices.ContainsFunc(parts, func(p string) bool { return undate(p).whole() })
+	d.datedDir = d.datedDir || slices.ContainsFunc(strings.Split(dir, "/"), func(p string) bool { return undate(p).whole() })
 	if later(e, d.newest) {
 		d.newest = e
 	}
+	return d
 }
 
 // remember keeps the path of a file that a pattern for dumps could find, whatever it is:
@@ -90,7 +105,7 @@ func (d *dump) places() []place {
 		at := parent(d.newest.Path)
 		w := place{dir: globEscape.Replace(at), name: globEscape.Replace(path.Base(d.newest.Path)), include: at}
 		if nameVaries {
-			w.name = form(undate(path.Base(d.newest.Path)))
+			w.name = form(d.undate(path.Base(d.newest.Path)))
 		}
 		if dirVaries {
 			parts := strings.Split(at, "/")
@@ -128,10 +143,13 @@ func (s *Scan) place(d *dump, across bool) place {
 		// That recipe picks the newest folder first, whether the dump is in it or not.
 		all = all[len(all)-1:]
 	}
-	own := func(p string) bool { return seriesKey(p) == d.key }
+	own := func(p string) bool { return s.key(p) == d.key }
 	w := s.firstClear(all, own, d.newest.Path, d.count, across)
-	if u := undate(path.Base(d.newest.Path)); name && dumpName.MatchString("x"+strings.TrimPrefix(u.loose, "*")) && strings.HasPrefix(u.loose, "*.") && (!u.full || d.title() == "") {
+	if u := d.undate(path.Base(d.newest.Path)); name && dumpName.MatchString("x"+strings.TrimPrefix(u.loose, "*")) && strings.HasPrefix(u.loose, "*.") && (!u.full || d.title() == "") {
 		w.note = checkThis + "nothing but a day or date in the names says which database they are of. Make sure that they are all of the same one. " + w.note
+	}
+	if d.unclear {
+		w.note = checkThis + "some names differ only by a number behind the date. It is taken for the time. If it stands for a database, write it out in dump, and make a drill for each. " + w.note
 	}
 	return w
 }
