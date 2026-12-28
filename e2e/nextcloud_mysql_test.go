@@ -112,7 +112,9 @@ func testNextcloudMySQL(t *testing.T, image string, encrypted bool) {
 	with := func(more string) []string { return append(small[:len(small):len(small)], "--exclude="+more) }
 	l.backup("healthy", small...)
 	l.backup("files-left-out", with(l.live+"/nextcloud/html/data/someone/files")...)
-	l.asRoot("mkdir nextcloud/html/data/people; mv nextcloud/html/data/someone nextcloud/html/data/people/jdoe")
+	l.asRoot("mv nextcloud/html/custom_apps nextcloud/html/apps-extra")
+	l.backup("apps-in-another-folder", small...)
+	l.asRoot("mv nextcloud/html/apps-extra nextcloud/html/custom_apps; mkdir nextcloud/html/data/people; mv nextcloud/html/data/someone nextcloud/html/data/people/jdoe")
 	l.backup("ldap", small...)
 	l.asRoot("mv nextcloud/html/data/people/jdoe nextcloud/html/data/someone; rmdir nextcloud/html/data/people")
 	l.backup("config-left-out", with("config.php")...)
@@ -146,6 +148,7 @@ func testNextcloudMySQL(t *testing.T, image string, encrypted bool) {
 		run("master-key-left-out", "master-key-left-out", model.Fail, "dump.sql", "its master key is there")
 		return
 	}
+	run("healthy-apps-in-another-folder", "apps-in-another-folder", model.Pass, "dump.sql")
 	run("files-left-out", "files-left-out", model.Fail, "dump.sql", "Every file the users stored", "missing")
 	run("config-left-out", "config-left-out", model.Fail, "dump.sql", "does not contain", "config.php")
 	run("dump-missing", "healthy", model.Fail, "gone.sql", "does not contain", "gone.sql")
@@ -154,5 +157,7 @@ func testNextcloudMySQL(t *testing.T, image string, encrypted bool) {
 	run("dump-job-stopped", "healthy", model.Fail, "old.sql", "shortly before the backup", "30 days")
 	run("old-data-in-a-new-dump", "healthy", model.Fail, "stale.sql", "database was in use", "30 days")
 	run("no-users", "healthy", model.Fail, "no-users.sql", "user accounts", "returned 0")
-	run("empty-database", "healthy", model.Fail, "empty-database.sql", "has Nextcloud's tables in it", "returned 0")
+	run("empty-database", "healthy", model.Fail, "empty-database.sql", "has Nextcloud's tables in it", "oc_users is missing")
+	l.drill(drill{name: "another-table-prefix", tag: "healthy", recipe: "nextcloud-mysql", want: model.Error, says: []string{"has Nextcloud's tables in it", "begin with oc_"}, vars: map[string]string{
+		"image": image, "html": "nextcloud/html", "data": "nextcloud/html/data", "dump": "nextcloud/dump.sql", "table_prefix": "nc_", "min_users": "2", "min_files": "3"}})
 }

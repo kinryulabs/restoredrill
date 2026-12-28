@@ -48,7 +48,7 @@ Checks that the dump loads, is recent and holds accounts; that every file the da
 
 - For PostgreSQL only. Make the dump with `pg_dump`, in plain SQL or with `--format=custom`. For one by `pg_dumpall`, set `database` to the name of the live database.
 - Best made the way Nextcloud's manual says: maintenance mode on, dump, copy the files, maintenance mode off. For a backup made while people work, raise `max_missing` a little.
-- `html` can be the whole folder, or only `config`, `custom_apps` and `themes`. Program files that are missing come from the image.
+- `html` can be the whole folder, or only `config`, `custom_apps`, `themes` and any other folder with apps you added. Program files that are missing come from the image.
 - `config.php` still names your live database, Redis and domain. The drill does not edit it. It adds `config/zz-undisaster.config.php` to the throwaway copy, which Nextcloud reads last. That file points at the drill's own database, looks for apps in the folders of `html`, turns caches off, and turns maintenance mode off.
 - The drill gives the restored copy to the web server's user, because restored files belong to whoever ran the restore.
 - `dump_age` is used twice: for the time the dump was written, and for the last background job recorded in it. That second one finds a fresh dump of an old database. If your background jobs only run when somebody opens a page (the AJAX setting), raise it.

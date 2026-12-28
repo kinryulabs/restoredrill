@@ -78,6 +78,14 @@ services:
         # The image's own start-up upgrades or refuses other versions. It is only
         # needed when the backup leaves out Nextcloud's program files.
         if [ -f /var/www/html/version.php ]; then exec apache2-foreground; fi
+        # It deletes what the image does not have. Added apps can be in any folder.
+        for info in /var/www/html/*/*/appinfo/info.xml; do
+          [ -e "$info" ] || continue
+          app=$${info#/var/www/html/}; app=$${app%/appinfo/info.xml}
+          for path in "$${app%/*}" "$app"; do
+            [ -e "/usr/src/nextcloud/$path" ] || echo "/$path" >> /upgrade.exclude
+          done
+        done
         exec /entrypoint.sh apache2-foreground
     ready:
       # Any answer will do. The checks below judge it, and say what is wrong.
@@ -97,11 +105,30 @@ checks:
     path: "${dump}"
     min_bytes: 1
     newest: "${dump_age}"
-  - type: sql
+  - type: exec
     name: The database has Nextcloud's tables in it
     service: database
-    query: SELECT count(*) FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = '${table_prefix}users'
-    min: 1
+    show: true
+    command:
+      - sh
+      - -c
+      - |
+        c=mariadb; command -v $c >/dev/null 2>&1 || c=mysql
+        tables=$(MYSQL_PWD=undisaster $c --batch --skip-column-names --default-character-set=utf8mb4 --user=root "$2" -e "SELECT table_name FROM information_schema.tables WHERE table_schema = DATABASE() AND (table_name LIKE '%users' OR table_name LIKE '%filecache')" 2>/dev/null) ||
+          { echo "the list of tables cannot be read"; exit 126; }
+        has() { printf '%s\n' "$tables" | grep -qxF -- "$1"; }
+        ! has "$1users" || exit 0
+        # Under another prefix, the recipe's setting is wrong and not the backup.
+        for table in $(printf '%s\n' "$tables" | grep 'filecache$'); do
+          prefix=$${table%filecache}
+          if [ "$prefix" != "$1" ] && has "$${prefix}users"; then
+            echo "the tables begin with $${prefix:-nothing}, not with $${1:-nothing}: set table_prefix to what config.php says"; exit 126
+          fi
+        done
+        echo "the table $1users is missing"; exit 1
+      - sh
+      - "${table_prefix}"
+      - "${database}"
   - type: sql
     name: The user accounts are there
     service: database
