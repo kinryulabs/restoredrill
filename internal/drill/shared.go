@@ -115,6 +115,24 @@ func (s *Shared) done(d model.Drill) (id string) {
 	return id
 }
 
+// Close removes what is still there because some of the drills never started. Call it when
+// none is running any more.
+func (s *Shared) Close(ctx context.Context, workDir string, eng model.Engine) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ctx, stop := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
+	defer stop()
+	var errs []error
+	for key, k := range s.kept {
+		if k.id != "" {
+			errs = append(errs, removeTree(ctx, eng, filepath.Join(workDir, k.id)))
+		}
+		delete(s.kept, key)
+	}
+	clear(s.left)
+	return errors.Join(errs...)
+}
+
 // newRunDir makes a folder that Clean recognises, should this process be killed.
 func newRunDir(dir string) error {
 	return errors.Join(os.MkdirAll(dir, 0o700), os.WriteFile(filepath.Join(dir, marker), nil, 0o600))

@@ -88,3 +88,21 @@ func TestAppsDoNotShare(t *testing.T) {
 		t.Errorf("%v", s.left)
 	}
 }
+
+// With --for, some drills that would share never start.
+func TestSharedRestoreIsRemovedEarly(t *testing.T) {
+	work, src := t.TempDir(), &countingSource{fakeSource: good()}
+	drills := []model.Drill{filesDrill(), filesDrill(), filesDrill()}
+	shared := NewShared(drills)
+	r := &Runner{Source: src, WorkDir: work, Shared: shared, Engine: &fakeEngine{}}
+	if res := r.Run(context.Background(), drills[0]); res.Status != model.Pass {
+		t.Fatalf("%+v", res)
+	}
+	if !Leftovers(work) {
+		t.Fatal("nothing was kept for the others")
+	}
+	if err := shared.Close(context.Background(), work, nil); err != nil {
+		t.Fatal(err)
+	}
+	assertEmpty(t, work)
+}

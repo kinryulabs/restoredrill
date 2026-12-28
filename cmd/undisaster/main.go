@@ -466,6 +466,10 @@ func run(ctx context.Context, cfg *model.Config, o options, names []string, stdo
 		}
 		code = worstCode(code, res.Status)
 	})
+	if err := shared.Close(ctx, cfg.WorkDir, eng); err != nil {
+		fmt.Fprintln(stderr, "undisaster: some restored data may be left behind. Run: undisaster clean.", engine.Clean(err.Error()))
+		code = worstCode(code, model.Error)
+	}
 	var waiting []string
 	for i, r := range results {
 		if r == nil {
