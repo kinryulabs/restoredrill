@@ -16,19 +16,21 @@ import (
 
 func TestHomeAssistant(t *testing.T) {
 	l := newLab(t)
-	l.asRoot(`mkdir -p homeassistant/custom_components/teapot homeassistant/themes; cd homeassistant
+	l.asRoot(`mkdir -p homeassistant/custom_components/teapot homeassistant/custom_components/kettle homeassistant/themes; cd homeassistant
 		cat > configuration.yaml <<'END'
 default_config:
 automation: !include automations.yaml
 script: !include scripts.yaml
-input_boolean:
-  guests:
-    name: !secret guests
 http:
   # A comment
   ip_ban_enabled: true
 
   login_attempts_threshold: 5
+sensor:
+  - platform: kettle
+input_boolean:
+  guests:
+    name: !secret guests
 END
 		echo 'guests: Guests are here' > secrets.yaml
 		cat > scripts.yaml <<'END'
@@ -47,6 +49,19 @@ END
   alias: Evening
   triggers: [{trigger: time, at: "22:00:00"}]
   actions: [{action: input_boolean.turn_off, target: {entity_id: input_boolean.guests}}]
+END
+		: > custom_components/kettle/__init__.py
+		echo '{"domain": "kettle", "name": "Kettle", "version": "1.0.0", "documentation": "https://example.com", "codeowners": [], "requirements": [], "iot_class": "calculated"}' > custom_components/kettle/manifest.json
+		cat > custom_components/kettle/sensor.py <<'END'
+from homeassistant.components.sensor import SensorEntity
+
+class Kettle(SensorEntity):
+    _attr_name = "Kettle"
+    _attr_unique_id = "kettle-1"
+    _attr_native_value = 95
+
+def setup_platform(hass, config, add_entities, discovery_info=None):
+    add_entities([Kettle()])
 END
 		cat > custom_components/teapot/manifest.json <<'END'
 {"domain": "teapot", "name": "Teapot", "version": "1.0.0", "documentation": "https://example.com", "codeowners": [], "requirements": [], "config_flow": true, "iot_class": "calculated"}
@@ -133,7 +148,15 @@ END`)
 		grep -q '"stable"' .storage/http
 		sed -i 's/"server_port": 8123/"server_port": 8443, "server_host": ["192.0.2.10"], "ssl_certificate": "\/ssl\/live.pem", "ssl_key": "\/ssl\/live.key"/' .storage/http
 		grep -q live.pem .storage/http
-		sed -i 's/^http:/&\n  ssl_certificate: \/ssl\/live.pem\n  ssl_key: \/ssl\/live.key/' configuration.yaml`)
+		sed -i '/^http:/,/threshold/d' configuration.yaml
+		printf '"http" :\n  ssl_certificate: /ssl/live.pem\n  ssl_key: /ssl/live.key' >> configuration.yaml
+		# A device that was found and never wanted, by an integration that is gone; an old
+		# account whose name was typed with a capital; what a power cut leaves behind.
+		sed -i 's/^    "entries": \[/&\n      {"created_at":"2024-01-01T00:00:00+00:00","data":{},"disabled_by":null,"discovery_keys":{},"domain":"gateway","entry_id":"01J0000000000000000IGN0RED","minor_version":1,"modified_at":"2024-01-01T00:00:00+00:00","options":{},"pref_disable_new_entities":false,"pref_disable_polling":false,"source":"ignore","subentries":[],"title":"Gateway","unique_id":"abc","version":1},/' .storage/core.config_entries
+		grep -q '"gateway"' .storage/core.config_entries
+		sed -i 's/"username": "boss"/"username": "Boss"/' .storage/auth_provider.homeassistant
+		grep -q '"Boss"' .storage/auth_provider.homeassistant
+		: > .storage/tmpabcd1234`)
 
 	l.backup("healthy")
 	l.backup("stale", "--time="+time.Now().AddDate(0, 0, 60).Format(time.DateTime))
@@ -148,6 +171,8 @@ END`)
 		l.asRoot("rm -r homeassistant; mv good homeassistant")
 	}
 	half := func(file string) string { return fmt.Sprintf(`truncate -s $(($(wc -c < %[1]s) / 2)) %[1]s`, file) }
+	broken("areas-emptied", ": > .storage/core.area_registry")
+	broken("yaml-integration-lost", "rm -r custom_components/kettle")
 	broken("entities-lost", "rm .storage/core.entity_registry")
 	broken("entities-cut-off", half(".storage/core.entity_registry"))
 	broken("accounts-cut-off", half(".storage/auth"))
@@ -174,6 +199,8 @@ END`)
 	run("history-left-out", model.Fail, "does not contain", "home-assistant_v2.db")
 	run("secrets-left-out", model.Fail, "recovery mode")
 	run("added-integrations-left-out", model.Fail, "added by hand", "custom_components/teapot")
+	run("yaml-integration-lost", model.Fail, "added by hand", "custom_components/kettle")
+	run("areas-emptied", model.Fail, "are there and whole", "core.area_registry is damaged")
 	run("passwords-left-out", model.Fail, "with their passwords", "1 accounts lack")
 	run("entities-lost", model.Fail, "are there and whole", "core.entity_registry is missing")
 	run("entities-cut-off", model.Fail, "are there and whole", "core.entity_registry is damaged")

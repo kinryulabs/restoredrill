@@ -31,9 +31,10 @@ services:
         for name in core:
             if not os.path.isfile(store + name): found["damaged"].append(f"{name} is missing")
         for name in sorted(os.listdir(store) if os.path.isdir(store) else []):
-            if ".corrupt" in name or not os.path.isfile(store + name): continue # set aside by Home Assistant long ago
+            # Set aside by Home Assistant long ago, or left over from saving when the power went.
+            if ".corrupt" in name or name.startswith("tmp") or not os.path.isfile(store + name): continue
             with open(store + name, "rb") as f: start = f.read(1)
-            if name not in core and start not in (b"{", b"[", b"\0"): continue # an add-on may keep other things here
+            if name not in core and start not in (b"", b"{", b"[", b"\0"): continue # an add-on may keep other things here
             try: load(name)
             except ValueError: found["damaged"].append(f"{name} is damaged or cut off")
 
@@ -43,10 +44,11 @@ services:
             data = auth["data"]
             people = [u for u in data["users"] if not u.get("system_generated") and u.get("is_active", True)]
             logins = {c["user_id"]: c for c in data["credentials"] if c["auth_provider_type"] == "homeassistant"}
-            try: known = {u["username"] for u in load("auth_provider.homeassistant")["data"]["users"]}
+            same = lambda name: str(name).strip().casefold() # as Home Assistant compares them
+            try: known = {same(u["username"]) for u in load("auth_provider.homeassistant")["data"]["users"]}
             except (OSError, ValueError): known = set()
             found["users"] = len(people)
-            found["locked_out"] = sum(c["data"].get("username") not in known for c in logins.values())
+            found["locked_out"] = sum(same(c["data"].get("username")) not in known for c in logins.values())
             people.sort(key=lambda u: (not u.get("is_owner"), "system-admin" not in u.get("group_ids", [])))
             key = os.urandom(32).hex()
             data["refresh_tokens"].append({"id": "undisaster", "user_id": people[0]["id"], "client_id": None, "client_name": "undisaster",
@@ -59,19 +61,27 @@ services:
             found["token"] = (text + b"." + part(hmac.digest(key.encode(), text, hashlib.sha256))).decode()
         except (OSError, ValueError, KeyError, IndexError, TypeError): pass
 
-        # What the automations and the like were doing when they were last seen.
+        # What the automations and the like were doing when they were last seen, and which
+        # integrations had something to show. Those that are only set up in configuration.yaml
+        # have no entry in core.config_entries.
+        busy = set()
         try:
             registry = load("core.entity_registry")["data"]["entities"]
             db = sqlite3.connect("file:/config/home-assistant_v2.db?mode=ro", uri=True)
             for e in registry:
-                if e["entity_id"].split(".")[0] in ("automation", "script", "scene") and e["platform"] in ("automation", "script", "homeassistant") and not e.get("disabled_by"):
-                    row = db.execute("SELECT s.state FROM states s JOIN states_meta m ON m.metadata_id = s.metadata_id WHERE m.entity_id = ? "
-                        "ORDER BY s.last_updated_ts DESC LIMIT 1", (e["entity_id"],)).fetchone()
-                    if row: found["states"][e["entity_id"]] = row[0]
+                if e.get("disabled_by"): continue
+                row = db.execute("SELECT s.state FROM states s JOIN states_meta m ON m.metadata_id = s.metadata_id WHERE m.entity_id = ? "
+                    "ORDER BY s.last_updated_ts DESC LIMIT 1", (e["entity_id"],)).fetchone()
+                if not row or row[0] is None: continue
+                if row[0] != "unavailable": busy.add(e["platform"]) # what was removed long ago stays listed, as unavailable
+                if e["entity_id"].split(".")[0] in ("automation", "script", "scene") and e["platform"] in ("automation", "script", "homeassistant"):
+                    found["states"][e["entity_id"]] = row[0]
             db.close()
         except (OSError, ValueError, KeyError, TypeError, sqlite3.Error): pass
-        try: found["integrations"] = sorted({e["domain"] for e in load("core.config_entries")["data"]["entries"] if not e.get("disabled_by")})
+        # "ignore" stands for a device that was found, and that nobody wanted to add.
+        try: busy |= {e["domain"] for e in load("core.config_entries")["data"]["entries"] if not e.get("disabled_by") and e.get("source") != "ignore"}
         except (OSError, ValueError, KeyError, TypeError): pass
+        found["integrations"] = sorted(busy)
 
         # The live server's port, address and certificate are of no use here.
         try:
@@ -83,9 +93,13 @@ services:
                 save("http", http)
         except (OSError, ValueError, KeyError, TypeError, AttributeError): pass
         try:
-            with open("/config/configuration.yaml", encoding="utf-8", newline="") as f: text = f.read()
-            with open("/config/configuration.yaml", "w", encoding="utf-8", newline="") as f:
-                f.write(re.sub(r"(?m)^http:.*\n?(?:(?:[ \t#].*|\r?)\n)*", "", text))
+            with open("/config/configuration.yaml", encoding="utf-8", newline="") as f: lines = f.read().split("\n")
+            keep, http = [], False
+            for line in lines:
+                if re.match(r"""(["']?)http\1[ \t]*:""", line): http = True
+                elif line.strip() and line[0] not in " \t#": http = False # the next setting
+                if not http: keep.append(line)
+            with open("/config/configuration.yaml", "w", encoding="utf-8", newline="") as f: f.write("\n".join(keep) + "\n")
         except (OSError, ValueError): pass
         with open("/config/.undisaster.json", "w") as f: json.dump(found, f)
         with open("/config/.undisaster.py", "w") as f: f.write(sys.argv[1])
