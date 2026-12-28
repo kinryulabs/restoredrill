@@ -76,7 +76,7 @@ services:
       - |
         cp /data/gitea/conf/app.ini /tmp/restored.ini &&
           awk '/^[ \t]*\[/ { skip = /^[ \t]*\[[ \t]*queue\./ } !skip' /tmp/restored.ini > /data/gitea/conf/app.ini
-        exec /usr/bin/s6-svscan /etc/s6
+        exec s6-svscan /etc/s6 # in /bin or /usr/bin, by version
     # The image writes these over the restored app.ini, which may name a certificate, a
     # Redis or search server, files with keys, or another port.
     env:
@@ -141,10 +141,12 @@ checks:
     min: "${min_repos}"
   - type: files_match
     name: Every attachment, LFS file and package is there in full
+    # Forgejo 7 has no column external_url yet; there, the name means the one of "older".
     service: database
     query: >-
       SELECT 'gitea/attachments/' || substr(uuid::text, 1, 1) || '/' || substr(uuid::text, 2, 1) || '/' || uuid, size
-      FROM attachment WHERE coalesce(external_url, '') = ''
+      FROM (SELECT '' AS external_url) AS older, attachment AS a
+      WHERE (SELECT coalesce(external_url, '') FROM attachment AS b WHERE b.id = a.id) = ''
       UNION SELECT 'git/lfs/' || substr(oid, 1, 2) || '/' || substr(oid, 3, 2) || '/' || substr(oid, 5), size
       FROM lfs_meta_object
       UNION SELECT 'gitea/packages/' || substr(hash_sha256, 1, 2) || '/' || substr(hash_sha256, 3, 2) || '/' || hash_sha256, size

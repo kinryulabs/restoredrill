@@ -60,6 +60,7 @@ services:
           'datadirectory' => '/var/www/html/data',
           'trusted_domains' => ['nextcloud'],
           'maintenance' => false,
+          'appstoreenabled' => false, # up to version 31 it needs a folder for apps to write to
           'memcache.local' => '',
           'memcache.distributed' => '',
           'memcache.locking' => '',
@@ -70,6 +71,21 @@ services:
           if (glob("$dir/*/appinfo/info.xml")) $CONFIG['apps_paths'][] = ['path' => $dir, 'url' => '/' . basename($dir), 'writable' => false];
         $CONFIG['apps_paths'] = array_pad($CONFIG['apps_paths'] ?? [], 20, ['path' => '/mnt', 'url' => '/none', 'writable' => false]);
         END
+        # If something does not work, this tells the checks whether the version may be why.
+        php -d display_errors=stderr -r '
+          $CONFIG = $OC_Version = [];
+          include "/usr/src/nextcloud/version.php";
+          $image = implode(".", array_slice($OC_Version, 0, 3));
+          if (is_file("/var/www/html/version.php")) {
+            include "/var/www/html/version.php";
+          } else {
+            include "/var/www/html/config/config.php";
+            $OC_Version = explode(".", $CONFIG["version"] ?? "");
+          }
+          $live = implode(".", array_slice($OC_Version, 0, 3));
+          if (preg_match("/^[0-9]+[.][0-9]+[.][0-9]+$/", $live) && $live !== $image)
+            echo "the backup is from Nextcloud $live and the image has $image: set version to $live";
+        ' > /tmp/another-version || true
         # Restored files belong to whoever ran the restore, not to the web server.
         chown -R www-data:www-data /var/www/html
         # The image's own start-up upgrades or refuses other versions. It is only
@@ -167,15 +183,39 @@ checks:
         AND EXISTS (SELECT 1 FROM ${table_prefix}filecache WHERE encrypted <> 0)
     root: "${data}"
     min: 0
-  - type: http
+  - type: exec
     name: Nextcloud runs, is installed, and is not in maintenance or waiting for an upgrade
-    http:
-      url: "http://nextcloud/status.php"
-      contains: '"installed":true,"maintenance":false,"needsDbUpgrade":false'
-  - type: http
+    service: nextcloud
+    show: true
+    command:
+      - sh
+      - -c
+      - |
+        code=$(curl --silent --max-time 300 --header 'Host: nextcloud' --output /tmp/page --write-out '%{http_code}' "http://127.0.0.1/$1") ||
+          { echo "no answer could be fetched"; exit 126; }
+        [ "$code" != 200 ] || ! grep -qF -- "$2" /tmp/page || exit 0
+        [ ! -s /tmp/another-version ] || { cat /tmp/another-version; exit 126; }
+        [ "$code" = 200 ] && echo "it is not installed, in maintenance, or waiting for an upgrade" || echo "it answered with HTTP status $code"
+        exit 1
+      - sh
+      - status.php
+      - '"installed":true,"maintenance":false,"needsDbUpgrade":false'
+  - type: exec
     name: The login page opens
-    # Without these, a single sign-on sends visitors straight on to its own server.
-    http: {url: "http://nextcloud/index.php/login?direct=1&noredir=1"}
+    service: nextcloud
+    show: true
+    command:
+      - sh
+      - -c
+      - |
+        code=$(curl --silent --max-time 300 --header 'Host: nextcloud' --output /tmp/page --write-out '%{http_code}' "http://127.0.0.1/$1") ||
+          { echo "no answer could be fetched"; exit 126; }
+        [ "$code" != 200 ] || exit 0
+        [ ! -s /tmp/another-version ] || { cat /tmp/another-version; exit 126; }
+        echo "it answered with HTTP status $code"
+        exit 1
+      - sh
+      - index.php/login?direct=1&noredir=1 # without these, a single sign-on sends visitors straight on to its own server
   - type: exec
     name: Every app that is switched on is there
     service: nextcloud
@@ -186,13 +226,17 @@ checks:
       - www-data
       - --
       - php
+      - -d
+      - display_errors=stderr
       - -r
       - |
         $lost = [];
         # Nextcloud ends the script itself, without an error code, if it cannot start.
         $listed = false;
         register_shutdown_function(function () use (&$listed) {
-          if (!$listed) { echo "\nNextcloud's list of apps could not be read\n"; exit(126); }
+          if ($listed) return;
+          echo "\n" . (file_get_contents("/tmp/another-version") ?: "Nextcloud's list of apps could not be read") . "\n";
+          exit(126);
         });
         try {
           require "/var/www/html/lib/base.php";
@@ -206,6 +250,10 @@ checks:
           exit;
         }
         $listed = true;
+        if (count($lost) > (int)$argv[1] && filesize("/tmp/another-version")) {
+          readfile("/tmp/another-version");
+          exit(126);
+        }
         foreach ($lost as $app) echo "the app $app is missing\n";
         exit(count($lost) > (int)$argv[1] ? 1 : 0);
       - "${max_apps_missing}"

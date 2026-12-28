@@ -47,6 +47,7 @@ vars:
 Checks that the dump loads, is recent and holds accounts; that every file the database lists for a user is on disk with the right size; that every app that is switched on is there; and that Nextcloud starts, is installed, and needs no upgrade.
 
 - For PostgreSQL only. Make the dump with `pg_dump`, in plain SQL or with `--format=custom`. For one by `pg_dumpall`, set `database` to the name of the live database.
+- `version` must be the live server's. If Nextcloud does not work because it is another one, the drill is an `ERROR` that names the right one. Tested with Nextcloud 28 to 34.
 - Best made the way Nextcloud's manual says: maintenance mode on, dump, copy the files, maintenance mode off. For a backup made while people work, raise `max_missing` a little.
 - `html` can be the whole folder, or only `config`, `custom_apps`, `themes` and any other folder with apps you added. Program files that are missing come from the image.
 - `config.php` still names your live database, Redis and domain. The drill does not edit it. It adds `config/zz-undisaster.config.php` to the throwaway copy, which Nextcloud reads last. That file points at the drill's own database, looks for apps in the folders of `html`, turns caches off, and turns maintenance mode off.
@@ -109,6 +110,7 @@ vars:
 Checks that the database is undamaged, has users and was in use shortly before the backup; that the key for stored secrets is there; that every repository is there, undamaged by `git fsck`, and at the commits the database knows; that every tag is there; that the database knows every repository on disk; that attachments, LFS files and packages are there with the right size; and that Forgejo runs on the data.
 
 - For the default SQLite database; for others see below. And for the normal image only, not the rootless one, whose folders are laid out differently.
+- Tested with Forgejo 7 to 17. A `version` newer than the live server is fine: Forgejo then brings the copy up to date.
 - Stopping Forgejo during the backup is safest. If you copy the folder while it runs, include `gitea.db-wal`: the newest changes are in there. For a backup made while people push, raise `max_branches_off` a little.
 - If the drill reports branches that disagree although nobody pushed, Forgejo's own list may be out of date. Under *Site administration*, run "Sync missed branches from Git data to database". If it reports a repository that is not in the database, look for it there under "Unadopted repositories", and adopt or delete it.
 - `SECRET_KEY` must be in `app.ini`, or in the data folder if `SECRET_KEY_URI` names a file: without it, two-factor logins and stored passwords are lost. If you keep it elsewhere, make sure you have a copy and set `secret_key_elsewhere: "yes"`. An empty one is accepted: then the live server uses its built-in key too.
@@ -166,6 +168,7 @@ Checks that the dump loads, is recent and holds accounts and documents; that the
 
 - For PostgreSQL, the choice Paperless's installer suggests; for SQLite see below. Make the dump with `pg_dump`, in plain SQL or with `--format=custom`. For one by `pg_dumpall`, set `database` to the name of the live database.
 - A backup without the thumbnails fails, although Paperless can make them again.
+- Tested with Paperless-ngx 2.7 to 3.6. Version 3 only takes over the data of 2.20.15, so with an older server a drill with version 3 is an `ERROR`: set `version` to the live server's.
 - The checksums are read before Paperless starts, since version 3 replaces those of version 2 by new ones.
 - Files that a very old version encrypted (`.gpg`) are only checked for being there.
 - The `data` folder is not needed: with PostgreSQL it holds the search index, which Paperless builds again, and logs.

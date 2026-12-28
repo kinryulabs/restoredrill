@@ -10,26 +10,38 @@ import (
 )
 
 func TestForgejoPostgres(t *testing.T) {
-	testForgejoDatabase(t, "forgejo-postgres", "docker.io/library/postgres:"+recipeDefault(t, "forgejo-postgres", "postgres"),
+	testForgejoPostgres(t, recipeDefault(t, "forgejo-postgres", "version"))
+}
+
+func TestForgejoPostgresOlder(t *testing.T) { testForgejoPostgres(t, older("7.0.16")) }
+
+func testForgejoPostgres(t *testing.T, version string) {
+	testForgejoDatabase(t, "forgejo-postgres", version, "docker.io/library/postgres:"+recipeDefault(t, "forgejo-postgres", "postgres"),
 		[]string{"--env=POSTGRES_DB=liveforge", "--env=POSTGRES_USER=liveuser", "--env=POSTGRES_PASSWORD=" + fakePassword}, "postgres", "5432",
 		"psql --quiet --set=ON_ERROR_STOP=1 --host=127.0.0.1 --username=liveuser --dbname=liveforge",
 		"pg_dump --username=liveuser")
 }
 
 func TestForgejoMariaDB(t *testing.T) {
-	testForgejoMySQL(t, recipeDefault(t, "forgejo-mysql", "image"))
+	testForgejoMySQL(t, recipeDefault(t, "forgejo-mysql", "image"), recipeDefault(t, "forgejo-mysql", "version"))
 }
 
-func TestForgejoMySQL(t *testing.T) { testForgejoMySQL(t, recipeDefault(t, "mysql", "image")) }
+func TestForgejoMariaDBOlder(t *testing.T) {
+	testForgejoMySQL(t, recipeDefault(t, "forgejo-mysql", "image"), older("7.0.16"))
+}
 
-func testForgejoMySQL(t *testing.T, image string) {
+func TestForgejoMySQL(t *testing.T) {
+	testForgejoMySQL(t, recipeDefault(t, "mysql", "image"), recipeDefault(t, "forgejo-mysql", "version"))
+}
+
+func testForgejoMySQL(t *testing.T, image, version string) {
 	const prepare = "export MYSQL_PWD=" + fakePassword + "; c=mariadb d=mariadb-dump; command -v $c >/dev/null || { c=mysql d=mysqldump; }; "
-	testForgejoDatabase(t, "forgejo-mysql", image,
+	testForgejoDatabase(t, "forgejo-mysql", version, image,
 		[]string{"--env=MYSQL_DATABASE=liveforge", "--env=MYSQL_USER=liveuser", "--env=MYSQL_PASSWORD=" + fakePassword, "--env=MYSQL_ROOT_PASSWORD=" + fakePassword},
 		"mysql", "3306", prepare+"$c --host=127.0.0.1 --user=root liveforge", prepare+"$d --single-transaction --user=root")
 }
 
-func testForgejoDatabase(t *testing.T, recipe, image string, env []string, kind, port, client, dumper string) {
+func testForgejoDatabase(t *testing.T, recipe, version, image string, env []string, kind, port, client, dumper string) {
 	l := newLab(t)
 	l.asRoot("mkdir -p forgejo dumps")
 	var more []string
@@ -49,8 +61,8 @@ func testForgejoDatabase(t *testing.T, recipe, image string, env []string, kind,
 		"--env=FORGEJO__security__INSTALL_LOCK=true", "--env=FORGEJO__server__LFS_START_SERVER=true",
 		"--env=FORGEJO__database__DB_TYPE="+kind, "--env=FORGEJO__database__HOST=127.0.0.1:"+port, "--env=FORGEJO__database__NAME=liveforge",
 		"--env=FORGEJO__database__USER=liveuser", "--env=FORGEJO__database__PASSWD="+fakePassword,
-		"codeberg.org/forgejo/forgejo:"+recipeDefault(t, recipe, "version"))...)
-	f := &forge{lab: l, url: l.address(db, "3000")}
+		"codeberg.org/forgejo/forgejo:"+version)...)
+	f := &forge{lab: l, url: l.address(db, "3000"), version: version}
 	l.wait("forgejo starts", func() error { _, err := request("GET", f.url+"/api/healthz", nil, nil); return err })
 	git := func(script string) {
 		l.Helper()
@@ -122,7 +134,7 @@ func testForgejoDatabase(t *testing.T, recipe, image string, env []string, kind,
 	broken("package-lost", "find gitea/packages -type f -delete")
 
 	vars := func(dump, min string) map[string]string {
-		v := map[string]string{"data": "forgejo", "dump": "dumps/" + dump, "min_users": min, "min_repos": min}
+		v := map[string]string{"data": "forgejo", "dump": "dumps/" + dump, "min_users": min, "min_repos": min, "version": version}
 		if kind == "mysql" {
 			v["image"] = image
 		}
@@ -133,6 +145,14 @@ func testForgejoDatabase(t *testing.T, recipe, image string, env []string, kind,
 		l.drill(drill{name: name, tag: tag, recipe: recipe, want: want, says: says, vars: vars(dump, "2")})
 	}
 	run("healthy", "healthy", model.Pass, "good.sql", "All 4 files")
+	if version != recipeDefault(t, recipe, "version") {
+		run("one-attachment-cut-off", "one-attachment-cut-off", model.Fail, "good.sql", "Every attachment", "1 of 4 files", "wrong size")
+		run("dump-older-than-repositories", "healthy", model.Fail, "older.sql", "the latest commit of every branch", "boss/letters branch main")
+		upgraded := vars("good.sql", "2")
+		delete(upgraded, "version")
+		l.drill(drill{name: "healthy-upgraded", tag: "healthy", recipe: recipe, want: model.Pass, vars: upgraded})
+		return
+	}
 	everything := vars("all.sql", "2")
 	everything["database"] = "liveforge"
 	l.drill(drill{name: "healthy-all-databases", tag: "healthy", recipe: recipe, want: model.Pass, vars: everything})

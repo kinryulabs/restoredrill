@@ -20,6 +20,14 @@ type paper struct {
 	app, redis, url, login string
 }
 
+// filenames asks for names that tell what a file is.
+func filenames(version string) string {
+	if strings.HasPrefix(version, "2.7.") {
+		return "{created_year}/{title}"
+	}
+	return "{{ created_year }}/{{ title }}"
+}
+
 func (l *lab) paper(version string) *paper {
 	l.Helper()
 	l.asRoot("mkdir -p paperless/data paperless/media")
@@ -28,7 +36,7 @@ func (l *lab) paper(version string) *paper {
 		"--volume="+l.live+"/paperless/data:/usr/src/paperless/data", "--volume="+l.live+"/paperless/media:/usr/src/paperless/media",
 		"--env=PAPERLESS_REDIS=redis://127.0.0.1:6379", "--env=PAPERLESS_SECRET_KEY="+fakePassword,
 		"--env=PAPERLESS_ADMIN_USER=boss", "--env=PAPERLESS_ADMIN_PASSWORD="+fakePassword,
-		"--env=PAPERLESS_FILENAME_FORMAT={{ created_year }}/{{ title }}",
+		"--env=PAPERLESS_FILENAME_FORMAT="+filenames(version),
 		"ghcr.io/paperless-ngx/paperless-ngx:"+version)
 	p := &paper{l, app, redis, l.address(redis, "8000"), "Basic " + base64.StdEncoding.EncodeToString([]byte("boss:"+fakePassword))}
 	l.wait("paperless starts", func() error { _, err := request("GET", p.url+"/accounts/login/", nil, nil); return err })
@@ -69,9 +77,12 @@ func (p *paper) read(documents int) {
 
 // Version 3 replaces the checksums of version 2 by new ones of whatever is on disk, which
 // must not hide damage.
-func TestPaperlessVersion2(t *testing.T) {
+func TestPaperlessVersion2(t *testing.T) { testPaperlessVersion2(t, "2.20.15") }
+
+func TestPaperlessSQLiteOlder(t *testing.T) { testPaperlessVersion2(t, older("2.7.2")) }
+
+func testPaperlessVersion2(t *testing.T, version string) {
 	l := newLab(t)
-	const version = "2.20.15"
 	p := l.paper(version)
 	p.add("Letter.txt", []byte(strings.Repeat("Dear gran\n", 500)))
 	p.add("Receipt.jpg", photo(l, 1))
@@ -87,7 +98,12 @@ func TestPaperlessVersion2(t *testing.T) {
 		l.drill(drill{name: tag + "-" + version, tag: tag, recipe: "paperless-sqlite", want: want, says: says, vars: map[string]string{
 			"media": "paperless/media", "data": "paperless/data", "min_documents": "2", "version": version}})
 	}
-	for _, v := range []string{version, recipeDefault(t, "paperless-sqlite", "version")} {
+	latest := recipeDefault(t, "paperless-sqlite", "version")
+	for _, v := range []string{version, latest} {
+		if v == latest && version != "2.20.15" { // version 3 takes over no other data
+			run("healthy", v, model.Error, "login page", "set version")
+			break
+		}
 		run("healthy", v, model.Pass)
 		run("damaged", v, model.Fail, "No document is damaged", "Letter", "archive/")
 	}

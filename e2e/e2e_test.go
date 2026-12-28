@@ -386,6 +386,15 @@ func hashTree(t *testing.T, dir string) string {
 
 // recipeDefault reads a var's default, so that the live app runs the version the
 // recipe claims to work with.
+// older is the version of an app that a test uses besides the recipe's default, or the
+// one in E2E_OLDER.
+func older(version string) string {
+	if v := os.Getenv("E2E_OLDER"); v != "" {
+		return v
+	}
+	return version
+}
+
 func recipeDefault(t *testing.T, recipe, name string) string {
 	t.Helper()
 	data, err := os.ReadFile("../recipes/" + recipe + ".yaml")
