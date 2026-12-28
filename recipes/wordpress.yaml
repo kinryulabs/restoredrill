@@ -11,7 +11,7 @@ vars:
   used_within: {help: "WordPress looked for updates, or somebody wrote something, at most this long before the backup; empty to skip", default: "7d"}
   uploads: {help: "the folder with uploads, inside html, if the option upload_path or the constant UPLOADS names another", default: wp-content/uploads}
   max_missing: {help: "uploads, and again smaller copies of images, that may be missing or have the wrong size", default: "0"}
-  max_unknown: {help: "percent of the files in the uploads folder that the database may not know; many more mean that the two do not belong together", default: "50"}
+  max_unknown: {help: "percent of the images and documents in the uploads folders of each month that the database may not know; many more mean that the two do not belong together", default: "50"}
   max_plugins_missing: {help: "active plugins that may be missing, if somebody deleted their files on the live server too", default: "0"}
   max_cut_off: {help: "images, PDF and office files that may be cut off or scrambled, if some are like that on the live server too", default: "0"}
   max_damaged: {help: "percent of images, PDFs and the like that may hold something else than their name says; many more point to ransomware or a failing disk", default: "5"}
@@ -81,6 +81,8 @@ services:
         chown -R www-data:www-data .
         # Adds WordPress's own files if they are not in the backup.
         docker-entrypoint.sh apache2 -v
+        # A site served by nginx has no .htaccess, but Apache needs one to find the pages.
+        [ -e .htaccess ] || install -o www-data -g www-data -m 644 /usr/src/wordpress/.htaccess . || true
 
         # The site's address, as visitors know it. wp-config.php may set another than the database.
         home=$(php -r 'require "/checks.php"; echo option($argv[1], "home");' "$1") || home=
@@ -88,10 +90,15 @@ services:
           $at = parse_url($argv[1]);
           $_SERVER["HTTP_HOST"] = $_SERVER["SERVER_NAME"] = $at["host"] ?? "localhost";
           if (($at["scheme"] ?? "") === "https") $_SERVER["HTTPS"] = "on";
+          $_SERVER["REQUEST_URI"] = ($at["path"] ?? "") . "/";
+          # Also reached when WordPress stops early, as when it does not find a network.
+          register_shutdown_function(function () {
+            if (defined("MULTISITE") && MULTISITE) touch("/multisite");
+            if (defined("WP_HOME")) echo "\n", WP_HOME;
+          });
           define("SHORTINIT", true);
           require "/undisaster.php";
-          require "/var/www/html/wp-load.php";
-          if (defined("WP_HOME")) echo "\n", WP_HOME;' "$home" 2>/dev/null | tail -n 1) || own=
+          require "/var/www/html/wp-load.php";' "$home" 2>/dev/null | tail -n 1) || own=
         case $own in http://*|https://*) home=$own ;; esac
         printf %s "$home" > /home-address
 
@@ -101,6 +108,14 @@ services:
           # As "admin" values, so that a restored .htaccess cannot change them.
           echo 'php_admin_value auto_prepend_file /undisaster.php'
           echo 'php_admin_flag display_errors off'
+          echo 'php_admin_value error_log /var/log/apache2/error.log'
+          # Live servers often allow more than the 128 MB of the image. A .htaccess may still set its own.
+          echo 'php_value memory_limit 512M'
+          # Lifts a password in .htaccess: its file is rarely in the backup, and the drill does not know it.
+          echo '<Location "/">'
+          echo 'AuthType None'
+          echo 'Require all granted'
+          echo '</Location>'
           # For a site that lives in a folder of its address.
           php -r '$path = rtrim(parse_url($argv[1], PHP_URL_PATH) ?: "", "/");
             if (preg_match("~^(/[\w.-]+)+$~", $path)) echo "Alias $path /var/www/html\n";' "$home"
@@ -117,6 +132,7 @@ services:
         # In the image this is a link to the container's output, which a check cannot read.
         rm -f /var/log/apache2/error.log
         : > /var/log/apache2/error.log
+        chmod 666 /var/log/apache2/error.log
         tail -F /var/log/apache2/error.log >&2 &
         exec apache2-foreground
       - bash
@@ -216,7 +232,12 @@ checks:
           if (!isset($have["wp-content/$file"])) { $bad = true; echo "$file is missing\n"; }
         }
         $lost = [];
-        foreach (unserialize(option($argv[1], "active_plugins"), ["allowed_classes" => false]) ?: [] as $plugin) {
+        $plugins = unserialize(option($argv[1], "active_plugins"), ["allowed_classes" => false]) ?: [];
+        if (file_exists("/multisite")) { # those that are active on all sites of the network
+          $row = $db->query("SELECT meta_value FROM $argv[1]sitemeta WHERE meta_key = 'active_sitewide_plugins'")->fetch_row();
+          if ($row) $plugins = array_merge($plugins, array_keys(unserialize($row[0], ["allowed_classes" => false]) ?: []));
+        }
+        foreach (array_unique($plugins) as $plugin) {
           if (!isset($have["wp-content/plugins/$plugin"])) $lost[] = "plugins/$plugin is missing";
         }
         if (count($lost) > $argv[2]) { $bad = true; echo implode("\n", $lost), "\n"; }
@@ -256,25 +277,36 @@ checks:
     name: The database knows the files in the uploads folder
     service: wordpress
     show: true
-    # Finds the dump of another site, or of one set up anew. Plugins leave files of their
-    # own there, and other sizes of images, so only names without the size count.
+    # Finds the dump of another site, or of one set up anew. Only looks into the folders of
+    # each month, where WordPress puts uploads: forms, shops and exports have folders of their
+    # own. Other sizes and formats of a file, which plugins make too, count as one with it.
     command:
       - php
       - -r
       - |
         require "/checks.php";
         function stem($file) {
-          $file = preg_replace('~(\.[a-z0-9]{2,5})+$~i', "", $file);
-          return preg_replace('~(-\d+x\d+|-scaled|-rotated|-e?\d+|@2x)+$~', "", $file);
+          return preg_replace('~(\.[a-z0-9]{2,5}|-(\d+x\d+|scaled|rotated|e?\d+|pdf|jpe?g|png|gif|webp|avif|heic)|@2x)+$~i', "", $file);
         }
         $known = [];
-        $rows = $db->query("SELECT meta_value FROM $argv[1]postmeta WHERE meta_key = '_wp_attached_file'", MYSQLI_USE_RESULT);
-        while ($row = $rows->fetch_row()) $known[stem($row[0])] = true;
+        $rows = $db->query("SELECT f.meta_value, m.meta_value FROM $argv[1]postmeta f LEFT JOIN $argv[1]postmeta m
+          ON m.post_id = f.post_id AND m.meta_key IN ('_wp_attachment_metadata', '_wp_attachment_backup_sizes')
+          WHERE f.meta_key = '_wp_attached_file'", MYSQLI_USE_RESULT);
+        while ($row = $rows->fetch_row()) {
+          $known[stem($row[0])] = true;
+          $about = @unserialize((string) $row[1], ["allowed_classes" => false]);
+          if (is_array($about)) array_walk_recursive($about, function ($name, $key) use (&$known, $row) {
+            if ($key === "file" || $key === "original_image") $known[stem(dirname($row[0]) . "/" . basename($name))] = true;
+          });
+        }
         if (!@chdir("/var/www/html/$argv[3]")) exit(0); # an earlier check judges that
-        $files = preg_grep('~\.(jpe?g|png|gif|webp|avif|pdf|docx?|xlsx?|pptx?|odt|mp[34]|mov|wav|zip)$~i',
-          array_merge(glob("*.*"), glob("[0-9][0-9][0-9][0-9]/[0-9][0-9]/*.*")));
-        $new = array_values(array_filter($files, function ($file) use ($known) { return !isset($known[stem($file)]); }));
-        if (count($new) * 100 > count($files) * $argv[2]) {
+        $files = [];
+        foreach (glob("[0-9][0-9][0-9][0-9]/[0-9][0-9]/*.*") as $file) {
+          if (preg_match('~\.(jpe?g|png|gif|webp|avif|pdf|docx?|xlsx?|pptx?|odt|mp[34]|mov|wav|zip)$~i', $file)) $files[stem($file)] = $file;
+        }
+        $new = array_values(array_diff_key($files, $known));
+        // A handful of files, copied there by hand, says nothing.
+        if (count($new) >= 10 && count($new) * 100 > count($files) * $argv[2]) {
           echo count($new), " of ", count($files), " files are not in the database, such as $new[0]\n";
           exit(1);
         }
@@ -339,8 +371,25 @@ checks:
         if (!parse_url($home, PHP_URL_HOST)) { echo "the site's address is not in the database\n"; exit(1); }
         $post = $db->query("SELECT ID FROM $argv[1]posts WHERE post_type IN ('post', 'page') AND post_status = 'publish'
           ORDER BY post_modified_gmt DESC, ID DESC LIMIT 1")->fetch_row();
+        function site($url) { return preg_replace('/^www\./', "", strtolower((string) parse_url($url, PHP_URL_HOST))); }
+        // Tells what the drill's server lacks from what the backup lacks.
+        function excuse($status, $log) {
+          if ($status == 401) return "the site asks for a password";
+          if ($status == 403 && strpos($log, "client denied by server configuration")) return ".htaccess only lets some addresses in";
+          if (preg_match("/\.htaccess: Invalid command '([^']*)'/", $log, $m)) return ".htaccess uses $m[1], which the web server of this image does not know";
+          if (strpos($log, "Allowed memory size of")) return "PHP ran out of memory";
+          // Only names that belong to PHP itself. Any other may be in a file that got lost.
+          if (preg_match('/Class ["\'](Soap(?:Client|Server|Fault|Header|Param|Var)|XSLTProcessor|tidy|Redis|RedisCluster|Memcached?|Gmagick)["\'] not found/i', $log, $m)
+            || preg_match('/undefined function (?:\w+\\\\)*((?:imap|ldap|tidy|pg|gmp|ftp|ssh2|mysql|mcrypt|xmlrpc|apcu|pspell|enchant)_\w+|n?gettext|each|create_function|get_magic_quotes_\w+)\(/', $log, $m)
+            || preg_match('/(could not find driver)/', $log, $m))
+            return "PHP in this image lacks something the site uses ($m[1]): another PHP version may have it, see version";
+          return "";
+        }
         // Asks as if at the live address, so that the site does not send us there.
-        function get($url) {
+        function get($url, $front) {
+          global $home;
+          clearstatcache();
+          $from = filesize("/var/log/apache2/error.log");
           for ($i = 0; $i < 6; $i++) {
             $u = parse_url($url);
             $c = curl_init("$u[scheme]://127.0.0.1" . ($u["path"] ?? "/") . (isset($u["query"]) ? "?$u[query]" : ""));
@@ -352,18 +401,20 @@ checks:
             if (!$next) break;
             // Without a host it means the one that was asked.
             $url = preg_replace("~^https?://127\\.0\\.0\\.1(?=[/?]|$)~", preg_replace("~^(\\w+://[^/?]+).*~", "$1", $url), $next);
+            // Some pages only lead to another site. The site itself has answered then.
+            if (!$front && site($url) !== site($home)) return "";
           }
           if (preg_match("~/wp-admin/(install|setup-config)\\.php~", $url)) return "WordPress wants to be installed anew";
-          if ($status == 500 && preg_match("/\\.htaccess: Invalid command '([^']*)'/", file_get_contents("/var/log/apache2/error.log"), $m)) {
-            echo ".htaccess uses $m[1], which the web server of this image does not know\n";
-            exit(126);
-          }
-          if ($status != 200) return "HTTP status $status";
-          return stripos($body, "</html>") === false ? "the page is empty or stops halfway" : "";
+          $whole = stripos($body, "</html>") !== false;
+          if ($status == 200 && $whole) return "";
+          $why = excuse($status, (string) file_get_contents("/var/log/apache2/error.log", false, null, $from));
+          if (!$why && $next && site($url) !== site($home)) $why = "the front page leads to another site";
+          if ($why) { echo "$why\n"; exit(126); }
+          return $status != 200 ? "HTTP status $status" : "the page is empty or stops halfway";
         }
         $bad = false;
         foreach (["the front page" => "$home/", "the newest post or page" => $post ? "$home/?p=$post[0]" : ""] as $what => $url) {
-          if ($url && $why = get($url)) { $bad = true; echo "$what: $why\n"; }
+          if ($url && $why = get($url, $what === "the front page")) { $bad = true; echo "$what: $why\n"; }
         }
         exit($bad ? 1 : 0);
       - "${table_prefix}"
