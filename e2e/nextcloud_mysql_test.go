@@ -84,7 +84,9 @@ func testNextcloudMySQL(t *testing.T, image string, encrypted bool) {
 			$CONFIG["dbdriveroptions"] = [PDO::MYSQL_ATTR_SSL_CA => "/certs/live-ca.pem"];
 			$CONFIG["dbreplica"] = [["host" => "live-replica.example", "user" => "liveuser", "password" => "not-a-real-password", "dbname" => "livecloud"]];
 			$CONFIG["trusted_domains"] = ["cloud.example.com"];
-			file_put_contents("config/config.php", "<?php\n\$CONFIG = " . var_export($CONFIG, true) . ";\n");'`)
+			$CONFIG["apps_paths"] = [["path" => "/srv/cloud/apps", "url" => "/apps", "writable" => false], ["path" => "/srv/cloud/custom_apps", "url" => "/custom_apps", "writable" => true]];
+			file_put_contents("config/config.php", "<?php\n\$CONFIG = " . var_export($CONFIG, true) . ";\n");'
+			rm config/apps.config.php # only the image has it, and it would win`)
 	dump("dump.sql", "livecloud")
 	dump("empty-database.sql", "nothing")
 	l.must(sql("INSERT INTO oc_preferences (userid, appid, configkey, configvalue) VALUES ('someone', 'user_ldap', 'homePath', '/var/www/html/data/people/jdoe')"))

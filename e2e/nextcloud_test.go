@@ -70,7 +70,9 @@ func TestNextcloud(t *testing.T) {
 			$CONFIG["redis"] = ["host" => "live-redis.example", "port" => 6379, "password" => "not-a-real-password"];
 			$CONFIG["trusted_domains"] = ["cloud.example.com"];
 			$CONFIG["overwriteprotocol"] = "https";
-			file_put_contents("config/config.php", "<?php\n\$CONFIG = " . var_export($CONFIG, true) . ";\n");'`)
+			$CONFIG["apps_paths"] = [["path" => "/srv/cloud/apps", "url" => "/apps", "writable" => false], ["path" => "/srv/cloud/custom_apps", "url" => "/custom_apps", "writable" => true]];
+			file_put_contents("config/config.php", "<?php\n\$CONFIG = " . var_export($CONFIG, true) . ";\n");'
+		rm config/apps.config.php # only the image has it, and it would win`)
 	dump("dump.sql", "livecloud")
 	dump("empty-database.sql", "nothing")
 	sql := func(text string) {
