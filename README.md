@@ -44,18 +44,24 @@ Releases after v0.1.0 carry a signed statement from GitHub of which workflow and
 gh attestation verify undisaster-linux-amd64 --repo kinryulabs/undisaster --signer-workflow kinryulabs/undisaster/.github/workflows/release.yml
 ```
 
-Then:
+Then have a config written that fits your backup:
 
 ```
-undisaster init              # writes undisaster.yaml
-undisaster recipes           # the apps it knows
-undisaster recipes nextcloud # what one of them needs
+undisaster init --repo /mnt/backup/restic --password-file /etc/restic/password
+undisaster init --dir /mnt/backup/app        # or for a plain copy
+```
+
+It lists the newest snapshot of each machine, recognises the apps and dumps in it, and writes `undisaster.yaml` with a drill for each. Go through the lines marked `CHECK`, above all the versions, and replace every `FILL-IN`. [What it can tell](docs/config.md#undisaster-init)
+
+```
 undisaster check             # do the backups open?
 undisaster run
 undisaster status
+undisaster recipes           # the apps it knows
+undisaster recipes nextcloud # what one of them needs
 ```
 
-A config:
+A config, to write by hand (`undisaster init` alone gives a starter):
 
 ```yaml
 drills:

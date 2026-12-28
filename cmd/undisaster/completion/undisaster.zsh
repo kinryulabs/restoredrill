@@ -58,7 +58,15 @@ _undisaster() {
             ;;
         check) _arguments $config '*:drill:_undisaster_drills' ;;
         status) _arguments $config $pages ;;
-        init|validate|notify-test|clean) _arguments $config ;;
+        init)
+            _arguments $config \
+                '--repo[restic repository to write a config for]:repository:_files' \
+                '--password-file[file with its password]:file:_files' \
+                '--password-command[command that prints its password]:command:' \
+                '--env-file[file with cloud credentials]:file:_files' \
+                '--dir[plain backup folder to write a config for]:folder:_files -/'
+            ;;
+        validate|notify-test|clean) _arguments $config ;;
         recipes) _arguments '1:recipe:_undisaster_recipes' ;;
         completion) _arguments '1:shell:(bash zsh fish)' ;;
     esac

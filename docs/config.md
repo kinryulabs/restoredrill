@@ -12,6 +12,35 @@
 | `others` | list of files with the results of other machines, see [below](#several-machines) |
 | `engine` | `podman` or `docker`; whichever is there if left out |
 
+## undisaster init
+
+`undisaster init` alone writes a starter to edit. With a backup it writes a config that fits it, and never over an existing file:
+
+| Option | Meaning |
+|---|---|
+| `--repo` | restic repository, as `repo` in [sources](sources.md#restic) |
+| `--password-file`, `--password-command` | one of them, for `--repo` |
+| `--env-file` | `NAME=value` lines, for cloud credentials |
+| `--dir` | instead of `--repo`: a folder with a plain copy |
+| `-c` | the file to write; `undisaster.yaml` if left out |
+
+The backup is only read. To learn the database and version, dumps of up to 200 MB and Nextcloud's `config.php` are restored from restic into the folder for temporary files (`TMPDIR`), read, and deleted at once.
+
+| Found by | Becomes |
+|---|---|
+| `db.sqlite3` next to `rsa_key.*` | `vaultwarden` |
+| `config/config.php` of a Nextcloud | `nextcloud` or `nextcloud-mysql`, by its `dbtype` |
+| `backups/immich-db-backup-*`, or Immich's `.immich` files | `immich` |
+| `git/repositories` and `gitea/gitea.db` | `forgejo`. Gitea looks the same |
+| `documents/originals` with `thumbnails` or `archive` | `paperless` |
+| `.sql`, `.dump`, `.archive`, also compressed | the app whose tables they hold, or else `postgres`, `mysql` or `mongodb` |
+| none of these | `files`, for each folder backed up |
+
+- `CHECK` marks a guess or a default, such as the version of an app. `FILL-IN` marks what only you know, such as the query for a database. A drill with a `FILL-IN` in it is an `ERROR` and does not touch the backup.
+- `max_age` comes from the time between the last snapshots.
+- Backups that ended over a month ago, while others went on, get no drill. They are named in the file.
+- Not recognised: apps with their data in another layout, such as Forgejo's rootless image, tar files, and backups read through a `command`.
+
 ## drills
 
 | Setting | Meaning |

@@ -19,7 +19,7 @@ _undisaster() {
                 [[ ${COMP_WORDS[i+1]} == = ]] && ((i++))
                 ((++i < COMP_CWORD)) && config=${COMP_WORDS[i]}
                 ;;
-            --html | --metrics | --jobs | --for)
+            --html | --metrics | --jobs | --for | --repo | --password-file | --password-command | --env-file | --dir)
                 [[ ${COMP_WORDS[i+1]} == = ]] && ((i++))
                 ((i++))
                 ;;
@@ -30,13 +30,13 @@ _undisaster() {
     config=${config/#\~\//$HOME/}
 
     case $prev in
-        -c | --config | --html | --metrics)
+        -c | --config | --html | --metrics | --repo | --password-file | --env-file | --dir)
             compopt -o filenames
             local IFS=$'\n'
             COMPREPLY=($(compgen -f -- "$cur"))
             return
             ;;
-        --jobs | --for) return ;;
+        --jobs | --for | --password-command) return ;;
     esac
 
     if [[ -z $cmd ]]; then
@@ -45,7 +45,8 @@ _undisaster() {
         case $cmd in
             run) words="--config --due --jobs --for --accept-shrink --json --verbose --html --metrics" ;;
             status) words="--config --json --html --metrics" ;;
-            init | validate | check | notify-test | clean) words="--config" ;;
+            init) words="--config --repo --password-file --password-command --env-file --dir" ;;
+            validate | check | notify-test | clean) words="--config" ;;
         esac
     else
         case $cmd in

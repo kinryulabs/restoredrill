@@ -38,6 +38,11 @@ complete -c undisaster -n '__fish_seen_subcommand_from run' -l due -d 'run only 
 complete -c undisaster -n '__fish_seen_subcommand_from run' -l jobs -x -d 'drills at the same time'
 complete -c undisaster -n '__fish_seen_subcommand_from run' -l for -x -d 'start no more drills after this long, such as 3h'
 complete -c undisaster -n '__fish_seen_subcommand_from run' -l accept-shrink -d 'let the backup be much smaller, once'
+complete -c undisaster -n '__fish_seen_subcommand_from init' -l repo -r -F -d 'restic repository to write a config for'
+complete -c undisaster -n '__fish_seen_subcommand_from init' -l password-file -r -F -d 'file with its password'
+complete -c undisaster -n '__fish_seen_subcommand_from init' -l password-command -x -d 'command that prints its password'
+complete -c undisaster -n '__fish_seen_subcommand_from init' -l env-file -r -F -d 'file with cloud credentials'
+complete -c undisaster -n '__fish_seen_subcommand_from init' -l dir -r -F -d 'plain backup folder to write a config for'
 
 complete -c undisaster -n '__fish_seen_subcommand_from run check' -a '(__undisaster_drills)' -d drill
 complete -c undisaster -n '__fish_seen_subcommand_from recipes' -a "(undisaster recipes 2>/dev/null | string replace -r ' .*' '')" -d recipe

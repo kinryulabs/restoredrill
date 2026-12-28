@@ -63,6 +63,14 @@ The config file;
 .I undisaster.yaml
 in the current folder if left out.
 .TP
+.BR \-\-repo " \fIrepository\fR, " \-\-password\-file " \fIfile\fR, " \-\-password\-command " \fIcommand\fR, " \-\-env\-file " \fIfile\fR"
+.RB ( init )
+Write a config that fits the backups in this restic repository.
+.TP
+.BR \-\-dir " \fIfolder\fR"
+.RB ( init )
+Write one that fits a plain copy.
+.TP
 .B \-\-due
 .RB ( run )
 Run only drills that did not pass within the time set by

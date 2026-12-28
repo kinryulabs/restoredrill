@@ -171,6 +171,9 @@ var (
 	repoKind  = regexp.MustCompile(`^(sftp|rest|s3|b2|azure|gs|swift|rclone):`)
 )
 
+// RemoteRepo tells whether a restic repository's address is something else than a folder.
+func RemoteRepo(repo string) bool { return repoKind.MatchString(repo) }
+
 // resolvePath expands a leading ~ and makes s absolute, relative to base.
 func resolvePath(s, base string) (string, error) {
 	if s == "~" || strings.HasPrefix(s, "~/") {
