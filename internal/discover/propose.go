@@ -12,13 +12,14 @@ import (
 	"time"
 
 	"github.com/kinryulabs/undisaster/internal/disk"
+	"github.com/kinryulabs/undisaster/internal/source"
 )
 
 // FillIn stands for what cannot be told from a backup.
 const FillIn = "FILL-IN"
 
-// check starts the note at a value that needs a look.
-const check = "CHECK: "
+// checkThis starts the note at a value that needs a look.
+const checkThis = "CHECK: "
 
 // A Drill is a proposal.
 type Drill struct {
@@ -42,7 +43,6 @@ type Defaults map[string]map[string]string
 // when there is none, and what else there is to say about the backup.
 func (s *Scan) Propose(roots []string, defaults Defaults) (drills []Drill, notes []string) {
 	p := &proposer{Scan: s, defaults: defaults, claims: s.claimed(), kinds: map[string][]string{}}
-	p.tighten()
 	p.findApps()
 	for _, x := range p.kinds["vaultwarden"] {
 		p.vaultwarden(x)
@@ -78,24 +78,6 @@ type proposer struct {
 	drills   []Drill
 	notes    []string
 	covered  []string // left out on purpose
-}
-
-// tighten sees to it that no pattern finds the dump of another series, which may be newer:
-// shop-*.sql would also match shop-test-2024-01-01.sql.
-func (p *proposer) tighten() {
-	in := map[string][]*dump{}
-	for _, d := range p.dumps {
-		dir := parent(d.newest.Path)
-		in[dir] = append(in[dir], d)
-	}
-	for _, group := range in {
-		for _, d := range group {
-			d.tightenPattern = d.dated && len(group) <= 1000 && slices.ContainsFunc(group, func(other *dump) bool {
-				hit, _ := path.Match(d.base, path.Base(other.newest.Path))
-				return hit && other != d
-			})
-		}
-	}
 }
 
 func (p *proposer) say(format string, a ...any) { p.notes = append(p.notes, fmt.Sprintf(format, a...)) }
@@ -173,8 +155,8 @@ func (p *proposer) newestCopies(kind string, dirs []string) []string {
 	pattern := func(dir string) string {
 		parts := strings.Split(dir, "/")
 		for i, part := range parts {
-			if undated, full, _ := undate(part); full {
-				parts[i] = undated
+			if u := undate(part); u.full {
+				parts[i] = u.loose
 			}
 		}
 		return strings.Join(parts, "/")
@@ -202,7 +184,7 @@ func (p *proposer) add(d *Drill) { p.drills = append(p.drills, *d) }
 // at is a path as a recipe wants it.
 func at(dir string) string { return cmp.Or(dir, ".") }
 
-const liveVersion = check + "must be the version of your live server"
+const liveVersion = checkThis + "must be the version of your live server"
 
 func (p *proposer) version(d *Drill, name, note string) {
 	d.set(name, p.defaults[d.Recipe][name], note)
@@ -228,7 +210,7 @@ func (p *proposer) nextcloud(x string) {
 	case c.database == "mysql", c.database == "" && dump.head != nil && dump.head.engine == "mysql":
 		d.Recipe = "nextcloud-mysql"
 	case c.database == "" && dump.head == nil:
-		d.note(check + "config.php could not be looked into. If the database is MariaDB or MySQL, use the recipe nextcloud-mysql.")
+		d.note(checkThis + "config.php could not be looked into. If the database is MariaDB or MySQL, use the recipe nextcloud-mysql.")
 	}
 	d.set("html", at(x), "")
 	d.set("data", at(data), note)
@@ -277,11 +259,11 @@ func (p *proposer) cloudFolder(x string) (dir, note string) {
 	}
 	switch {
 	case len(others) == 1 && len(p.kinds["nextcloud"]) == 1:
-		return others[0], check + "the only folder that looks like it"
+		return others[0], checkThis + "the only folder that looks like it"
 	case len(others) > 0:
 		return FillIn, "the folder with the users' files; perhaps " + p.list(others)
 	case p.marked[x]&hasData != 0:
-		return inside, check + "it does not look like a folder with users' files; are those in the backup?"
+		return inside, checkThis + "it does not look like a folder with users' files; are those in the backup?"
 	}
 	return FillIn, "the folder with the users' files; none was found. Are they in the backup?"
 }
@@ -319,7 +301,7 @@ func (p *proposer) immichApp(x string) {
 		if strings.HasSuffix(own.Path, ".gz") {
 			ext += ".gz"
 		}
-		d.set("dump", globEscape.Replace(folder)+"/immich-db-backup-*"+ext, "the dumps Immich makes itself")
+		p.immichDump(d, x, folder, ext, own)
 		p.old(d, own.ModTime)
 		if v := immichVersion.FindStringSubmatch(own.Path); v != nil {
 			version, from = v[1], "; the dump is from PostgreSQL "+v[2]
@@ -332,15 +314,28 @@ func (p *proposer) immichApp(x string) {
 	} else {
 		p.version(d, "version", liveVersion)
 	}
-	p.version(d, "postgres", check+"copy the tag of immich-app/postgres from your compose file"+from)
+	p.version(d, "postgres", checkThis+"copy the tag of immich-app/postgres from your compose file"+from)
 	p.add(d)
+}
+
+// immichDump sets the pattern for the dumps Immich makes itself.
+func (p *proposer) immichDump(d *Drill, x, folder, ext string, newest source.Entry) {
+	dir := globEscape.Replace(folder)
+	w := p.firstClear([]place{{dir: dir, name: "immich-db-backup-*" + ext}, {dir: dir, name: "immich-db-backup-[0-9]*" + ext}},
+		func(f string) bool { return parent(f) == folder && immichName.MatchString(path.Base(f)) }, newest.Path, p.immichCount[x], false)
+	if w.clash != "" {
+		d.set("dump", FillIn, clashNote(w))
+		return
+	}
+	d.set("dump", w.path(), "the dumps Immich makes itself")
+	d.note("%s", w.note)
 }
 
 var immichVersion = regexp.MustCompile(`-(v\d+\.\d+\.\d+)-pg(\d+)[\d.]*\.sql(?:\.gz)?$`)
 
 func (p *proposer) forgejo(x string) {
 	d := p.newDrill("forgejo", "forgejo", x)
-	d.note(check + "Gitea keeps its files in the same way, and this recipe is for Forgejo. If yours is Gitea, use the recipe files.")
+	d.note(checkThis + "Gitea keeps its files in the same way, and this recipe is for Forgejo. If yours is Gitea, use the recipe files.")
 	if x == "" {
 		d.Include = []string{"git", "gitea"}
 	}
@@ -355,7 +350,7 @@ func (p *proposer) paperless(x string) {
 		d.Include = []string{"documents"}
 	}
 	dump := p.pickDump("paperless", x)
-	if dump.value == FillIn && p.marked[parent(x)]&paperDB != 0 {
+	if !dump.picked && p.marked[parent(x)]&paperDB != 0 {
 		p.onlyFiles(d, x, "It seems to use SQLite ("+p.show(path.Join(parent(x), "data/db.sqlite3"))+"), for which there is no recipe yet, so this only looks at the documents.")
 		return
 	}
@@ -394,7 +389,7 @@ func (p *proposer) postgresVersion(d *Drill, h *header) {
 		d.set("postgres", p.postgresTag(h, d.Recipe, "postgres"), "from the dump; change it when you upgrade the live server")
 		return
 	}
-	p.version(d, "postgres", check+"its first number must be that of your live server")
+	p.version(d, "postgres", checkThis+"its first number must be that of your live server")
 }
 
 func (p *proposer) mysqlImage(d *Drill, h *header) {
@@ -406,12 +401,14 @@ func (p *proposer) mysqlImage(d *Drill, h *header) {
 		d.set("image", "docker.io/library/"+product+":"+h.server, "from the dump; change it when you upgrade the live server")
 		return
 	}
-	p.version(d, "image", check+"must be the product and version of your live server")
+	p.version(d, "image", checkThis+"must be the product and version of your live server")
 }
 
 // choice is the dump picked for an app.
 type choice struct {
 	value, note, include string
+	picked               bool   // though its value may still be left open
+	more                 string // for a line of its own
 	head                 *header
 	newest               time.Time
 	dumps                []*dump // taken, or named as candidates
@@ -424,17 +421,20 @@ func (p *proposer) pickDump(app, x string) choice {
 		switch {
 		case d.head != nil && d.head.app == app:
 			sure = append(sure, d)
-		case d.head == nil && strings.Contains(strings.ToLower(d.pattern), app):
+		case d.head == nil && strings.Contains(strings.ToLower(d.newest.Path), app):
 			maybe = append(maybe, d)
 		}
 	}
 	alone := len(p.kinds[app]) == 1
 	take := func(d *dump, note string) choice {
-		dir, name, include := d.where()
-		if d.head != nil && d.head.cluster {
-			note = check + "made by pg_dumpall; this recipe wants a dump of one database, made by pg_dump"
+		w := p.place(d, false)
+		if w.clash != "" {
+			return choice{value: FillIn, note: clashNote(w), include: w.include, picked: true, head: d.head, newest: d.newest.ModTime, dumps: []*dump{d}}
 		}
-		return choice{path.Join(dir, name), note, include, d.head, d.newest.ModTime, []*dump{d}}
+		if d.head != nil && d.head.cluster {
+			note = checkThis + "made by pg_dumpall; this recipe wants a dump of one database, made by pg_dump"
+		}
+		return choice{value: w.path(), note: note, include: w.include, picked: true, more: w.note, head: d.head, newest: d.newest.ModTime, dumps: []*dump{d}}
 	}
 	if alone && len(sure) == 1 {
 		return take(sure[0], "holds "+titles[app]+"'s tables")
@@ -447,11 +447,11 @@ func (p *proposer) pickDump(app, x string) choice {
 			}
 		}
 		if len(near) == 1 {
-			return take(near[0], check+"one of several with "+titles[app]+"'s tables, picked because it is in "+p.show(home))
+			return take(near[0], checkThis+"one of several with "+titles[app]+"'s tables, picked because it is in "+p.show(home))
 		}
 	}
 	if alone && len(sure) == 0 && len(maybe) == 1 {
-		return take(maybe[0], check+"picked by its name; it could not be looked into")
+		return take(maybe[0], checkThis+"picked by its name; it could not be looked into")
 	}
 	candidates := append(sure, maybe...)
 	if len(candidates) == 0 {
@@ -466,10 +466,17 @@ func (p *proposer) pickDump(app, x string) choice {
 	}
 	var names []string
 	for _, d := range candidates {
-		dir, name, _ := d.where()
-		names = append(names, path.Join(dir, name))
+		if w := p.place(d, false); w.clash == "" {
+			names = append(names, w.path())
+		} else {
+			names = append(names, d.newest.Path)
+		}
 	}
 	return choice{value: FillIn, note: "the database dump; perhaps " + p.list(names) + ". Add it to include as well", dumps: sure}
+}
+
+func clashNote(w place) string {
+	return "a name or pattern for the dumps like " + w.path() + ", but one that does not find " + w.clash + " as well. Best give each database a folder of its own"
 }
 
 func (p *proposer) useDump(d *Drill, c choice) {
@@ -477,9 +484,12 @@ func (p *proposer) useDump(d *Drill, c choice) {
 	for _, x := range c.dumps {
 		x.used = true
 	}
-	if c.value != FillIn {
+	if c.picked {
 		d.Include = append(d.Include, c.include)
 		p.old(d, c.newest)
+	}
+	if c.more != "" {
+		d.note("%s", c.more)
 	}
 }
 
@@ -510,7 +520,7 @@ func (s *Scan) sorted() []*dump {
 			out = append(out, d)
 		}
 	}
-	slices.SortFunc(out, func(a, b *dump) int { return strings.Compare(a.pattern, b.pattern) })
+	slices.SortFunc(out, func(a, b *dump) int { return strings.Compare(a.key, b.key) })
 	return out
 }
 
@@ -577,42 +587,50 @@ func (p *proposer) database(d *dump) {
 			}
 		}
 	}
-	dir, name, include := d.where()
-	out := &Drill{Recipe: engine, Name: cmp.Or(d.title(), engine), Title: "database dump " + p.show(path.Join(dir, name)), Include: []string{include}}
+	w := p.place(d, engine == "mongodb")
+	include := w.include
+	out := &Drill{Recipe: engine, Name: cmp.Or(d.title(), engine), Title: "database dump " + p.show(w.path()), Include: []string{include}}
 	switch {
 	case d.newest.Size == 0:
 		out.note("The newest one, %s, is empty.", p.show(d.newest.Path))
 	case !sure:
-		out.note(check+"it is too large to look into here, or compressed in a way that is not known here. The recipe %s is a guess; the others are postgres, mysql and mongodb.", engine)
+		out.note(checkThis+"it is too large to look into here, or compressed in a way that is not known here. The recipe %s is a guess; the others are postgres, mysql and mongodb.", engine)
 	case h.app != "":
 		out.note("It holds %s's tables.", titles[h.app])
 	}
 	p.old(out, d.newest.ModTime)
+	if w.note != "" {
+		out.note("%s", w.note)
+	}
 	if st := p.stats[include]; include != path.Join(d.firstDir, d.firstBase) && st != nil && st.bytes > 10<<30 {
 		out.note("Every drill restores all of %s, %s, because the dump's name changes. Keeping fewer old ones there makes it faster.", p.show(include), disk.Text(st.bytes))
 	}
 	switch engine {
 	case "mongodb":
-		p.mongo(out, d, h, dir, name)
+		p.mongo(out, h, w)
 	default:
-		p.sql(out, h, path.Join(dir, name))
+		p.sql(out, h, w)
 	}
 	p.add(out)
 }
 
-func (p *proposer) sql(d *Drill, h *header, dump string) {
-	d.set("dump", dump, "")
+func (p *proposer) sql(d *Drill, h *header, w place) {
+	if w.clash != "" {
+		d.set("dump", FillIn, clashNote(w))
+	} else {
+		d.set("dump", w.path(), "")
+	}
 	switch {
 	case d.Recipe == "mysql":
 		p.mysqlImage(d, h)
 	case pgMajor(h) > 0:
 		d.set("image", "docker.io/library/postgres:"+p.postgresTag(h, "postgres", "image"), "from the dump; one with the extensions you use, if any")
 	default:
-		p.version(d, "image", check+"its major version must be that of your live server")
+		p.version(d, "image", checkThis+"its major version must be that of your live server")
 	}
 	switch {
 	case h.cluster && h.database != "":
-		d.set("database", h.database, check+"the dump may hold several; this is the first")
+		d.set("database", h.database, checkThis+"the dump may hold several; this is the first")
 	case h.cluster:
 		d.set("database", FillIn, "made by pg_dumpall; the database to look into")
 	case h.database != "":
@@ -624,12 +642,18 @@ func (p *proposer) sql(d *Drill, h *header, dump string) {
 	}
 }
 
-func (p *proposer) mongo(d *Drill, f *dump, h *header, dir, name string) {
-	d.set("folder", at(dir), "")
-	if name == f.firstBase {
-		name = globEscape.Replace(name) // the recipe always takes it for a pattern
+func (p *proposer) mongo(d *Drill, h *header, w place) {
+	switch {
+	case w.clash != "":
+		d.set("folder", FillIn, "the folder the dumps are in")
+		d.set("dump", FillIn, clashNote(w))
+	case w.note == "": // a plain name, which the recipe takes for a pattern all the same
+		d.set("folder", at(w.dir), "")
+		d.set("dump", globEscape.Replace(w.name), "")
+	default:
+		d.set("folder", at(w.dir), "")
+		d.set("dump", w.name, "")
 	}
-	d.set("dump", name, "")
 	databases := map[string]bool{}
 	first := ""
 	for _, c := range h.collections {
@@ -645,7 +669,7 @@ func (p *proposer) mongo(d *Drill, f *dump, h *header, dir, name string) {
 	if h.server != "" {
 		d.set("version", h.server, "from the dump; change it when you upgrade the live server")
 	} else {
-		p.version(d, "version", check+"its first number must be that of your live server")
+		p.version(d, "version", checkThis+"its first number must be that of your live server")
 	}
 	if len(h.collections) > 0 {
 		d.note("Collections in it: %s.", p.few(h.collections))
@@ -656,7 +680,7 @@ var dumpWords = regexp.MustCompile(`(?i)^(?:db|dumps?|backups?|data|database|sql
 
 // title names a drill after the dump, or after a folder when the name says nothing.
 func (d *dump) title() string {
-	base, _, _ := undate(d.firstBase)
+	base := undate(d.firstBase).loose
 	base = strings.ReplaceAll(dumpName.ReplaceAllString(strings.ReplaceAll(base, "*", ""), ""), "*", "")
 	for _, ext := range []string{".gz", ".bz2", ".xz", ".zst", ".sql", ".dump", ".archive", ".psql", ".pgdump"} {
 		base = strings.TrimSuffix(base, ext)
@@ -664,7 +688,7 @@ func (d *dump) title() string {
 	parts := strings.Split(d.firstDir, "/")
 	slices.Reverse(parts)
 	for _, p := range append([]string{base}, parts...) {
-		if _, full, _ := undate(p); slug(p) != "" && !full && !dumpWords.MatchString(slug(p)) {
+		if slug(p) != "" && !undate(p).full && !dumpWords.MatchString(slug(p)) {
 			return p
 		}
 	}

@@ -266,7 +266,7 @@ func TestDumps(t *testing.T) {
 		"i/notes.sql":                 "select 1;",
 	}.propose(t, true, 1<<20, "/")
 	want(t, got, "shop", "postgres", "/d", "dump=d/*/shop/db.sql.gz", "image=docker.io/library/postgres:15")
-	want(t, got, "wiki", "postgres", "/e", "dump=e/wiki-[0-9]*.dump", "image=docker.io/library/postgres:17.12")
+	want(t, got, "wiki", "postgres", "/e", "dump=e/wiki-[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]_[0-9][0-9][0-9][0-9].dump", "image=docker.io/library/postgres:17.12")
 	want(t, got, "wiki-old", "postgres", "/e", "dump=e/wiki-old-*.dump")
 	want(t, got, "m-1", "mongodb", "/f/m[1].archive", "folder=f", `dump=m\[1].archive`, "database=shop", "collection="+FillIn, "version=7.0")
 	want(t, got, "g", "postgres", "/g/all.sql", "database=shop")
@@ -389,7 +389,7 @@ func TestUndate(t *testing.T) {
 		"shop-2026-06-09T02:00:00Z.sql": "shop-*.sql", "shop-1780970400.sql": "shop-*.sql", "db_Mon.sql": "db_*.sql",
 		"a*b-20260609.sql": `a\*b-*.sql`, "money.sql": "money.sql", "v1.2.3.sql": "v1.2.3.sql",
 	} {
-		if got, _, _ := undate(in); got != want {
+		if got := undate(in).loose; got != want {
 			t.Errorf("%s: %s, want %s", in, got, want)
 		}
 	}
@@ -413,6 +413,15 @@ func TestBounded(t *testing.T) {
 	}
 	for _, f := range []string{"db.sqlite3", "rsa_key.pem"} {
 		s.Add(source.Entry{Path: "z/vault/" + f, Type: "file"})
+	}
+	for i := range maxNames + maxLinks {
+		s.remember(fmt.Sprintf("n/%d.sql", i))
+		if i <= maxLinks {
+			s.Add(source.Entry{Path: fmt.Sprintf("l/%d", i), Type: "symlink"})
+		}
+	}
+	if s.remembered > maxNames || !s.namesLost || len(s.links) > maxLinks {
+		t.Errorf("kept %d names, %d links", s.remembered, len(s.links))
 	}
 	if len(s.marked) > maxMarked || len(s.dumps) > maxGroups || len(s.stats) > 3*maxStats {
 		t.Errorf("kept %d, %d, %d", len(s.marked), len(s.dumps), len(s.stats))

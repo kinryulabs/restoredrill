@@ -47,18 +47,26 @@ const (
 	maxMarked = 100_000
 	maxGroups = 5_000
 	maxStats  = 50_000
+	maxNames  = 300_000
+	maxLinks  = 100_000
 )
 
 // Scan takes in the list of files of one snapshot.
 type Scan struct {
-	at       time.Time // of the snapshot
-	absolute bool      // paths started with a slash, as they do in restic
-	marked   map[string]marks
-	dumps    map[string]*dump
-	immich   map[string]source.Entry // newest of Immich's own dumps, by its folder
-	configs  map[string]cloudSettings
-	stats    map[string]*stat
-	overflow bool
+	at          time.Time // of the snapshot
+	absolute    bool      // paths started with a slash, as they do in restic
+	marked      map[string]marks
+	dumps       map[string]*dump
+	immich      map[string]source.Entry // newest of Immich's own dumps, by its folder
+	immichCount map[string]int
+	configs     map[string]cloudSettings
+	stats       map[string]*stat
+	overflow    bool
+
+	names      map[string][]string // of all files named like dumps, by folder
+	remembered int
+	namesLost  bool     // there were more
+	links      []string // the first maxLinks symbolic links
 }
 
 type stat struct {
@@ -71,7 +79,7 @@ type stat struct {
 // that were backed up. absolute says that paths belong below /.
 func NewScan(at time.Time, absolute bool, roots []string) *Scan {
 	s := &Scan{at: at, absolute: absolute, marked: map[string]marks{}, dumps: map[string]*dump{},
-		immich: map[string]source.Entry{}, configs: map[string]cloudSettings{}, stats: map[string]*stat{}}
+		immich: map[string]source.Entry{}, immichCount: map[string]int{}, configs: map[string]cloudSettings{}, stats: map[string]*stat{}, names: map[string][]string{}}
 	s.stats[""] = &stat{}
 	for _, r := range roots[:min(len(roots), maxStats)] {
 		s.stats[rel(r)] = &stat{}
@@ -127,7 +135,14 @@ func (s *Scan) Add(e source.Entry) {
 		case (base == "thumbnails" || base == "archive") && up == "documents":
 			s.mark(parent(dir), paperRest)
 		}
+	case "symlink":
+		if len(s.links) < maxLinks {
+			s.links = append(s.links, e.Path)
+		}
 	case "file":
+		if dumpName.MatchString(base) {
+			s.remember(e.Path)
+		}
 		switch {
 		case base == "db.sqlite3":
 			s.mark(dir, vaultDB)
@@ -155,6 +170,9 @@ func (s *Scan) Add(e source.Entry) {
 		case up == "backups" && immichName.MatchString(base):
 			x := parent(dir)
 			s.mark(x, immichDump)
+			if s.marked[x]&immichDump != 0 {
+				s.immichCount[x]++
+			}
 			if old, ok := s.immich[x]; s.marked[x]&immichDump != 0 && (!ok || later(e, old)) {
 				s.immich[x] = e
 			}
@@ -165,7 +183,7 @@ func (s *Scan) Add(e source.Entry) {
 }
 
 var (
-	immichName = regexp.MustCompile(`^immich-db-backup-.*\.sql(\.gz)?$`)
+	immichName = regexp.MustCompile(`^immich-db-backup-\d.*\.sql(\.gz)?$`)
 	dumpName   = regexp.MustCompile(`(?i)\.(sql|psql|dump|pgdump|archive)([-_.]?[\d][-_.\dTZ]*)?(\.(gz|bz2|xz|zst))?$`)
 )
 
@@ -219,120 +237,6 @@ func (s *Scan) Newest() time.Time { return s.stats[""].newest }
 
 // writable tells whether p can stand in a config and still mean the same file.
 func writable(p string) bool { return utf8.ValidString(p) && !strings.ContainsRune(p, utf8.RuneError) }
-
-// A dump is one database dump, or a series of them that differ only by date.
-type dump struct {
-	pattern        string // of the whole path, with * for dates
-	dirs, base     string // the same for the folder and for the name
-	firstDir       string
-	firstBase      string
-	sameDir        bool
-	sameBase       bool
-	dated          bool // the name has a full date in it
-	newest         source.Entry
-	count          int
-	head           *header // nil until it has been looked into
-	used           bool
-	wasLeft        bool // too large to look into
-	datedDir       bool
-	tightenPattern bool
-}
-
-// Files with these in their path come with a program, not from a backup job.
-var programs = []string{"node_modules", "vendor", "site-packages", "dist-packages", "migrations", "migration", "testdata", "fixtures", ".git", "overlay2"}
-
-func (s *Scan) addDump(e source.Entry, dir, base string) {
-	parts := strings.Split(dir, "/")
-	if strings.HasPrefix(dir, "usr/") || slices.ContainsFunc(parts, func(p string) bool { return slices.Contains(programs, p) }) {
-		return
-	}
-	datedDir := false
-	for i, p := range parts {
-		var whole bool
-		parts[i], _, whole = undate(p)
-		datedDir = datedDir || whole
-	}
-	name, dated, _ := undate(base)
-	dirs := strings.Join(parts, "/")
-	key := dirs + "/" + name
-	d := s.dumps[key]
-	if d == nil {
-		if len(s.dumps) >= maxGroups {
-			s.overflow = true
-			return
-		}
-		d = &dump{pattern: key, dirs: dirs, base: name, firstDir: dir, firstBase: base, sameDir: true, sameBase: true, dated: dated, datedDir: datedDir, newest: e}
-		s.dumps[key] = d
-	}
-	d.count++
-	d.sameDir = d.sameDir && dir == d.firstDir
-	d.sameBase = d.sameBase && base == d.firstBase
-	if later(e, d.newest) {
-		d.newest = e
-	}
-}
-
-var (
-	date    = regexp.MustCompile(`(?:19|20)\d\d[-_.]?[01]\d[-_.]?[0-3]\d(?:[-_.T ]*[0-2]\d[-_.:h]?[0-5]\d(?:[-_.:m]?[0-5]\d)?(?:[-_.]?\d{3,9})?)?Z?|\b1[5-9]\d{8}\b`)
-	weekday = regexp.MustCompile(`(?i)\b(?:mon|tue|wed|thu|fri|sat|sun|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b`)
-)
-
-// undate puts * for the dates in a name and escapes the rest. full says that there was a
-// date rather than only a day of the week, and whole that the name was nothing else.
-func undate(name string) (pattern string, full, whole bool) {
-	// \b takes _ for a letter; most names of dumps do not.
-	plain := strings.ReplaceAll(name, "_", "-")
-	at := date.FindAllStringIndex(plain, -1)
-	full = len(at) > 0
-	if !full {
-		at = weekday.FindAllStringIndex(plain, -1)
-	}
-	var b strings.Builder
-	last := 0
-	for _, m := range at {
-		b.WriteString(globEscape.Replace(name[last:m[0]]))
-		b.WriteString("*")
-		last = m[1]
-	}
-	b.WriteString(globEscape.Replace(name[last:]))
-	return b.String(), full, full && b.String() == "*"
-}
-
-var globEscape = strings.NewReplacer(`\`, `\\`, `*`, `\*`, `?`, `\?`, `[`, `\[`)
-
-// where returns the dump's folder and name as they go into a config, and what to restore
-// to have it: the file itself, or a folder when tomorrow's dump will have another name.
-func (d *dump) where() (dir, name, include string) {
-	dir, name = d.firstDir, d.firstBase
-	if !d.sameDir || d.datedDir {
-		dir = d.dirs
-	}
-	if d.dated || !d.sameBase {
-		name = d.base
-		if d.tightenPattern {
-			name = strings.Replace(name, "*", "[0-9]*", 1)
-		}
-	}
-	if dir != d.firstDir { // a pattern, so the rest has to be one too
-		if name == d.firstBase {
-			name = globEscape.Replace(name)
-		}
-		var fixed []string
-		first := strings.Split(d.firstDir, "/")
-		for i, p := range strings.Split(d.dirs, "/") {
-			if p != globEscape.Replace(first[i]) {
-				break
-			}
-			fixed = append(fixed, first[i])
-		}
-		return dir, name, strings.Join(fixed, "/")
-	}
-	if name != d.firstBase {
-		// dir is a plain path, but next to a pattern it is read as one.
-		return globEscape.Replace(dir), name, d.firstDir
-	}
-	return dir, name, path.Join(d.firstDir, d.firstBase)
-}
 
 // claimed lists the folders in which an app keeps what its users gave it, or its own
 // program. Dumps and apps in there are not separate ones.
@@ -404,7 +308,7 @@ func (s *Scan) Peek(each, total int64) []source.Entry {
 		if a.newest.Size != b.newest.Size {
 			return int(min(max(b.newest.Size-a.newest.Size, -1), 1))
 		}
-		return strings.Compare(a.pattern, b.pattern)
+		return strings.Compare(a.key, b.key)
 	})
 	const most = 100
 	n := 0
