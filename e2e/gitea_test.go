@@ -74,7 +74,7 @@ func TestGitea(t *testing.T) {
 	l.stop(app)
 	// The live server's surroundings must not matter to the drill.
 	l.asRoot(`sed -i -e 's/^HTTP_PORT .*/HTTP_PORT = 443\nPROTOCOL = https\nCERT_FILE = \/certs\/live.pem/' \
-		-e 's/^ROOT_URL .*/ROOT_URL = https:\/\/git.example.com\//' gitea/gitea/conf/app.ini
+		-e 's/^ROOT_URL .*/ROOT_URL = https:\/\/git.example.com\/\nUSE_PROXY_PROTOCOL = true/' gitea/gitea/conf/app.ini
 		grep -q live.pem gitea/gitea/conf/app.ini
 		printf '\n[cache]\nADAPTER = redis\nHOST = redis://live-redis.example:6379/0\n[queue]\nTYPE = redis\nCONN_STR = redis://live-redis.example:6379/0\n[indexer]\nISSUE_INDEXER_TYPE = elasticsearch\nISSUE_INDEXER_CONN_STR = http://live-search.example:9200\n' >> gitea/gitea/conf/app.ini`)
 
@@ -93,6 +93,7 @@ func TestGitea(t *testing.T) {
 	const letters = "cd git/repositories/boss/letters.git; "
 	largest := letters + `f=$(find objects -type f -exec ls -S {} + | head -n 1); `
 	broken("keys-lost", "sed -i -e '/^SECRET_KEY/d' -e '/^INTERNAL_TOKEN/d' -e '/^JWT_SECRET/d' gitea/conf/app.ini")
+	broken("keys-in-files", `sed -i -e 's|^SECRET_KEY .*|SECRET_KEY_URI = file:/run/secrets/key|' -e 's|^INTERNAL_TOKEN .*|INTERNAL_TOKEN_URI = file:/run/secrets/token|' -e 's|^\(LFS_JWT_SECRET\) .*|\1_URI = file:/run/secrets/lfs|' -e 's|^\(JWT_SECRET\) .*|\1_URI = file:/run/secrets/jwt|' gitea/conf/app.ini; [ $(grep -c secrets/ gitea/conf/app.ini) = 4 ]`)
 	broken("settings-of-one-line", "echo 'APP_NAME = Gitea' > gitea/conf/app.ini")
 	broken("one-repository-lost", "rm -r git/repositories/boss/letters.git")
 	broken("one-object-lost", largest+`rm "$f"`)
@@ -126,8 +127,10 @@ func TestGitea(t *testing.T) {
 	run("attachments-left-out", model.Fail, "Every attachment", "2 of 4 files", "missing")
 	run("database-left-out", model.Fail, "does not contain", "gitea.db")
 	run("settings-left-out", model.Fail, "does not contain", "app.ini")
-	run("keys-lost", model.Fail, "The settings hold the key", "no line for SECRET_KEY")
-	run("settings-of-one-line", model.Fail, "The settings hold the key", "no line for SECRET_KEY")
+	run("keys-lost", model.Fail, "The settings hold the key", "app.ini has no SECRET_KEY")
+	run("settings-of-one-line", model.Fail, "The settings hold the key", "app.ini has no SECRET_KEY")
+	run("keys-in-files", model.Fail, "The settings hold the key", "not in the data folder")
+	l.drill(drill{name: "keys-in-files-elsewhere", tag: "keys-in-files", recipe: "gitea", want: model.Pass, vars: map[string]string{"data": "gitea", "secret_key_elsewhere": "yes"}})
 	l.drill(drill{name: "keys-elsewhere", tag: "keys-lost", recipe: "gitea", want: model.Pass, vars: map[string]string{"data": "gitea", "secret_key_elsewhere": "yes"}})
 	run("one-repository-lost", model.Fail, "Every repository", "boss/letters.git", "missing")
 	run("one-object-lost", model.Fail, "No repository or wiki is damaged")
