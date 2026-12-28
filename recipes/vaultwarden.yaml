@@ -7,7 +7,7 @@ vars:
   min_items: {help: "fewest saved logins, notes and cards you would expect, all users together", default: "1"}
   used_within: {help: "someone used the vault at most this long before the backup; empty to skip", default: "30d"}
   max_missing: {help: "attachments that may be missing or have the wrong size", default: "0"}
-  web_path: {help: "only if your address has a part after the host name, like /vault", default: ""}
+  web_path: {help: "no longer needed: any address works", default: ""}
 services:
   - name: vaultwarden
     image: "docker.io/vaultwarden/server:${version}"
@@ -16,6 +16,13 @@ services:
     env:
       ROCKET_PORT: "80"
       DOMAIN: "http://vaultwarden${web_path}"
+    # The admin panel keeps its settings in config.json, and the live address in there wins.
+    command:
+      - sh
+      - -c
+      - |
+        [ ! -f /data/config.json ] || sed -i -E 's|("domain"[[:space:]]*:[[:space:]]*)"[^"]*"|\1"'"$DOMAIN"'"|' /data/config.json
+        exec /start.sh
     ready:
       http: {url: "http://vaultwarden${web_path}/alive"}
       timeout: 3m
