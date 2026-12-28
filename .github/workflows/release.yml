@@ -37,6 +37,15 @@ jobs:
               -ldflags "-s -w -X main.version=$GITHUB_REF_NAME" \
               -o "dist/undisaster-linux-$arch" ./cmd/undisaster
           done
+      - name: Packages
+        run: |
+          cd "$RUNNER_TEMP"
+          file=nfpm_2.49.2_Linux_x86_64.tar.gz
+          curl -fsSLO "https://github.com/goreleaser/nfpm/releases/download/v2.49.2/$file"
+          echo "494554fc9105c0bcea5c5e8e6cb9b4ac155ff5b22f27501c9e9e8d8803ca1c15  $file" | sha256sum -c
+          tar xzf "$file" nfpm
+          cd "$GITHUB_WORKSPACE"
+          packaging/packages.sh "$GITHUB_REF_NAME" "$RUNNER_TEMP/nfpm"
           cd dist && sha256sum undisaster-* > SHA256SUMS
       - run: |
           case "$GITHUB_REF_NAME" in *-*) pre=--prerelease ;; *) pre= ;; esac

@@ -30,11 +30,13 @@ ERROR  wiki could not be tested: the password in password_file does not open thi
 
 Needs Linux. Reads [restic](https://restic.net) repositories, plain folders, tar files, and through your own commands [Borg, Kopia and anything else](docs/sources.md). Recipes that start an app also need podman (rootless is best) or docker.
 
-Download a binary from [releases](https://github.com/kinryulabs/undisaster/releases), or build it with Go 1.26 or newer:
+Download a binary, `.deb` or `.rpm` from [releases](https://github.com/kinryulabs/undisaster/releases), or build it with Go 1.26 or newer:
 
 ```
 go install github.com/kinryulabs/undisaster/cmd/undisaster@latest
 ```
+
+The packages also bring the man page and completion for bash, zsh and fish. Otherwise `undisaster completion bash` prints it; load that from your `.bashrc`, or likewise for the others.
 
 Then:
 
@@ -94,6 +96,14 @@ With cron, once a night, after the backup. Cron needs full paths, and the folder
 
 ```
 30 4 * * *  /usr/local/bin/undisaster run --due -c /home/me/undisaster.yaml --html /home/me/status.html
+```
+
+Or with a systemd timer, as yourself and not as root. It also makes up for nights the machine was off. Copy [the two units](packaging/systemd) to `~/.config/systemd/user/`; packages put them in `/usr/share/doc/undisaster/systemd`. They expect the config at `~/undisaster.yaml`. Then:
+
+```
+systemctl --user daemon-reload
+systemctl --user enable --now undisaster.timer
+loginctl enable-linger      # run also while you are not logged in
 ```
 
 `--due` skips drills that passed within `every`, but still looks at the age of their newest backup, so a backup job that has stopped is noticed the next night.

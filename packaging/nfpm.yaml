@@ -1,0 +1,61 @@
+# Read by packages.sh, which sets VERSION and ARCH.
+name: undisaster
+arch: ${ARCH}
+platform: linux
+version: ${VERSION}
+section: utils
+priority: optional
+maintainer: Kinryu Labs <296103256+kinryulabs@users.noreply.github.com>
+vendor: Kinryu Labs
+homepage: https://github.com/kinryulabs/undisaster
+license: Apache-2.0
+description: |
+  Proves that backups work, by restoring them
+  It restores the newest backup to a throwaway folder, starts the app and its
+  database on it in sealed-off containers, checks the data, and deletes everything.
+# Neither is needed by every drill, and docker or a restic of your own will do.
+recommends:
+  - podman
+  - restic
+rpm:
+  buildhost: localhost # or it names the machine this was built on
+contents:
+  - src: dist/undisaster-linux-${ARCH}
+    dst: /usr/bin/undisaster
+    expand: true
+    file_info: {mode: 0755}
+  - src: dist/pkg/undisaster.1.gz
+    dst: /usr/share/man/man1/undisaster.1.gz
+    file_info: {mode: 0644}
+  - src: cmd/undisaster/completion/undisaster.bash
+    dst: /usr/share/bash-completion/completions/undisaster
+    file_info: {mode: 0644}
+  - src: cmd/undisaster/completion/undisaster.zsh
+    dst: /usr/share/zsh/vendor-completions/_undisaster
+    file_info: {mode: 0644}
+    packager: deb
+  - src: cmd/undisaster/completion/undisaster.zsh
+    dst: /usr/share/zsh/site-functions/_undisaster
+    file_info: {mode: 0644}
+    packager: rpm
+  - src: cmd/undisaster/completion/undisaster.fish
+    dst: /usr/share/fish/vendor_completions.d/undisaster.fish
+    file_info: {mode: 0644}
+  - src: README.md
+    dst: /usr/share/doc/undisaster/README.md
+    file_info: {mode: 0644}
+  - src: docs/*.md
+    dst: /usr/share/doc/undisaster/docs/
+    file_info: {mode: 0644}
+  - src: packaging/systemd/undisaster.*
+    dst: /usr/share/doc/undisaster/systemd/
+    file_info: {mode: 0644}
+  - src: LICENSE
+    dst: /usr/share/doc/undisaster/copyright
+    file_info: {mode: 0644}
+    packager: deb
+  - src: LICENSE
+    dst: /usr/share/licenses/undisaster/LICENSE
+    type: license
+    file_info: {mode: 0644}
+    packager: rpm
