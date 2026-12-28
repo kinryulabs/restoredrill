@@ -68,6 +68,10 @@ func (p *photos) send(name string, data []byte) (id string) {
 	now := time.Now().UTC().Format(time.RFC3339)
 	p.must(form.WriteField("fileCreatedAt", now))
 	p.must(form.WriteField("fileModifiedAt", now))
+	if p.vars != nil { // older versions insist on these
+		p.must(form.WriteField("deviceAssetId", name))
+		p.must(form.WriteField("deviceId", "e2e"))
+	}
 	part, err := form.CreateFormFile("assetData", name)
 	p.must(err)
 	_, err = part.Write(data)
@@ -79,23 +83,34 @@ func (p *photos) send(name string, data []byte) (id string) {
 	return asset.ID
 }
 
-func TestImmich(t *testing.T) {
+func TestImmich(t *testing.T) { testImmich(t, release{}) }
+
+func TestImmichOlder(t *testing.T) {
+	testImmich(t, release{map[string]string{"version": "v1.136.0", "postgres": "14-vectorchord0.4.3-pgvectors0.2.0"}, []string{"healthy", "one-photo-damaged"}})
+}
+
+func testImmich(t *testing.T, live release) {
 	l := newLab(t)
+	l.release = live
 	l.asRoot("mkdir -p immich/library outside")
 	l.must(l.writeLive("outside/kept.jpg", photo(l, 100)))
 	l.must(l.writeLive("outside/gone.jpg", photo(l, 101)))
 	// The live names and passwords must not matter to the drill.
 	db := l.start("immich-database", "--publish=127.0.0.1::2283",
 		"--env=POSTGRES_DB=livephotos", "--env=POSTGRES_USER=liveuser", "--env=POSTGRES_PASSWORD="+fakePassword,
-		"ghcr.io/immich-app/postgres:"+recipeDefault(t, "immich", "postgres"))
+		"ghcr.io/immich-app/postgres:"+l.version("immich", "postgres"))
 	l.wait("postgres starts", func() error {
 		_, err := l.try("", "podman", "exec", db, "pg_isready", "--host=127.0.0.1")
 		return err
 	})
-	redis := l.start("immich-redis", "--network=container:"+db, "docker.io/valkey/valkey:"+recipeDefault(t, "immich", "valkey"))
-	app := l.start("immich", "--network=container:"+db, "--volume="+l.live+"/immich/library:/data", "--volume="+l.live+"/outside:/outside",
+	redis := l.start("immich-redis", "--network=container:"+db, "docker.io/valkey/valkey:"+l.version("immich", "valkey"))
+	folder, config := "/data", "/admin/config"
+	if l.vars != nil {
+		folder, config = "/usr/src/app/upload", "/system-config"
+	}
+	app := l.start("immich", "--network=container:"+db, "--volume="+l.live+"/immich/library:"+folder, "--env=IMMICH_MEDIA_LOCATION="+folder, "--volume="+l.live+"/outside:/outside",
 		"--env=DB_HOSTNAME=127.0.0.1", "--env=DB_DATABASE_NAME=livephotos", "--env=DB_USERNAME=liveuser", "--env=DB_PASSWORD="+fakePassword,
-		"--env=REDIS_HOSTNAME=127.0.0.1", "ghcr.io/immich-app/immich-server:"+recipeDefault(t, "immich", "version"))
+		"--env=REDIS_HOSTNAME=127.0.0.1", "ghcr.io/immich-app/immich-server:"+l.version("immich", "version"))
 	p := &photos{lab: l, url: l.address(db, "2283")}
 	l.wait("immich starts", func() error { _, err := request("GET", p.url+"/api/server/ping", nil, nil); return err })
 	query := func(text string) string {
@@ -135,12 +150,12 @@ func TestImmich(t *testing.T) {
 	// A storage template moves photos from upload/ to library/. With it off again, new
 	// ones stay in upload/, so there are some of both.
 	var settings map[string]any
-	p.call("GET", "/admin/config", nil, &settings)
+	p.call("GET", config, nil, &settings)
 	settings["storageTemplate"].(map[string]any)["enabled"] = true
-	p.call("PUT", "/admin/config", settings, nil)
-	until("photos are moved", `SELECT count(*) FROM asset WHERE "originalPath" LIKE '/data/library/%'`, "2")
+	p.call("PUT", config, settings, nil)
+	until("photos are moved", `SELECT count(*) FROM asset WHERE "originalPath" LIKE '`+folder+`/library/%'`, "2")
 	settings["storageTemplate"].(map[string]any)["enabled"] = false
-	p.call("PUT", "/admin/config", settings, nil)
+	p.call("PUT", config, settings, nil)
 	p.call("POST", "/admin/users", map[string]any{"email": "someone@example.com", "name": "Someone", "password": fakePassword}, nil)
 	p.logIn("someone@example.com")
 	p.upload(3)
@@ -150,10 +165,10 @@ func TestImmich(t *testing.T) {
 		ffmpeg=/usr/lib/jellyfin-ffmpeg/ffmpeg
 		$ffmpeg -loglevel error -f lavfi -i testsrc=s=320x240 -frames:v 1 motion.jpg
 		$ffmpeg -loglevel error -f lavfi -i testsrc=s=320x240:d=1:r=10 -pix_fmt yuv420p -c:v libx264 motion.mp4
-		$(find /usr/src/app/server/node_modules -path '*/bin/exiftool' | head -n 1) -q -overwrite_original \
+		$(find /usr/src/app -path '*/bin/exiftool' | head -n 1) -q -overwrite_original \
 			-XMP-GCamera:MicroVideo=1 -XMP-GCamera:MicroVideoVersion=1 -XMP-GCamera:MicroVideoOffset=$(stat -c %s motion.mp4) motion.jpg
 		cat motion.jpg motion.mp4`)))
-	until("the video in a motion photo is found", `SELECT count(*) FROM asset WHERE "originalPath" LIKE '/data/encoded-video/%-MP.mp4'`, "1")
+	until("the video in a motion photo is found", `SELECT count(*) FROM asset WHERE "originalPath" LIKE '`+folder+`/encoded-video/%-MP.mp4'`, "1")
 	p.logIn("admin@example.com")
 	p.call("DELETE", "/assets", map[string]any{"ids": []string{trashed}}, nil)
 	// Files in an external library are not in Immich's folder, and one of them is gone.
@@ -218,8 +233,11 @@ func TestImmich(t *testing.T) {
 
 	const own = "immich/library/backups/immich-db-backup-*.sql.gz"
 	run := func(name, tag string, want model.Status, dump string, says ...string) {
-		l.drill(drill{name: name, tag: tag, recipe: "immich", want: want, says: says, vars: map[string]string{
-			"upload": "immich/library", "dump": dump, "min_users": "2", "min_files": "5"}})
+		vars := map[string]string{"upload": "immich/library", "dump": dump, "min_users": "2", "min_files": "5"}
+		if l.vars != nil { // Immich used pg_dumpall then, whose dumps name the live database
+			vars["database"] = "livephotos"
+		}
+		l.drill(drill{name: name, tag: tag, recipe: "immich", want: want, says: says, vars: vars})
 	}
 	run("healthy", "healthy", model.Pass, own, "All 5 files")
 	sample := func(tag string, want model.Status, says ...string) {

@@ -16,10 +16,12 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -66,6 +68,24 @@ type lab struct {
 	live string // what gets backed up; snapshots hold paths relative to it
 	repo string
 	id   string
+	release
+}
+
+// release is an older version of an app that people still run. The live server and the
+// drill both use it; the drills called healthy are repeated with the default version, as
+// that is how one tries an upgrade.
+type release struct {
+	vars map[string]string // the version, and what goes with it, as set in the recipe
+	only []string          // names of the drills to run
+}
+
+// version is what the live server runs: the default of the recipe, or the older release.
+func (l *lab) version(recipe, name string) string {
+	l.Helper()
+	if v := l.vars[name]; v != "" {
+		return v
+	}
+	return recipeDefault(l.T, recipe, name)
 }
 
 func newLab(t *testing.T) *lab {
@@ -234,6 +254,26 @@ var exitCodes = map[model.Status]int{model.Pass: 0, model.Fail: 1, model.Error: 
 // drill runs the compiled program and checks its verdict, its exit status, that it
 // left nothing behind, and that it did not touch the repository.
 func (l *lab) drill(d drill) {
+	if l.vars != nil {
+		if !slices.Contains(l.only, d.name) {
+			return
+		}
+		if d.tag == "" {
+			d.tag = d.name
+		}
+		if d.name == "healthy" {
+			newer := d
+			newer.name = "healthy-upgraded"
+			defer l.verdict(newer)
+		}
+		all := maps.Clone(l.vars)
+		maps.Copy(all, d.vars)
+		d.vars = all
+	}
+	l.verdict(d)
+}
+
+func (l *lab) verdict(d drill) {
 	l.Run(d.name, func(t *testing.T) {
 		if d.tag == "" {
 			d.tag = d.name

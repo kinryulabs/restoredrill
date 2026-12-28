@@ -12,8 +12,15 @@ import (
 	"github.com/kinryulabs/undisaster/internal/model"
 )
 
-func TestJellyfin(t *testing.T) {
+func TestJellyfin(t *testing.T) { testJellyfin(t, release{}) }
+
+func TestJellyfinOlder(t *testing.T) {
+	testJellyfin(t, release{map[string]string{"version": "10.11.5"}, []string{"healthy", "one-picture-lost"}})
+}
+
+func testJellyfin(t *testing.T, live release) {
 	l := newLab(t)
+	l.release = live
 	// Names with an apostrophe are common, and special in a query.
 	const media = "/media/Bob's films"
 	l.asRoot(`mkdir -p jellyfin "Bob's films"`)
@@ -22,7 +29,7 @@ func TestJellyfin(t *testing.T) {
 	serve := func(name string) {
 		l.Helper()
 		app = l.start(name, "--publish=127.0.0.1::8096", "--volume="+l.live+"/jellyfin:/config", "--volume="+l.live+"/Bob's films:"+media,
-			"docker.io/jellyfin/jellyfin:"+recipeDefault(t, "jellyfin", "version"))
+			"docker.io/jellyfin/jellyfin:"+l.version("jellyfin", "version"))
 		url = l.address(app, "8096")
 		l.wait("jellyfin starts", func() error {
 			out, err := request("GET", url+"/health", nil, nil)

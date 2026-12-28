@@ -88,7 +88,7 @@ vars:
 
 Checks that the dump loads with its extensions, is recent and holds accounts; that every original the database lists is on disk with the right size and the checksum Immich stored for it; and that the server starts and finds its administrator.
 
-- Immich writes a dump into `backups` every night by itself, and the example uses those. One made with `pg_dump` or `pg_dumpall` works too. If your `DB_DATABASE_NAME` is not `immich`, set `database` for one made with `pg_dumpall`.
+- Immich writes a dump into `backups` every night by itself, and the example uses those. One made with `pg_dump` or `pg_dumpall` works too. If your `DB_DATABASE_NAME` is not `immich`, set `database` for one made with `pg_dumpall`. Before version 2.5, Immich made its own that way.
 - For Immich 1.136 or newer. If the drill says that Immich did not start, look at `postgres` first: Immich stops when the VectorChord version in it is too old or too new.
 - Back up the dump first and the files after it, or both at a quiet time. A photo deleted for good in between counts as missing: raise `max_missing` a little if that happens.
 - `thumbs` and `encoded-video` may be left out of the backup. Immich can make them again. The videos in Android's motion photos are in `encoded-video` too, and are not checked: they are also in the photos.
@@ -203,7 +203,7 @@ vars:
 
 Checks that the dump loads, is recent and holds accounts and pages; that every image and attachment the database lists is on disk, and not cut off; and that BookStack starts and opens its newest page.
 
-- For the linuxserver.io image and BookStack 25.11 or newer. Make the dump with `mariadb-dump` or `mysqldump`, with `--single-transaction`.
+- For the linuxserver.io image and BookStack 24.02 or newer. Make the dump with `mariadb-dump` or `mysqldump`, with `--single-transaction`.
 - With `STORAGE_TYPE` set to `local_secure` or `local_secure_restricted`, set `images` to `www/images`. The logo and icons are always looked for in `www/uploads/images`. For files kept in S3 the check fails.
 - BookStack does not store file sizes. A cut-off file is noticed if it is a JPEG, PNG or WebP image, a PDF, or a zip or office file. An empty file is noticed unless its name says that it is text, or says nothing, as BookStack takes empty files too. Smaller copies of images may be missing, as BookStack makes them again.
 - `used_within` looks at the last login or change. Raise it for a wiki that is rarely used. BookStack stores these times without their time zone, so a result close to the limit is an error.

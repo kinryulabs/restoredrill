@@ -14,8 +14,15 @@ import (
 	"github.com/kinryulabs/undisaster/internal/model"
 )
 
-func TestHomeAssistant(t *testing.T) {
+func TestHomeAssistant(t *testing.T) { testHomeAssistant(t, release{}) }
+
+func TestHomeAssistantOlder(t *testing.T) {
+	testHomeAssistant(t, release{map[string]string{"version": "2025.1.4"}, []string{"healthy", "one-automation-lost"}})
+}
+
+func testHomeAssistant(t *testing.T, live release) {
 	l := newLab(t)
+	l.release = live
 	l.asRoot(`mkdir -p homeassistant/custom_components/teapot homeassistant/custom_components/kettle homeassistant/themes; cd homeassistant
 		cat > configuration.yaml <<'END'
 default_config:
@@ -98,7 +105,7 @@ END`)
 	serve := func(name string) {
 		l.Helper()
 		app = l.start(name, "--publish=127.0.0.1::8123", "--volume="+l.live+"/homeassistant:/config",
-			"docker.io/homeassistant/home-assistant:"+recipeDefault(t, "homeassistant", "version"))
+			"docker.io/homeassistant/home-assistant:"+l.version("homeassistant", "version"))
 		address = l.address(app, "8123")
 	}
 	serve("homeassistant")
@@ -155,10 +162,16 @@ END`)
 	time.Sleep(10 * time.Second)
 	l.backup("live")
 	l.stop(app)
+	age := "newest"
+	if l.vars != nil {
+		age = "older"
+	}
 	l.asRoot(`cd homeassistant
-		grep -q '"stable"' .storage/http
-		sed -i 's/"server_port": 8123/"server_port": 8443, "server_host": ["192.0.2.10"], "ssl_certificate": "\/ssl\/live.pem", "ssl_key": "\/ssl\/live.key"/' .storage/http
-		grep -q live.pem .storage/http
+		# Older versions have these settings only in configuration.yaml.
+		if grep -q '"stable"' .storage/http; then
+			sed -i 's/"server_port": 8123/"server_port": 8443, "server_host": ["192.0.2.10"], "ssl_certificate": "\/ssl\/live.pem", "ssl_key": "\/ssl\/live.key"/' .storage/http
+			grep -q live.pem .storage/http
+		else [ "$1" = older ]; fi
 		sed -i '/^http:/,/threshold/d' configuration.yaml
 		printf 'http: {\n  ssl_certificate: /ssl/live.pem,\n  ssl_key: /ssl/live.key\n}\n' >> packages/web.yaml
 		printf '"http" : &web\n  ssl_certificate: /ssl/live.pem\n  ssl_key: /ssl/live.key' >> configuration.yaml
@@ -168,7 +181,7 @@ END`)
 		grep -q '"gateway"' .storage/core.config_entries
 		sed -i 's/"username": "boss"/"username": "Boss"/' .storage/auth_provider.homeassistant
 		grep -q '"Boss"' .storage/auth_provider.homeassistant
-		: > .storage/tmpabcd1234`)
+		: > .storage/tmpabcd1234`, age)
 
 	l.backup("healthy")
 	l.backup("stale", "--time="+time.Now().AddDate(0, 0, 60).Format(time.DateTime))

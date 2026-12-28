@@ -44,7 +44,7 @@ services:
       - |
         cp /data/gitea/conf/app.ini /tmp/restored.ini &&
           awk '/^[ \t]*\[/ { skip = /^[ \t]*\[[ \t]*queue\./ } !skip' /tmp/restored.ini > /data/gitea/conf/app.ini
-        exec /usr/bin/s6-svscan /etc/s6
+        exec s6-svscan /etc/s6 # in /bin up to Gitea 1.22, in /usr/bin since then
     ready:
       http: {url: "http://gitea:3000/api/healthz"}
       timeout: 10m # a newer version first brings the database up to date

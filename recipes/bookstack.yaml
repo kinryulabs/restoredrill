@@ -79,19 +79,10 @@ checks:
     query: SELECT count(*) FROM users WHERE coalesce(system_name, '') <> 'public' # the guest, whom BookStack adds itself
     min: "${min_users}"
   - type: sql
-    name: The pages are there, with text in them
-    service: database
-    query: >-
-      SELECT count(*) FROM entities e JOIN entity_page_data p ON p.page_id = e.id
-      WHERE e.type = 'page' AND e.deleted_at IS NULL AND p.draft = 0 AND p.html <> ''
-    min: "${min_pages}"
-  - type: sql
     name: BookStack was in use shortly before the backup
     service: database
     # In the time zone of APP_TIMEZONE, which is not stored.
-    query: >-
-      SELECT max(t) FROM (SELECT max(created_at) AS t FROM activities
-      UNION ALL SELECT max(updated_at) FROM entities) AS uses
+    query: SELECT max(created_at) FROM activities
     newest: "${used_within}"
   - type: files_match
     name: Every uploaded image is there
@@ -121,7 +112,7 @@ checks:
     name: BookStack runs on the restored data
     http: {url: "http://bookstack/status", contains: '"database":true'}
   - type: exec
-    name: BookStack shows its pages to somebody who is logged in
+    name: The pages are there, and BookStack shows them to somebody who is logged in
     service: bookstack
     show: true
     # Makes an access token in the throwaway database, for an administrator, who sees all.
@@ -148,6 +139,11 @@ checks:
           $db = $app->make("db");
           $admin = $db->table("role_user")->join("roles", "roles.id", "=", "role_id")->where("system_name", "admin")->min("user_id");
           if (!$admin) stop(1, "nobody is an administrator"); // BookStack never lets the last one go
+          // Pages have been in these two tables since version 25.11.
+          $pages = $db->getSchemaBuilder()->hasTable("entity_page_data")
+            ? $db->table("entities")->join("entity_page_data", "page_id", "=", "id")->where("type", "page") : $db->table("pages");
+          $full = $pages->whereNull("deleted_at")->where("draft", 0)->where("html", "<>", "")->count();
+          if ($full < $argv[1]) stop(1, "the database has $full pages with text in them, and at least $argv[1] were expected");
           $id = bin2hex(random_bytes(16));
           $secret = bin2hex(random_bytes(16));
           $db->table("api_tokens")->insert(["name" => "undisaster", "token_id" => $id, "user_id" => $admin,

@@ -11,14 +11,21 @@ import (
 	"github.com/kinryulabs/undisaster/internal/model"
 )
 
-func TestWordPress(t *testing.T) {
+func TestWordPress(t *testing.T) { testWordPress(t, release{}) }
+
+func TestWordPressOlder(t *testing.T) {
+	testWordPress(t, release{map[string]string{"version": "6.1.1-php7.4"}, []string{"healthy", "one-image-lost"}})
+}
+
+func testWordPress(t *testing.T, live release) {
 	l := newLab(t)
+	l.release = live
 	l.asRoot("mkdir -p wordpress dumps; chmod 777 dumps")
-	db, sql, dump := l.mariaDB(recipeDefault(t, "wordpress", "image"), "80")
+	db, sql, dump := l.mariaDB(l.version("wordpress", "image"), "80")
 	app := l.start("wordpress", "--network=container:"+db, "--volume="+l.live+"/wordpress:/var/www/html",
 		"--env=WORDPRESS_DB_HOST=live-db.example", "--env=WORDPRESS_DB_NAME=livedb", "--env=WORDPRESS_DB_USER=liveuser",
 		"--env=WORDPRESS_DB_PASSWORD="+fakePassword, "--env=WORDPRESS_TABLE_PREFIX=blog_",
-		"docker.io/library/wordpress:"+recipeDefault(t, "wordpress", "version")+"-apache")
+		"docker.io/library/wordpress:"+l.version("wordpress", "version")+"-apache")
 	url := l.address(db, "80")
 	l.wait("wordpress starts", func() error { _, err := request("GET", url+"/wp-login.php", nil, nil); return err })
 	// php runs a script inside WordPress, as its web server's user.
@@ -112,6 +119,7 @@ END
 		INSERT INTO blog_postmeta (post_id, meta_key, meta_value) VALUES (77777, '_wp_attached_file', 'https://cdn.example.net/a.jpg');
 		UPDATE blog_postmeta SET meta_value = concat('/home/me/public_html/wp-content/uploads/', meta_value)
 		WHERE meta_key = '_wp_attached_file' AND (meta_value LIKE '%letter.pdf' OR meta_value LIKE '%bread%')`)
+	variant("table-lost.sql", "DROP TABLE blog_terms")
 	variant("no-administrator.sql", "TRUNCATE blog_usermeta")
 	variant("upload-path.sql", "UPDATE blog_options SET option_value = 'files' WHERE option_name = 'upload_path'")
 	// The tables have hardly changed since, and an older WordPress refuses newer ones.
@@ -220,7 +228,7 @@ END`)
 	run("under-construction", "healthy", model.Error, "soon.sql", "could not be tested", "closed for now")
 	run("odd-uploads", "healthy", model.Pass, "odd-uploads.sql", "Every upload", "All 15 files")
 	with("another-prefix", "healthy", model.Error, "good.sql", map[string]string{"table_prefix": "wp_"}, "could not be tested", "begin with blog_")
-	run("plugin-file-lost", "plugin-file-lost", model.Fail, "good.sql", "Visitors see the site", "HTTP status 500")
+	run("plugin-file-lost", "plugin-file-lost", model.Fail, "good.sql", "Visitors see the site", "the front page")
 	run("network", "network", model.Pass, "network.sql", "all active plugins")
 	run("network-plugin-lost", "network-plugin-lost", model.Fail, "network.sql", "all active plugins", "bell/bell.php is missing")
 	run("cache-server", "healthy", model.Pass, "cache-server.sql", "site was in use")
@@ -230,6 +238,7 @@ END`)
 	run("plugin-deleted", "healthy", model.Fail, "plugin-deleted.sql", "all active plugins", "hello-old/hello.php is missing")
 	with("plugin-deleted-long-ago", "healthy", model.Pass, "plugin-deleted.sql", map[string]string{"max_plugins_missing": "1"})
 	run("unknown-module", "unknown-module", model.Error, "good.sql", "could not be tested", "PagespeedEnabled")
+	run("table-lost", "healthy", model.Fail, "table-lost.sql", "all tables of WordPress", "blog_terms is missing")
 	run("no-administrator", "healthy", model.Fail, "no-administrator.sql", "administer the site", "returned 0")
 	run("images-are-error-pages", "images-are-error-pages", model.Fail, "good.sql", "cut off or scrambled", ".jpg")
 	with("new-site", "healthy", model.Fail, "new-site.sql", nil, "published posts and pages", "returned 0")
