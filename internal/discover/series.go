@@ -22,7 +22,8 @@ type dump struct {
 	count     int
 	head      *header // nil until it has been looked into
 	used      bool
-	wasLeft   bool // too large to look into
+	wasLeft   bool     // too large to look into
+	rarer     []string // the same database's weekly and monthly dumps, which get no drill
 }
 
 // Files with these in their path come with a program, not from a backup job.
@@ -53,82 +54,16 @@ func (s *Scan) addDump(e source.Entry, dir, base string) {
 	}
 }
 
-// remember keeps the path of a file that a pattern for dumps could find, whatever it is.
-func (s *Scan) remember(p string) {
+// remember keeps the path of a file that a pattern for dumps could find, whatever it is:
+// places writes only such as find nothing but names that end like a dump. A folder, which
+// pg_dump can write too, gets a / behind it.
+func (s *Scan) remember(p, slash string) {
 	if s.remembered >= maxNames {
 		s.namesLost = true
 		return
 	}
 	s.remembered++
-	s.names[parent(p)] = append(s.names[parent(p)], path.Base(p))
-}
-
-var (
-	date    = regexp.MustCompile(`(?:19|20)\d\d[-_.]?[01]\d[-_.]?[0-3]\d(?:[-_.T ]*[0-2]\d[-_.:h]?[0-5]\d(?:[-_.:m]?[0-5]\d)?(?:[-_.]?\d{3,9})?)?Z?|\b1[5-9]\d{8}\b`)
-	weekday = regexp.MustCompile(`(?i)\b(?:mon|tue|wed|thu|fri|sat|sun|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b`)
-)
-
-// undated is a name with its dates taken out, as a pattern.
-type undated struct {
-	loose string // * for a date
-	tight string // [0-9] for each of its digits; for a day of the week, the letters it can have
-	full  bool   // there was a date, and not only a day of the week
-}
-
-// whole tells whether the name was nothing but a date.
-func (u undated) whole() bool { return u.full && u.loose == "*" }
-
-func undate(name string) undated {
-	// \b takes _ for a letter; most names of dumps do not.
-	plain := strings.ReplaceAll(name, "_", "-")
-	at := date.FindAllStringIndex(plain, -1)
-	full := len(at) > 0
-	if !full {
-		at = weekday.FindAllStringIndex(plain, -1)
-	}
-	var loose, tight strings.Builder
-	last := 0
-	for _, m := range at {
-		between := globEscape.Replace(name[last:m[0]])
-		loose.WriteString(between + "*")
-		tight.WriteString(between)
-		if full {
-			tight.WriteString(digit.ReplaceAllString(globEscape.Replace(name[m[0]:m[1]]), "[0-9]"))
-		} else {
-			tight.WriteString(anyDay(name[m[0]:m[1]]))
-		}
-		last = m[1]
-	}
-	rest := globEscape.Replace(name[last:])
-	return undated{loose.String() + rest, tight.String() + rest, full}
-}
-
-var digit = regexp.MustCompile(`\d`)
-
-// anyDay is a pattern for the days of the week, written as day is.
-func anyDay(day string) string {
-	pattern := "[mtwfs][aehoru][deintu]"
-	if len(day) > 3 {
-		pattern = "[mtwfs]*day"
-	}
-	switch {
-	case day == strings.ToUpper(day):
-		return strings.ToUpper(pattern)
-	case day[:1] == strings.ToUpper(day[:1]):
-		return "[MTWFS]" + strings.TrimPrefix(pattern, "[mtwfs]")
-	}
-	return pattern
-}
-
-var globEscape = strings.NewReplacer(`\`, `\\`, `*`, `\*`, `?`, `\?`, `[`, `\[`)
-
-// seriesKey is the same for all dumps that differ only by date.
-func seriesKey(p string) string {
-	parts := strings.Split(p, "/")
-	for i, part := range parts {
-		parts[i] = undate(part).loose
-	}
-	return strings.Join(parts, "/")
+	s.names[parent(p)] = append(s.names[parent(p)], path.Base(p)+slash)
 }
 
 // place says where a dump is, as it goes into a config.
@@ -172,7 +107,9 @@ func (d *dump) places() []place {
 		return w
 	}
 	loose, tight := build(func(u undated) string { return u.loose }), build(func(u undated) string { return u.tight })
-	if strings.HasSuffix(loose.name, "*") { // it would find files that are not even dumps
+	// Without a dump's ending behind it, as in shop.sql-*.gz, a * would find files that are
+	// not even dumps, and that nobody has kept in mind.
+	if i := strings.LastIndex(loose.name, "*"); !dumpName.MatchString(loose.name[i+1:]) {
 		return []place{tight}
 	}
 	return []place{loose, tight}
@@ -192,7 +129,11 @@ func (s *Scan) place(d *dump, across bool) place {
 		all = all[len(all)-1:]
 	}
 	own := func(p string) bool { return seriesKey(p) == d.key }
-	return s.firstClear(all, own, d.newest.Path, d.count, across)
+	w := s.firstClear(all, own, d.newest.Path, d.count, across)
+	if u := undate(path.Base(d.newest.Path)); name && dumpName.MatchString("x"+strings.TrimPrefix(u.loose, "*")) && strings.HasPrefix(u.loose, "*.") && (!u.full || d.title() == "") {
+		w.note = checkThis + "nothing but a day or date in the names says which database they are of. Make sure that they are all of the same one. " + w.note
+	}
+	return w
 }
 
 func (s *Scan) firstClear(all []place, own func(string) bool, newest string, count int, across bool) place {
@@ -239,7 +180,7 @@ func (s *Scan) stranger(w place, own func(string) bool, across bool) string {
 	}
 	found := ""
 	take := func(p string) {
-		if !own(p) && (found == "" || p < found) {
+		if (strings.HasSuffix(p, "/") || !own(p)) && (found == "" || p < found) {
 			found = p
 		}
 	}
@@ -248,14 +189,14 @@ func (s *Scan) stranger(w place, own func(string) bool, across bool) string {
 		direct := len(at) == len(dirs) && findsAll(dirs, at)
 		if direct {
 			for _, n := range names {
-				if findsPart(parts[len(parts)-1], n) {
-					take(path.Join(dir, n))
+				if findsPart(parts[len(parts)-1], strings.TrimSuffix(n, "/")) {
+					take(strings.TrimPrefix(dir+"/"+n, "/"))
 				}
 			}
 		}
 		if anywhere != nil && len(at) >= len(dirs) && findsAll(dirs, at[:len(dirs)]) {
 			for _, n := range names {
-				if anywhere.MatchString(path.Join(strings.Join(at[len(dirs):], "/"), n)) {
+				if !strings.HasSuffix(n, "/") && anywhere.MatchString(path.Join(strings.Join(at[len(dirs):], "/"), n)) {
 					take(path.Join(dir, n))
 				}
 			}

@@ -121,6 +121,9 @@ func (s *Scan) Add(e source.Entry) {
 	up := path.Base(dir) // "." at the top
 	switch e.Type {
 	case "dir":
+		if dumpName.MatchString(base) {
+			s.remember(e.Path, "/")
+		}
 		switch {
 		case folderMarks[base] != 0:
 			s.mark(dir, folderMarks[base])
@@ -141,7 +144,7 @@ func (s *Scan) Add(e source.Entry) {
 		}
 	case "file":
 		if dumpName.MatchString(base) {
-			s.remember(e.Path)
+			s.remember(e.Path, "")
 		}
 		switch {
 		case base == "db.sqlite3":
