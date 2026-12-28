@@ -31,11 +31,11 @@ func (p *proposer) forge(x string) {
 			app, version = dump.head.app, dump.head.version
 		}
 		for i, o := range dump.dumps { // none was picked, but they may all be of the same app
-			if o.head == nil || i > 0 && o.head.app != app {
+			if o.h == nil || i > 0 && o.h.app != app {
 				app = ""
 				break
 			}
-			app = o.head.app
+			app = o.h.app
 		}
 	} else if db := p.sqlite[path.Join(x, "gitea/gitea.db")]; db != nil && (db.app == "forgejo" || db.app == "gitea") {
 		app, version = db.app, db.version
@@ -64,14 +64,14 @@ func (p *proposer) forge(x string) {
 	case onServer && app == "gitea":
 		why := "Gitea with " + isServer + " has no recipe yet, so this only looks at the files."
 		if !proven {
-			why = checkThis + hint + ". " + why + " If it is Forgejo, use the recipe forgejo-" + engine + "."
+			why = CheckThis + hint + ". " + why + " If it is Forgejo, use the recipe forgejo-" + engine + "."
 		}
 		p.onlyFiles(d, x, why)
 		return
 	case onServer:
 		d.Recipe = "forgejo-" + engine
 		if !proven {
-			d.note("%s%s. If it is Gitea, use the recipe files: there is none yet for Gitea with %s.", checkThis, hint, isServer)
+			d.note("%s%s. If it is Gitea, use the recipe files: there is none yet for Gitea with %s.", CheckThis, hint, isServer)
 		}
 	case engine == "" && p.marked[x]&gitDB == 0:
 		p.onlyFiles(d, x, "Which database it uses could not be told, so this only looks at the files. There are the recipes forgejo-postgres and forgejo-mysql.")
@@ -84,10 +84,10 @@ func (p *proposer) forge(x string) {
 		return
 	default:
 		if !proven {
-			d.note("%s%s. If it is %s, use the recipe %s.", checkThis, hint, titles[other], other)
+			d.note("%s%s. If it is %s, use the recipe %s.", CheckThis, hint, titles[other], other)
 		}
 		if engine == "" {
-			d.note(checkThis + "app.ini could not be looked into. The database is taken to be gitea/gitea.db.")
+			d.note(CheckThis + "app.ini could not be looked into. The database is taken to be gitea/gitea.db.")
 		}
 		if p.marked[x]&gitDB == 0 {
 			d.note("Its database, %s, is not in the backup, so this drill will fail.", p.show(path.Join(x, "gitea/gitea.db")))
@@ -119,11 +119,11 @@ func (p *proposer) paperless(x string) {
 	dump := p.pickDump("paperless", x)
 	data, note := p.paperlessData(x)
 	if dump.picked && data != "" {
-		d.note("%sthere is also an SQLite database, %s. If that is the one in use, take the recipe paperless-sqlite.", checkThis, p.show(path.Join(at(data), "db.sqlite3")))
+		d.note("%sthere is also an SQLite database, %s. If that is the one in use, take the recipe paperless-sqlite.", CheckThis, p.show(path.Join(at(data), "db.sqlite3")))
 	}
 	if !dump.picked && data != "" {
 		if len(dump.dumps) > 0 {
-			d.note(checkThis + "there are also dumps with Paperless's tables. If it uses PostgreSQL, take the recipe paperless.")
+			d.note(CheckThis + "there are also dumps with Paperless's tables. If it uses PostgreSQL, take the recipe paperless.")
 		}
 		d.Recipe = "paperless-sqlite"
 		d.Include = append(d.Include, data)
@@ -162,7 +162,7 @@ func (p *proposer) paperlessData(x string) (dir, note string) {
 			if db.app == "paperless" {
 				return d, "its database holds Paperless's tables"
 			}
-			return d, checkThis + "taken because it is next to the documents; its database could not be looked into"
+			return d, CheckThis + "taken because it is next to the documents; its database could not be looked into"
 		}
 		if db.app == "paperless" {
 			others = append(others, d)
@@ -188,12 +188,12 @@ func (p *proposer) bookstack(x string) {
 	const open, secure = "www/uploads/images", "www/images"
 	switch isSecure := strings.HasPrefix(c.storage, "local_secure"); {
 	case c.storage == "s3":
-		d.note(checkThis + "by its .env, BookStack keeps images with a storage provider (s3). They are not in this backup, and the recipe will miss them.")
+		d.note(CheckThis + "by its .env, BookStack keeps images with a storage provider (s3). They are not in this backup, and the recipe will miss them.")
 	case m&bookSecure != 0 && m&bookOpen != 0:
 		if isSecure {
 			d.set("images", secure, "from STORAGE_TYPE in its .env; there are some in "+open+" too")
 		} else {
-			d.set("images", open, checkThis+"there are images in "+secure+" too; that is the right one if STORAGE_TYPE is local_secure or local_secure_restricted")
+			d.set("images", open, CheckThis+"there are images in "+secure+" too; that is the right one if STORAGE_TYPE is local_secure or local_secure_restricted")
 		}
 	case m&bookSecure != 0:
 		d.set("images", secure, "where the images are")
@@ -227,7 +227,7 @@ func (p *proposer) wordpress(x string) {
 	case len(prefixes) > 1:
 		d.set("table_prefix", FillIn, "the dump holds several sites; their prefixes are "+p.list(prefixes))
 	default:
-		p.version(d, "table_prefix", checkThis+"must be $table_prefix in wp-config.php, or WORDPRESS_TABLE_PREFIX")
+		p.version(d, "table_prefix", CheckThis+"must be $table_prefix in wp-config.php, or WORDPRESS_TABLE_PREFIX")
 	}
 	p.add(d)
 }

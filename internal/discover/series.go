@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/kinryulabs/undisaster/internal/source"
 )
@@ -18,10 +19,13 @@ type dump struct {
 	sameBase  bool
 	dated     bool // the name of one has a full date in it
 	datedDir  bool // it is in a folder whose name is a date and nothing else
+	latest    latest
 	newest    source.Entry
+	named     time.Time // the date in the name of the newest, if it counts
 	count     int
 	head      *header // nil until it has been looked into
 	used      bool
+	served    []string // databases in it that an app's drill loads
 	wasLeft   bool     // too large to look into
 	rarer     []string // the same database's weekly and monthly dumps, which get no drill
 	older     int      // how many of it logrotate has numbered
@@ -54,7 +58,7 @@ func (s *Scan) group(key string, e source.Entry) *dump {
 			s.overflow = true
 			return nil
 		}
-		d = &dump{key: key, firstDir: dir, firstBase: base, sameDir: true, sameBase: true, newest: e}
+		d = &dump{key: key, firstDir: dir, firstBase: base, sameDir: true, sameBase: true}
 		s.dumps[key] = d
 	}
 	d.count++
@@ -62,8 +66,10 @@ func (s *Scan) group(key string, e source.Entry) *dump {
 	d.sameBase = d.sameBase && base == d.firstBase
 	d.dated = d.dated || undate(base).full
 	d.datedDir = d.datedDir || slices.ContainsFunc(strings.Split(dir, "/"), func(p string) bool { return undate(p).whole() })
-	if later(e, d.newest) {
-		d.newest = e
+	d.latest.add(e)
+	d.newest, d.named = d.latest.newest()
+	if dir, name := d.varies(); !dir && !name { // the date is in a folder that stays
+		d.named = time.Time{}
 	}
 	return d
 }
@@ -146,7 +152,7 @@ func (s *Scan) place(d *dump, across bool) place {
 	own := func(p string) bool { return s.key(p) == d.key }
 	w := s.firstClear(all, own, d.newest.Path, d.count, across)
 	if u := d.undate(path.Base(d.newest.Path)); name && dumpName.MatchString("x"+strings.TrimPrefix(u.loose, "*")) && strings.HasPrefix(u.loose, "*.") && (!u.full || d.title() == "") {
-		w.note = checkThis + "nothing but a day or date in the names says which database they are of. Make sure that they are all of the same one. " + w.note
+		w.note = CheckThis + "nothing but a day or date in the names says which database they are of. Make sure that they are all of the same one. " + w.note
 	}
 	if d.unclear {
 		w.clash = "another database"

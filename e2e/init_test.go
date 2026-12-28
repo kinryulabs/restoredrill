@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // The config that init writes has to work with nothing changed but what it left open.
@@ -38,8 +39,9 @@ func TestInit(t *testing.T) {
 	}
 	l.wait("postgres starts", func() error { return psql("SELECT 1") })
 	l.must(psql("CREATE TABLE orders AS SELECT generate_series(1, 50) AS id"))
-	l.must(l.writeLive("dumps/shop-2026-01-02.backup", []byte(l.sh("", "podman", "exec", db, "pg_dump", "--username=postgres", "--format=custom"))))
-	l.must(l.writeLive("dumps/crm-2026-01-02.sql.gpg", []byte("x")))
+	today := time.Now().Format(time.DateOnly)
+	l.must(l.writeLive("dumps/shop-"+today+".backup", []byte(l.sh("", "podman", "exec", db, "pg_dump", "--username=postgres", "--format=custom"))))
+	l.must(l.writeLive("dumps/crm-"+today+".sql.gpg", []byte("x")))
 	l.backup("all")
 
 	config := filepath.Join(l.dir, "c.yaml")
@@ -60,5 +62,22 @@ func TestInit(t *testing.T) {
 	out, _, code := runBinary(t, config)
 	if code != 0 || strings.Count(out, "came back") != 3 {
 		t.Errorf("exit %d:\n%s\n%s", code, out, filled)
+	}
+
+	// An old dump that was copied without its time: init says so, and the drill fails.
+	l.asRoot("mv dumps/shop-" + today + ".backup dumps/shop-2026-01-02.backup; touch dumps/shop-2026-01-02.backup")
+	l.backup("stopped")
+	config = filepath.Join(l.dir, "stopped.yaml")
+	l.sh("", binary, "init", "-c", config, "--repo", l.repo, "--password-file", filepath.Join(l.dir, "password"))
+	text, err = os.ReadFile(config)
+	l.must(err)
+	flat := strings.Join(strings.Fields(strings.ReplaceAll(string(text), "\n  #", "")), " ")
+	if !strings.Contains(flat, "shop-2026-01-02.backup, is from 2 Jan 2026, but by its file time from") || !strings.Contains(flat, "CHECK: by its name, the newest dump") {
+		t.Errorf("no word about the old date in a dump's name:\n%s", text)
+	}
+	filled = strings.Replace(string(text), "query: FILL-IN", "query: SELECT count(*) FROM orders", 1)
+	l.must(os.WriteFile(config, []byte("state_dir: state\n"+filled), 0o600))
+	if out, _, code := runBinary(t, config); code != 1 || !strings.Contains(out, "2 Jan 2026 in its name") {
+		t.Errorf("a stopped dump: exit %d:\n%s", code, out)
 	}
 }

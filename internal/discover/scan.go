@@ -77,7 +77,7 @@ type Scan struct {
 	absolute    bool      // paths started with a slash, as they do in restic
 	marked      map[string]marks
 	dumps       map[string]*dump
-	immich      map[string]source.Entry // newest of Immich's own dumps, by its folder
+	immich      map[string]*latest // newest of Immich's own dumps, by its folder
 	immichCount map[string]int
 	configs     map[string]settings
 	sqlite      map[string]*database // the first maxGroups that may be an app's, by path
@@ -113,7 +113,7 @@ type stat struct {
 // that were backed up. absolute says that paths belong below /.
 func NewScan(at time.Time, absolute bool, roots []string) *Scan {
 	s := &Scan{at: at, absolute: absolute, marked: map[string]marks{}, dumps: map[string]*dump{},
-		immich: map[string]source.Entry{}, immichCount: map[string]int{}, configs: map[string]settings{}, sqlite: map[string]*database{}, stats: map[string]*stat{}, names: map[string][]string{},
+		immich: map[string]*latest{}, immichCount: map[string]int{}, configs: map[string]settings{}, sqlite: map[string]*database{}, stats: map[string]*stat{}, names: map[string][]string{},
 		loose: map[string]*loose{}, readings: map[string]reading{}, media: map[string][]string{}}
 	s.stats[""] = &stat{}
 	for _, r := range roots[:min(len(roots), maxStats)] {
@@ -262,9 +262,10 @@ func (s *Scan) Add(e source.Entry) {
 			s.mark(x, immichDump)
 			if s.marked[x]&immichDump != 0 {
 				s.immichCount[x]++
-			}
-			if old, ok := s.immich[x]; s.marked[x]&immichDump != 0 && (!ok || later(e, old)) {
-				s.immich[x] = e
+				if s.immich[x] == nil {
+					s.immich[x] = &latest{}
+				}
+				s.immich[x].add(e)
 			}
 		case dumpName.MatchString(base):
 			s.addDump(e, dir, base)

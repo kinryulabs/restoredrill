@@ -3,6 +3,7 @@ package discover
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"compress/bzip2"
 	"compress/gzip"
 	"context"
@@ -48,6 +49,9 @@ type header struct {
 	version     string // of the app
 	name        string // of the database it was made from, which is not always said
 	cut         bool   // there was more than was read, so tables may be missing
+	system      bool   // it holds the server's own databases
+	// The databases in it, apart from those, if there are several or it is from pg_dumpall.
+	parts []*header
 }
 
 // readHeader reads the first megabyte, unpacked, and of a dump by mysqldump more: it has
@@ -89,39 +93,116 @@ func readHeader(ctx context.Context, in io.Reader) *header {
 func parse(ctx context.Context, r io.Reader) *header {
 	text, _ := io.ReadAll(io.LimitReader(r, headSize)) // a dump that breaks off still has a start
 	h := parseHeader(text)
-	if h.engine == "mysql" && len(text) == headSize {
-		h.moreTables(ctx, io.MultiReader(bytes.NewReader(text), r))
+	if h.engine == "mysql" || h.cluster {
+		h.readLines(ctx, io.MultiReader(bytes.NewReader(text), r))
 	}
-	h.recognise()
+	if len(h.parts) == 0 {
+		h.recognise()
+	}
+	for _, part := range h.parts {
+		part.recognise()
+	}
 	return h
 }
 
-// moreTables goes through the lines of a dump by mysqldump, where a value cannot start one.
-func (h *header) moreTables(ctx context.Context, r io.Reader) {
+// systemDatabases belong to the server. Restoring them proves nothing about anybody's data.
+var systemDatabases = []string{"mysql", "sys", "information_schema", "performance_schema", "template0", "template1"}
+
+// part is the database of that name in the dump; nil for one of the server's own.
+func (h *header) part(name string) *header {
+	if slices.Contains(systemDatabases, name) {
+		h.system = true
+		return nil
+	}
+	if i := slices.IndexFunc(h.parts, func(p *header) bool { return p.database == name }); i >= 0 {
+		return h.parts[i]
+	}
+	if len(h.parts) >= 1000 {
+		return nil
+	}
+	p := &header{engine: h.engine, mariaDB: h.mariaDB, cluster: h.cluster, server: h.server, tool: h.tool, database: name, name: name}
+	h.parts = append(h.parts, p)
+	return p
+}
+
+// switches tells whether line begins the part of the dump that is about another database.
+func (h *header) switches(line []byte) (name string, ok bool) {
+	if h.engine == "mysql" {
+		if m := myCreates.FindSubmatch(line); m != nil {
+			return strings.ReplaceAll(string(m[1]), "``", "`") + string(m[2]), true
+		}
+		return "", false
+	}
+	if m := pgConnects.FindSubmatch(line); m != nil {
+		quoted := strings.ReplaceAll(string(m[1])+string(m[2]), `""`, `"`)
+		if len(m[1]) > 0 {
+			quoted = backslashed.ReplaceAllString(quoted, "$1")
+		}
+		return quoted + string(m[3]), true
+	}
+	return "", false
+}
+
+// readLines goes through a dump that can hold several databases. A value cannot start a
+// line in one by mysqldump, and in one by pg_dumpall only between COPY and its end.
+func (h *header) readLines(ctx context.Context, r io.Reader) {
 	left := &io.LimitedReader{R: r, N: 512 << 20}
-	defer func() { h.cut = left.N == 0 }()
 	rd := bufio.NewReaderSize(left, 1<<16)
+	now := h // the one whose tables come next
+	rows := false
+	var before []byte // the line in front, if it speaks of Forgejo's version
 	for ctx.Err() == nil {
 		line, err := rd.ReadSlice('\n')
-		h.addTables(line, false)
-		if m := forgejoRow.FindSubmatch(line); m != nil {
-			h.version = string(m[1])
+		if len(before) > 0 || bytes.Contains(line, []byte("forgejo_sem_ver")) {
+			if m := forgejoRow.FindSubmatch(append(before, line...)); m != nil && now != nil {
+				now.version = string(m[1])
+			}
+		}
+		before = nil
+		switch name, ok := "", false; {
+		case rows:
+			rows = !bytes.Equal(bytes.TrimRight(line, "\r\n"), []byte(`\.`))
+		default:
+			if name, ok = h.switches(line); ok {
+				now = h.part(name)
+			} else if m := pgCreates.FindSubmatch(line); m != nil && h.cluster {
+				h.part(strings.ReplaceAll(string(m[1]), `""`, `"`) + string(m[2]))
+			} else if now != nil {
+				now.addTables(line, false)
+				if now != h {
+					h.addTables(line, false)
+				}
+			}
+			rows = h.cluster && pgRows.Match(line)
+			if len(line) < 1000 && bytes.Contains(line, []byte("forgejo_sem_ver")) {
+				before = bytes.Clone(line)
+			}
 		}
 		for errors.Is(err, bufio.ErrBufferFull) {
 			_, err = rd.ReadSlice('\n')
 		}
 		if err != nil {
-			return
+			break
 		}
+	}
+	h.cut = left.N == 0
+	// Every server has a database postgres, which few use.
+	h.parts = slices.DeleteFunc(h.parts, func(p *header) bool { return h.cluster && p.database == "postgres" && len(p.tables) == 0 })
+	if len(h.parts) == 1 && !h.cluster {
+		only := h.parts[0]
+		h.database, h.name, h.version, h.parts = only.database, only.name, cmp.Or(only.version, h.version), nil
 	}
 }
 
 var (
 	pgServer    = regexp.MustCompile(`(?m)^-- Dumped from database version (\d+(?:\.\d+)*)`)
 	pgTool      = regexp.MustCompile(`(?m)^-- Dumped by pg_dump(?:all)? version (\d+(?:\.\d+)*)`)
-	pgCreates   = regexp.MustCompile(`(?m)^CREATE DATABASE (?:"([^"\n]+)"|(\S+)) WITH`)
+	pgCreates   = regexp.MustCompile(`(?m)^CREATE DATABASE (?:"((?:[^"\n]|"")+)"|(\S+)) WITH`)
+	pgConnects  = regexp.MustCompile(`^\\connect (?:-reuse-previous=on "dbname='(.+)'"|"((?:[^"]|"")+)"|([^\s"]+))\s*$`)
+	pgRows      = regexp.MustCompile(`^COPY .* FROM stdin;\s*$`)
+	backslashed = regexp.MustCompile(`\\(.)`)
 	myServer    = regexp.MustCompile(`(?m)^-- Server version\s+(\d+\.\d+)`)
-	myCreates   = regexp.MustCompile("(?m)^USE `([^`\n]+)`;")
+	myCreates   = regexp.MustCompile("^USE (?:`((?:[^`]|``)+)`|([^`;\\s]+));\\s*$")
 	createTable = regexp.MustCompile("CREATE (?:UNLOGGED )?TABLE (?:IF NOT EXISTS )?(?:\"?[\\w$-]+\"?\\.)?[`\"]?([\\w$-]{1,64})[`\"]?\\s*\\(")
 	tableLine   = regexp.MustCompile("(?m)^" + createTable.String())
 	leadingNum  = regexp.MustCompile(`^\d+(?:\.\d+)*`)
@@ -153,12 +234,11 @@ func parseHeader(b []byte) *header {
 		h.cluster = bytes.Contains(first, []byte("-- PostgreSQL database cluster dump"))
 		// pg_dumpall says the version only where the first database begins.
 		h.server, h.tool = find(pgServer, b), find(pgTool, b)
-		h.database = find(pgCreates, b)
+		h.database = strings.ReplaceAll(find(pgCreates, b), `""`, `"`)
 	case bytes.Contains(first, []byte("-- MySQL dump")), bytes.Contains(first, []byte("-- MariaDB dump")):
 		h.engine = "mysql"
 		h.mariaDB = bytes.Contains(first, []byte("MariaDB"))
 		h.server = find(myServer, first)
-		h.database = find(myCreates, b)
 		h.name = find(myName, first)
 	case bytes.HasPrefix(b, []byte{0x6d, 0xe2, 0x99, 0x81}):
 		h.engine = "mongodb"
@@ -173,6 +253,9 @@ func parseHeader(b []byte) *header {
 		return h
 	default:
 		return h
+	}
+	if h.engine == "mysql" || h.cluster {
+		return h // see readLines
 	}
 	h.addTables(b, bytes.HasPrefix(b, []byte("PGDMP")))
 	h.version = find(forgejoRow, b)
@@ -220,6 +303,8 @@ func (h *header) recognise() {
 	}
 	switch {
 	case h.app != "":
+	case has("ciphers"):
+		h.app = "vaultwarden"
 	case has("joint_permissions", "page_revisions", "bookshelves_books"):
 		h.app = "bookstack"
 	default:

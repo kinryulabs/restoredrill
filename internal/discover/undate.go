@@ -214,6 +214,9 @@ func seriesKey(p string) string {
 	return strings.Join(parts, "/")
 }
 
+// Undated returns p with a * for every date in it.
+func Undated(p string) string { return unescape.Replace(seriesKey(p)) }
+
 // Many backup programs keep some of their dumps for longer, in folders or under names
 // with these words. The most frequent come first.
 var rotations = []string{"last", "hourly", "daily", "weekly", "monthly", "yearly"}

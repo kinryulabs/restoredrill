@@ -212,9 +212,6 @@ const pressPHP = "<?php\ndefine( 'DB_NAME', '%s' );\ndefine( 'DB_PASSWORD', 'SEC
 const pressDocker = "<?php\ndefine( 'DB_NAME', getenv_docker('WORDPRESS_DB_NAME', 'wordpress') );\n$table_prefix = getenv_docker('WORDPRESS_TABLE_PREFIX', 'wp_');\n"
 
 func TestWordPress(t *testing.T) {
-	site := func(at, php, version string) tree {
-		return tree{at + "/wp-config.php": php, at + "/wp-content/themes/a/style.css": "x", at + "/wp-includes/version.php": "<?php\n/**\n * @global string $wp_version\n */\n$wp_version = '" + version + "';\n"}
-	}
 	got, text := with(site("w", fmt.Sprintf(pressPHP, "blog", "my_"), "7.2"), tree{"w/wp-content/backup/x.sql": maria("blog", pressTables("my_")...)}).propose(t, true, 1<<20, "/w")
 	want(t, got, "wordpress", "wordpress", "/w", "html=w", "dump=w/wp-content/backup/x.sql", "version=7.2.0", "table_prefix=my_", "image=docker.io/library/mariadb:11.8")
 	if strings.Contains(text, "SECRET") || strings.Contains(text, "CHECK: must") {
@@ -246,7 +243,7 @@ func TestWordPress(t *testing.T) {
 	want(t, got, "wordpress-2", "wordpress", "/d/2.sql /w/a/blog", "dump=d/2.sql", "version=7.1.1")
 
 	_, text = with(site("w", pressDocker, "7.2"), tree{"d.sql": strings.Replace(maria("", pressTables("wp_")...), "CREATE", "USE `blog`;\nCREATE", 1)}).propose(t, true, 1<<20, "/")
-	contains(t, text, "CHECK: it creates its database itself")
+	contains(t, text, "dump: FILL-IN # a dump of the database blog alone, made without --databases or --create. /d.sql holds it")
 	got, text = tree{"w/wp-content/uploads/a.jpg": "x"}.propose(t, true, 0, "/w")
 	want(t, got, "w", "files", "/w")
 	contains(t, text, "but no wp-config.php next to it")
@@ -313,4 +310,8 @@ func TestOddApps(t *testing.T) {
 	if strings.ContainsAny(text, "\x1b\u202e") || strings.Contains(text, "\n  evil") {
 		t.Errorf("a name broke out:\n%q", text)
 	}
+}
+
+func site(at, php, version string) tree {
+	return tree{at + "/wp-config.php": php, at + "/wp-content/themes/a/style.css": "x", at + "/wp-includes/version.php": "<?php\n/**\n * @global string $wp_version\n */\n$wp_version = '" + version + "';\n"}
 }
