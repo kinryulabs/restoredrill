@@ -255,7 +255,7 @@ checks:
         }
         $listed = true;
         if (count($lost) > (int)$argv[1] && filesize("/tmp/another-version")) {
-          readfile("/tmp/another-version");
+          echo "these apps are missing: " . implode(", ", $lost) . ". That can be due to the version, as " . file_get_contents("/tmp/another-version");
           exit(126);
         }
         foreach ($lost as $app) echo "the app $app is missing\n";

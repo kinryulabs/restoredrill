@@ -68,9 +68,11 @@ What these commands do is up to you: have them read, and not write. A command th
 source:
   type: command
   env_file: /etc/undisaster/borg.env
-  time_command: [borg, list, --last, "1", --format, "{time:%Y-%m-%dT%H:%M:%S} {archive}{NL}"]
+  time_command: [borg, list, --glob-archives, "app-*", --last, "1", --format, "{time:%Y-%m-%dT%H:%M:%S} {archive}{NL}"]
   command: [sh, -c, 'borg extract "::$UNDISASTER_SNAPSHOT"']
 ```
+
+`app-*` stands for the names of this backup job's archives: without it, the newest archive of any job is taken. For a repository without encryption add `BORG_UNKNOWN_UNENCRYPTED_REPO_ACCESS_IS_OK=yes` to `borg.env`, and for one that was moved `BORG_RELOCATED_REPO_ACCESS_IS_OK=yes`; Borg would ask otherwise.
 
 **Kopia** (tested with 0.23; needs `jq`). `kopia.env` holds `KOPIA_PASSWORD=` and, if it is not in the usual place, `KOPIA_CONFIG_PATH=`:
 

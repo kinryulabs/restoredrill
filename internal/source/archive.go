@@ -130,10 +130,29 @@ func (a *archive) Restore(ctx context.Context, _ model.Snapshot, dest string) er
 		return errors.New("the archive holds device files, which only root can restore")
 	case time.Since(a.info.ModTime()) < stillWritten:
 		return fmt.Errorf("tar could not read the archive, but it was changed only a moment ago, so it may still be being written: %s", short)
+	case isPart(a.file):
+		return errors.New("the archive was split, and this is only one part of it. Put the parts together with a source of type command, such as: cat app.tar.gz.* | tar -xz")
 	case brokenArchive.MatchString(stderr):
 		return explain(ErrDamaged, "the archive %s is damaged or cut off: %s", filepath.Base(a.file), short)
 	}
 	return fmt.Errorf("tar could not unpack the archive: %s", short)
+}
+
+var partName = regexp.MustCompile(`^(.*\.)([a-z]{2,3}|\d{2,3})$`)
+
+// isPart tells whether the first part of a split archive lies beside file, or is file.
+func isPart(file string) bool {
+	m := partName.FindStringSubmatch(file)
+	if m == nil {
+		return false
+	}
+	n := len(m[2])
+	for _, first := range []string{strings.Repeat("a", n), strings.Repeat("0", n), strings.Repeat("0", n-1) + "1"} {
+		if _, err := os.Lstat(m[1] + first); err == nil {
+			return true
+		}
+	}
+	return false
 }
 
 func isZstd(file string) bool {

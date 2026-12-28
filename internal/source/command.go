@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/kinryulabs/undisaster/internal/model"
 )
@@ -44,12 +45,28 @@ func (c *command) run(ctx context.Context, what, dir string, argv []string, extr
 	if err != nil {
 		// What the exit status means is up to the program, so it is never held
 		// against the backup.
-		if short := shorten(redact(stderr, env)); short != "" {
+		if short := lastWords(redact(stderr, env)); short != "" {
 			return nil, fmt.Errorf("%s did not work (%v): %s", what, err, short)
 		}
 		return nil, fmt.Errorf("%s did not work: %w", what, err)
 	}
 	return out, nil
+}
+
+// lastWords returns what shorten picks. If that is only the last line, the two before it
+// come along, as they often hold the reason.
+func lastWords(stderr string) string {
+	short := shorten(stderr)
+	lines := strings.FieldsFunc(stderr, func(r rune) bool { return r == '\n' || r == '\r' })
+	if n := len(lines); n > 1 && strings.TrimSpace(lines[n-1]) == short {
+		for i, line := range lines {
+			lines[i] = strings.TrimSpace(line)
+		}
+		if all := strings.Join(lines[max(0, n-3):], " / "); utf8.RuneCountInString(all) <= 300 {
+			return all
+		}
+	}
+	return short
 }
 
 func (c *command) Latest(ctx context.Context) (model.Snapshot, error) {

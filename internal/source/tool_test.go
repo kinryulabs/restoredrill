@@ -64,6 +64,17 @@ func TestArchive(t *testing.T) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
+	for _, part := range []string{"split.tar.gz.aa", "split.tar.gz.ab"} {
+		file := filepath.Join(dir, part)
+		must(t, os.WriteFile(file, good[:len(good)/2], 0o600))
+		must(t, os.Chtimes(file, time.Time{}, time.Now().Add(-time.Hour)))
+		a := &archive{pattern: file}
+		s, err := a.Latest(ctx)
+		must(t, err)
+		if err := a.Restore(ctx, s, filepath.Join(t.TempDir(), "out")); err == nil || BackupAtFault(err) || !strings.Contains(err.Error(), "split") {
+			t.Errorf("%s: %v", part, err)
+		}
+	}
 	if _, err := (&archive{pattern: filepath.Join(dir, "none-*")}).Latest(ctx); !BackupAtFault(err) {
 		t.Errorf("no archive: %v", err)
 	}
@@ -127,6 +138,14 @@ func TestCommand(t *testing.T) {
 	}
 	if err := c.Restore(ctx, s, t.TempDir()); err == nil || BackupAtFault(err) || strings.Contains(err.Error(), "hunter22") || !strings.Contains(err.Error(), "exit status 3") {
 		t.Errorf("failed command: %v", err)
+	}
+}
+
+// Without a terminal of its own, a program cannot wait for an answer that nobody gives.
+func TestCommandCannotAsk(t *testing.T) {
+	c, _ := newCommand(model.SourceSpec{TimeCommand: []string{"sh", "-c", `if read x < /dev/tty; then echo asked; fi; echo "The reason" >&2; echo "Gave up" >&2; exit 2`}, Command: []string{"true"}})
+	if _, err := c.Latest(context.Background()); err == nil || !strings.Contains(err.Error(), "The reason / Gave up") {
+		t.Errorf("got %v", err)
 	}
 }
 

@@ -79,7 +79,7 @@ done
 # count. A session from before that gives this drill its own login back.
 trap '' PIPE # that session can end early, as when the login is wrong
 if [ "$1" = root ] && mkfifo /tmp/undisaster.sql; then
-	$c --user=root --force -n -N < /tmp/undisaster.sql > /tmp/undisaster.out 2>/dev/null &
+	$c --user=root --force -n -N < /tmp/undisaster.sql >> /tmp/undisaster.out 2>/dev/null &
 	helper=$!
 	exec 3> /tmp/undisaster.sql
 	# Sends a question to that session, and waits for its answer.

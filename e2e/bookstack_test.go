@@ -108,6 +108,9 @@ func testBookStack(t *testing.T, live release) {
 	sql(`INSERT INTO images (name, url, path, type, created_by, updated_by, uploaded_to, created_at, updated_at) VALUES ('logo.jpg',
 		'https://wiki.example.com/uploads/images/system/2026-01/logo.jpg', '/uploads/images/system/2026-01/logo.jpg', 'system', 1, 1, 0, now(), now())`)
 	dump("dumps/good.sql", "livedb")
+	// Root only at some hosts, and one that covers podman's networks with another password.
+	sql(`CREATE USER root@'10.%' IDENTIFIED BY 'other'; GRANT ALL ON *.* TO root@'10.%' WITH GRANT OPTION;
+		CREATE USER root@'127.%' IDENTIFIED BY '` + fakePassword + `'; GRANT ALL ON *.* TO root@'127.%' WITH GRANT OPTION; DROP USER root@'%'`)
 	dump("dumps/all.sql", "--all-databases")
 	sql("CREATE DATABASE nothing")
 	dump("dumps/empty-database.sql", "nothing")

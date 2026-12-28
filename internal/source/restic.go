@@ -209,6 +209,8 @@ func explainRestic(err error, stderr string, settled bool) error {
 		return explain(ErrDamaged, "part of the backup is damaged or missing: %s", short)
 	case unreadable.MatchString(stderr):
 		return fmt.Errorf("restic could not read part of the backup: %s. A lost connection or a \"restic prune\" at the same moment can cause this. If it keeps happening, run \"restic check\"", short)
+	case strings.Contains(stderr, "Host key verification failed"):
+		return errors.New("ssh does not know the server with the repository yet. Connect to it once by hand with ssh, as the user that runs undisaster")
 	case noDevices.MatchString(stderr):
 		return errors.New("the snapshot holds device files (such as those in /dev), which only root can restore. List just the folders the app needs under include in the drill's source, such as include: [/srv/app]")
 	case short == "":

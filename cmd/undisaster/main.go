@@ -281,6 +281,9 @@ func preflight(ctx context.Context, cfg *model.Config, names []string, out io.Wr
 			if err != nil {
 				return "", err
 			}
+			if size == 0 && len(d.Source.Include) > 0 {
+				return "", errors.New("the newest backup holds nothing of what include asks for, or only empty files")
+			}
 			if err := os.MkdirAll(cfg.WorkDir, 0o700); err != nil {
 				return "", err
 			}
