@@ -221,9 +221,9 @@ func shorten(stderr string) string {
 	return out
 }
 
-func (r *restic) Latest(ctx context.Context) (model.Snapshot, error) {
-	args := []string{"--json"}
-	var filters []string
+// filters returns the arguments that pick this source's snapshots, and the same in words.
+func (r *restic) filters() (args, filters []string) {
+	args = []string{"--json"}
 	if r.spec.Host != "" {
 		args = append(args, "--host="+r.spec.Host)
 		filters = append(filters, "host "+r.spec.Host)
@@ -238,6 +238,18 @@ func (r *restic) Latest(ctx context.Context) (model.Snapshot, error) {
 		args = append(args, "--path="+r.spec.Path)
 		filters = append(filters, "path "+r.spec.Path)
 	}
+	return args, filters
+}
+
+func noSnapshot(filters []string) error {
+	if len(filters) > 0 {
+		return explain(ErrNoSnapshot, "the repository opens, but no snapshot in it matches %s. Run \"restic snapshots\" to see what it holds", strings.Join(filters, ", "))
+	}
+	return explain(ErrNoSnapshot, "the repository opens, but there are no snapshots in it")
+}
+
+func (r *restic) Latest(ctx context.Context) (model.Snapshot, error) {
+	args, filters := r.filters()
 	out, err := r.run(ctx, "snapshots", args...)
 	if err != nil {
 		return model.Snapshot{}, err
@@ -255,13 +267,10 @@ func (r *restic) Latest(ctx context.Context) (model.Snapshot, error) {
 	if err := oneJob(all); err != nil {
 		return model.Snapshot{}, err
 	}
-	switch {
-	case newest.ID != "":
-		return newest, nil
-	case len(filters) > 0:
-		return model.Snapshot{}, explain(ErrNoSnapshot, "the repository opens, but no snapshot in it matches %s. Run \"restic snapshots\" to see what it holds", strings.Join(filters, ", "))
+	if newest.ID == "" {
+		return model.Snapshot{}, noSnapshot(filters)
 	}
-	return model.Snapshot{}, explain(ErrNoSnapshot, "the repository opens, but there are no snapshots in it")
+	return newest, nil
 }
 
 type listed struct {

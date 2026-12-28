@@ -35,6 +35,8 @@ const usage = `undisaster restores your backups and checks that the app comes ba
 
 Usage:
   undisaster init                  write a starter undisaster.yaml
+  undisaster init --repo REPO --password-file FILE [--env-file FILE]
+  undisaster init --dir FOLDER     write one that fits a restic or a plain backup
   undisaster recipes [name]        list the built-in recipes, or show one's settings
   undisaster validate              check the config file for mistakes
   undisaster check [drill ...]     and that every backup opens, without restoring
@@ -58,35 +60,12 @@ Options:
 Exit status: 0 all good, 1 a backup failed or is overdue, 2 could not be tested.
 `
 
-const starter = `# undisaster: https://github.com/kinryulabs/undisaster
-# Run "undisaster recipes" to see the apps it knows.
-# All settings: https://github.com/kinryulabs/undisaster/blob/main/docs/config.md
-
-drills:
-  - name: documents
-    every: 7d          # say so if this has not been proven for a week
-    max_age: 2d        # fail if the newest backup is older than this
-    source:
-      type: restic     # or "dir" for a plain copy, with only a path
-      repo: /path/to/restic-repo
-      password_file: /path/to/restic-password
-      # path: /home/me     # when the repository holds several backups; or host: NAME
-      # env_file: /path    # NAME=value lines, for cloud credentials
-      include: [/home/me/documents]   # restore only this
-    recipe: files
-    vars:
-      path: home/me/documents
-      min_files: "100"
-      newest: 14d
-
-# notify:
-#   - ntfy: https://ntfy.sh/your-long-random-topic
-`
-
 type options struct {
 	config, html, metrics      string
 	json, verbose, due, shrink bool
 	jobs                       int
+	backup                     model.SourceSpec // init
+	dir                        string
 }
 
 func main() {
@@ -120,6 +99,11 @@ func dispatch(ctx context.Context, args []string, stdout, stderr io.Writer) (int
 	fs.BoolVar(&o.verbose, "verbose", false, "")
 	fs.BoolVar(&o.due, "due", false, "")
 	fs.IntVar(&o.jobs, "jobs", 0, "")
+	fs.StringVar(&o.backup.Repo, "repo", "", "")
+	fs.StringVar(&o.backup.PasswordFile, "password-file", "", "")
+	fs.StringVar(&o.backup.PasswordCommand, "password-command", "", "")
+	fs.StringVar(&o.backup.EnvFile, "env-file", "", "")
+	fs.StringVar(&o.dir, "dir", "", "")
 	// The flag package stops at the first name; allow options after names too.
 	var names []string
 	for rest := args[1:]; len(rest) > 0; {
@@ -149,7 +133,7 @@ func dispatch(ctx context.Context, args []string, stdout, stderr io.Writer) (int
 	case "selftest":
 		return selftest(ctx, stdout)
 	case "init":
-		return initConfig(o.config, stdout)
+		return initConfig(ctx, o, names, stdout, stderr)
 	case "recipes":
 		return listRecipes(names, stdout)
 	}
@@ -164,6 +148,11 @@ func dispatch(ctx context.Context, args []string, stdout, stderr io.Writer) (int
 	switch cmd {
 	case "validate":
 		fmt.Fprintf(stdout, "%s has no mistakes that show without opening a backup. For that, run: undisaster check\n", o.config)
+		for _, d := range cfg.Drills {
+			if err := unfilled(d); err != nil {
+				fmt.Fprintf(stdout, "%s is not ready: %v\n", d.Name, err)
+			}
+		}
 		return 0, nil
 	case "check":
 		return preflight(ctx, cfg, names, stdout)
@@ -183,22 +172,6 @@ func dispatch(ctx context.Context, args []string, stdout, stderr io.Writer) (int
 		return clean(ctx, cfg, stdout)
 	}
 	return status(cfg, o, stdout)
-}
-
-func initConfig(path string, out io.Writer) (int, error) {
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-	if errors.Is(err, os.ErrExist) {
-		return 2, fmt.Errorf("%s already exists; not changing it", path)
-	}
-	if err != nil {
-		return 2, err
-	}
-	defer f.Close()
-	if _, err := f.WriteString(starter); err != nil {
-		return 2, err
-	}
-	fmt.Fprintf(out, "Wrote %s. Edit it, then try: undisaster check -c %s\n", path, path)
-	return 0, nil
 }
 
 func listRecipes(names []string, out io.Writer) (int, error) {
@@ -277,6 +250,9 @@ func preflight(ctx context.Context, cfg *model.Config, names []string, out io.Wr
 	}
 	for _, d := range drills {
 		text, err := func() (string, error) {
+			if err := unfilled(d); err != nil {
+				return "", err
+			}
 			src, err := source.New(d.Source)
 			if err != nil {
 				return "", err
@@ -414,7 +390,8 @@ func run(ctx context.Context, cfg *model.Config, o options, names []string, stdo
 	budget := &drill.Budget{}
 	one := func(i int) model.Result {
 		d := drills[i]
-		if src, err := source.New(d.Source); err != nil {
+		src, err := source.New(d.Source)
+		if err := cmp.Or(unfilled(d), err); err != nil {
 			return model.Result{Drill: d.Name, Fingerprint: d.Fingerprint, Started: time.Now(), Status: model.Error, Summary: d.Name + " could not be tested: " + err.Error()}
 		} else {
 			r := &drill.Runner{WorkDir: cfg.WorkDir, Source: src, Steps: steps, Log: output, NoEngine: noEngine, Budget: budget}
