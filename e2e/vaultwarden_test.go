@@ -38,15 +38,20 @@ func (v *vault) post(path string, body any) string {
 func (v *vault) signUp(email string) {
 	v.Helper()
 	const hash = "bm90LWEtcmVhbC1oYXNo"
-	token := strings.Trim(v.post("/identity/accounts/register/send-verification-email",
-		map[string]any{"email": email, "name": "Example"}), "\"\n")
-	unlock := map[string]any{"kdfType": 0, "iterations": 600000}
-	v.post("/identity/accounts/register/finish", map[string]any{
-		"email": email, "emailVerificationToken": token,
-		"masterPasswordAuthentication": map[string]any{"kdf": unlock, "salt": email, "masterPasswordAuthenticationHash": hash},
-		"masterPasswordUnlock":         map[string]any{"kdf": unlock, "salt": email, "masterKeyWrappedUserKey": sealed},
-		"userAsymmetricKeys":           map[string]any{"publicKey": "AAAA", "encryptedPrivateKey": sealed},
-	})
+	if v.version("vaultwarden", "version") < "1.38" { // compared as text, which is right for these versions
+		v.post("/identity/accounts/register", map[string]any{"email": email, "name": "Example", "masterPasswordHash": hash,
+			"key": sealed, "kdf": 0, "kdfIterations": 600000, "keys": map[string]any{"publicKey": "AAAA", "encryptedPrivateKey": sealed}})
+	} else {
+		token := strings.Trim(v.post("/identity/accounts/register/send-verification-email",
+			map[string]any{"email": email, "name": "Example"}), "\"\n")
+		unlock := map[string]any{"kdfType": 0, "iterations": 600000}
+		v.post("/identity/accounts/register/finish", map[string]any{
+			"email": email, "emailVerificationToken": token,
+			"masterPasswordAuthentication": map[string]any{"kdf": unlock, "salt": email, "masterPasswordAuthenticationHash": hash},
+			"masterPasswordUnlock":         map[string]any{"kdf": unlock, "salt": email, "masterKeyWrappedUserKey": sealed},
+			"userAsymmetricKeys":           map[string]any{"publicKey": "AAAA", "encryptedPrivateKey": sealed},
+		})
+	}
 	form := url.Values{"grant_type": {"password"}, "username": {email}, "password": {hash}, "scope": {"api offline_access"},
 		"client_id": {"web"}, "deviceType": {"9"}, "deviceName": {"e2e"}, "deviceIdentifier": {"00000000-0000-4000-8000-000000000001"}}
 	var login struct {
@@ -85,9 +90,16 @@ func (v *vault) attach(item string, size int) {
 	v.request("POST", v.url+"/api/ciphers/"+item+"/attachment/"+slot.ID, headers, &body)
 }
 
-func TestVaultwarden(t *testing.T) {
+func TestVaultwarden(t *testing.T) { testVaultwarden(t, release{}) }
+
+func TestVaultwardenOlder(t *testing.T) {
+	testVaultwarden(t, release{map[string]string{"version": "1.30.0"}, []string{"healthy", "one-attachment-cut-off"}})
+}
+
+func testVaultwarden(t *testing.T, live release) {
 	l := newLab(t)
-	image := "docker.io/vaultwarden/server:" + recipeDefault(t, "vaultwarden", "version")
+	l.release = live
+	image := "docker.io/vaultwarden/server:" + l.version("vaultwarden", "version")
 	l.asRoot("mkdir -p vaultwarden/data")
 	app := l.start("vaultwarden", "--publish=127.0.0.1::80", "--volume="+l.live+"/vaultwarden/data:/data", image)
 	v := &vault{lab: l, url: l.address(app, "80")}
