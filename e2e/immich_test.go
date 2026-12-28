@@ -177,6 +177,8 @@ func TestImmich(t *testing.T) {
 		cp "$good" old.sql.gz
 		touch -d '30 days ago' old.sql.gz`)
 
+	// Too much for a sample of 1 MB.
+	l.asRoot("for n in 1 2 3; do head -c 900000 /dev/urandom > immich/library/upload/filler$n; done")
 	l.backup("healthy")
 	l.backup("only-originals", "--exclude=thumbs", "--exclude=encoded-video")
 	l.backup("uploads-left-out", "--exclude="+l.live+"/immich/library/upload")
@@ -198,6 +200,13 @@ func TestImmich(t *testing.T) {
 			"upload": "immich/library", "dump": dump, "min_users": "2", "min_files": "4"}})
 	}
 	run("healthy", "healthy", model.Pass, own, "All 4 files")
+	sample := func(tag string, want model.Status, says ...string) {
+		l.drill(drill{name: "sample-" + tag, tag: tag, recipe: "immich", want: want, says: says, sample: "1m", vars: map[string]string{
+			"upload": "immich/library", "dump": own, "min_users": "2", "min_files": "4"}})
+	}
+	sample("healthy", model.Pass, "All 4 files")
+	sample("one-photo-lost", model.Fail, "1 of 4 files", "missing")
+	sample("one-photo-cut-off", model.Fail, "1 of 4 files", "wrong size")
 	run("healthy-pg_dump", "healthy", model.Pass, "dumps/plain.sql", "All 4 files")
 	run("healthy-only-originals", "only-originals", model.Pass, own, "All 4 files")
 	run("healthy-older-install", "healthy", model.Pass, "dumps/older-install.sql", "All 4 files")

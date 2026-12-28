@@ -84,6 +84,8 @@ func TestNextcloud(t *testing.T) {
 		head -c $(($(wc -c < dump.sql) / 2)) dump.sql > cut.sql
 		cp dump.sql old.sql
 		touch -d '30 days ago' old.sql`)
+	// Too much for a sample of 1 MB.
+	l.asRoot("for n in 1 2 3; do head -c 900000 /dev/urandom > nextcloud/html/data/filler$n; done")
 	l.backup("healthy")
 	// The rest of the drills need no program files. Leaving them out is also a
 	// supported way to back up, and much faster.
@@ -109,6 +111,13 @@ func TestNextcloud(t *testing.T) {
 			"html": "nextcloud/html", "data": "nextcloud/html/data", "dump": "nextcloud/" + dump, "min_users": "2", "min_files": "3"}})
 	}
 	run("healthy", "healthy", model.Pass, "dump.sql")
+	sample := func(tag string, want model.Status, says ...string) {
+		l.drill(drill{name: "sample-" + tag, tag: tag, recipe: "nextcloud", want: want, says: says, sample: "1m", vars: map[string]string{
+			"html": "nextcloud/html", "data": "nextcloud/html/data", "dump": "nextcloud/dump.sql", "min_users": "2", "min_files": "3"}})
+	}
+	sample("healthy", model.Pass)
+	sample("one-file-lost", model.Fail, "missing", "someone/files/photo.jpg")
+	sample("one-file-cut-off", model.Fail, "wrong size", "someone/files/photo.jpg")
 	run("healthy-without-program-files", "small", model.Pass, "dump.sql")
 	run("files-left-out", "files-left-out", model.Fail, "dump.sql", "Every file the users stored", "missing")
 	run("one-file-lost", "one-file-lost", model.Fail, "dump.sql", "missing", "someone/files/photo.jpg")
