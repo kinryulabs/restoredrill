@@ -55,14 +55,21 @@ func (l *lab) mariaDB(image, port string) (db string, sql func(string) string, d
 	return db, sql, dump
 }
 
-func TestBookStack(t *testing.T) {
+func TestBookStack(t *testing.T) { testBookStack(t, release{}) }
+
+func TestBookStackOlder(t *testing.T) {
+	testBookStack(t, release{map[string]string{"version": "24.02.3"}, []string{"healthy", "one-attachment-lost"}})
+}
+
+func testBookStack(t *testing.T, live release) {
 	l := newLab(t)
+	l.release = live
 	l.asRoot("mkdir -p bookstack dumps; chmod 777 dumps")
-	db, sql, dump := l.mariaDB(recipeDefault(t, "bookstack", "image"), "80")
+	db, sql, dump := l.mariaDB(l.version("bookstack", "image"), "80")
 	app := l.start("bookstack", "--network=container:"+db, "--volume="+l.live+"/bookstack:/config",
 		"--env=APP_URL=https://wiki.example.com", "--env=APP_KEY=base64:"+strings.Repeat("B", 43)+"=",
 		"--env=DB_HOST=live-db.example", "--env=DB_DATABASE=livedb", "--env=DB_USERNAME=liveuser", "--env=DB_PASSWORD="+fakePassword,
-		"docker.io/linuxserver/bookstack:"+recipeDefault(t, "bookstack", "version"))
+		"docker.io/linuxserver/bookstack:"+l.version("bookstack", "version"))
 	url := l.address(db, "80")
 	l.wait("bookstack starts", func() error { _, err := request("GET", url+"/status", nil, nil); return err })
 	dump("dumps/no-pages.sql", "livedb")
@@ -115,11 +122,10 @@ CACHE_DRIVER=redis
 SESSION_DRIVER=redis
 REDIS_SERVERS=live-redis.example:6379:0
 END`)
-	sql("UPDATE activities SET created_at = created_at + INTERVAL 8 HOUR; UPDATE entities SET updated_at = updated_at + INTERVAL 8 HOUR")
+	sql("UPDATE activities SET created_at = created_at + INTERVAL 8 HOUR")
 	dump("dumps/time-zone.sql", "livedb")
-	sql("UPDATE activities SET created_at = created_at - INTERVAL 8 HOUR; UPDATE entities SET updated_at = updated_at - INTERVAL 8 HOUR")
-	sql(`UPDATE activities SET created_at = created_at - INTERVAL 60 DAY;
-		UPDATE entities SET created_at = created_at - INTERVAL 60 DAY, updated_at = updated_at - INTERVAL 60 DAY`)
+	sql("UPDATE activities SET created_at = created_at - INTERVAL 8 HOUR")
+	sql("UPDATE activities SET created_at = created_at - INTERVAL 60 DAY")
 	dump("dumps/stale.sql", "livedb")
 	sql("DELETE FROM users WHERE system_name IS NULL OR system_name <> 'public'")
 	dump("dumps/no-users.sql", "livedb")
@@ -169,7 +175,7 @@ END`)
 	run("healthy-all-databases", "healthy", model.Pass, "all.sql", "Every attachment")
 	run("secure-images", "secure-images", model.Pass, "good.sql", "Every uploaded image")
 	run("time-zone", "healthy", model.Pass, "time-zone.sql", "BookStack was in use")
-	run("only-www", "only-www", model.Pass, "good.sql", "BookStack shows its pages")
+	run("only-www", "only-www", model.Pass, "good.sql", "BookStack shows them")
 	run("logo-lost", "logo-lost", model.Fail, "good.sql", "The logo and icons", "missing")
 	run("files-are-error-pages", "files-are-error-pages", model.Fail, "good.sql", "cut off or scrambled", "-pdf")
 	run("thumbnails-lost", "thumbnails-lost", model.Pass, "good.sql", "Every uploaded image")
@@ -188,7 +194,7 @@ END`)
 	run("dump-cut-off", "healthy", model.Fail, "cut.sql", "stops before its end")
 	run("dump-job-stopped", "healthy", model.Fail, "old.sql", "shortly before the backup", "30 days")
 	run("old-data-in-a-new-dump", "healthy", model.Fail, "stale.sql", "BookStack was in use", "60 days")
-	run("no-pages", "healthy", model.Fail, "no-pages.sql", "pages are there", "returned 0")
+	run("no-pages", "healthy", model.Fail, "no-pages.sql", "pages are there", "has 0 pages")
 	run("no-users", "healthy", model.Fail, "no-users.sql", "user accounts", "returned 0")
 	run("empty-database", "healthy", model.Fail, "empty-database.sql", "has BookStack's tables in it", "returned 0")
 }
