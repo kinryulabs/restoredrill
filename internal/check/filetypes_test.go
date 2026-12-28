@@ -31,6 +31,7 @@ func TestFileTypes(t *testing.T) {
 		{"a saved web page is fine", map[string][]byte{"a.jpg": []byte("<html>é")}, 0, model.Pass},
 		{"encrypted", map[string][]byte{"a.jpg": jpg, "b.JPG": random}, 0, model.Fail},
 		{"encrypted and renamed", map[string][]byte{"a.jpg.lockbit": random}, 0, model.Fail},
+		{"parts of a split file", map[string][]byte{"a.7z.002": random, "b.tar.gz.12": random, "c.tgz.part_ab": random, "d.zip.ab": random}, 0, model.Pass},
 		{"encrypted on purpose", map[string][]byte{"a.pdf.gpg": random, "b.zip.age": random}, 0, model.Pass},
 		{"zeros", map[string][]byte{"a.png": make([]byte, 4096)}, 0, model.Fail},
 		{"empty", map[string][]byte{"a.png": nil}, 0, model.Fail},

@@ -53,6 +53,15 @@ ALTER SYSTEM SET synchronous_commit = off;
 ALTER SYSTEM SET full_page_writes = off;
 SELECT pg_reload_conf();
 END
+# What a dump of whole databases expects on the server: folders of tablespaces, and languages.
+if head -n 200 ` + dumpInContainer + ` | grep -aq 'database cluster dump\|^CREATE DATABASE'; then
+	grep -a '^CREATE TABLESPACE ' ` + dumpInContainer + ` | sed -n "s/.* LOCATION '\(\/[^']*\)';\$/\1/p" | while read -r d; do
+		[ -e "$d" ] || { mkdir -p "$d" && chown postgres "$d"; }
+	done
+	grep -a '^CREATE DATABASE ' ` + dumpInContainer + ` | grep -o "[A-Z_]* = '[a-z][a-z]*_[A-Z][A-Z]\.[Uu][Tt][Ff]-*8'" | cut -d "'" -f 2 | sort -u | while read -r l; do
+		localedef --no-archive -i "${l%.*}" -f UTF-8 "$l"
+	done
+fi >/dev/null 2>&1
 printf 'server='; psql -X -tAq -U "$1" -d "$2" -c 'show server_version' 2>/dev/null; echo
 `
 	psqlLoad  = postgresEnv + `psql -X -q -U "$1" -d "$2" -f ` + dumpInContainer + ` 2>&1 >/dev/null` + report + pgElsewhere + done
@@ -81,9 +90,8 @@ if [ -p /tmp/undisaster.sql ]; then
 	{
 		echo 'SET sql_log_bin = 0; FLUSH PRIVILEGES;'
 		for at in localhost %; do
-			echo "CREATE USER IF NOT EXISTS root@'$at' IDENTIFIED BY '$pw';"
-			echo "ALTER USER root@'$at' IDENTIFIED WITH caching_sha2_password BY '$pw';" # not in MariaDB, where the next does
-			echo "ALTER USER root@'$at' IDENTIFIED BY '$pw';"
+			echo "DROP USER IF EXISTS root@'$at';" # it can be locked, or have another way to log in
+			printf '%s\n' "CREATE USER root@'$at' IDENTIFIED BY '$pw';"
 			echo "GRANT ALL PRIVILEGES ON *.* TO root@'$at' WITH GRANT OPTION;"
 		done
 	} >&3 2>/dev/null

@@ -44,7 +44,8 @@ checks:
         [ -f "$file" ] || { echo "it is a folder, and not made with --archive"; exit 1; }
         gzip=
         [ "$(head -c 2 "$file" | od -An -tx1 | tr -d ' ')" = 1f8b ] && gzip=--gzip
-        mongorestore --host=mongo --archive="$file" $gzip > /tmp/log 2>&1
+        # Documents may be older than the rules for them, which the live server does not mind.
+        mongorestore --host=mongo --bypassDocumentValidation --archive="$file" $gzip > /tmp/log 2>&1
         code=$?
         if grep -q 'unsupported\|not supported\|Unrecognized\|unknown.*option' /tmp/log && [ $code != 0 ]; then
           echo "the server did not accept it: check that version matches the live server"; exit 126

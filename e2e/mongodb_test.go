@@ -28,6 +28,7 @@ func TestMongoDB(t *testing.T) {
 	eval(`db.createCollection("orders")`)
 	dump("no-orders.archive", "--db=shop")
 	eval(`db.orders.createIndex({n: 1}); db.orders.insertMany([...Array(20000).keys()].map(n => ({n, note: "order " + n})))`)
+	eval(`db.runCommand({collMod: "orders", validator: {$jsonSchema: {required: ["price"]}}})`) // which none has
 	dump("good.archive", "--db=shop")
 	dump("good.archive.gz", "--gzip")
 	l.stop(db)

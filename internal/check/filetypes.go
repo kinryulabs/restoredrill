@@ -7,6 +7,7 @@ import (
 	"io"
 	"io/fs"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"unicode/utf8"
 
@@ -81,6 +82,9 @@ func isText(head []byte) bool {
 	return len(head) > 0 && utf8.Valid(head) && !bytes.ContainsRune(head, 0)
 }
 
+// piece matches the endings of parts of a split file. Only the first has a mark.
+var piece = regexp.MustCompile(`^(?:\d+|part.*|[a-z]{2})$`)
+
 // kind returns whether the name promises a certain content. Ransomware often adds an
 // ending of its own, so for an unknown one the ending before it counts.
 func kind(name string) bool {
@@ -91,6 +95,9 @@ func kind(name string) bool {
 	}
 	if typed[parts[n-1]] {
 		return true
+	}
+	if piece.MatchString(parts[n-1]) {
+		return false
 	}
 	return n > 2 && !wrapped[parts[n-1]] && !plain[parts[n-1]] && typed[parts[n-2]]
 }
