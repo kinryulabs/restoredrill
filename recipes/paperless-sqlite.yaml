@@ -1,0 +1,91 @@
+name: paperless-sqlite
+description: Paperless-ngx with SQLite. Proves that the server starts, and that its accounts and every document come back undamaged.
+vars:
+  media: {help: "Paperless's media folder inside the backup; the one that holds documents", required: true}
+  data: {help: "Paperless's data folder inside the backup; the one that holds db.sqlite3", required: true}
+  version: {help: "Paperless-ngx version; must match the live server, never older", default: "3.6.3"}
+  valkey: {help: "Valkey version; it starts empty, so it hardly matters", default: "9.2.2"}
+  min_users: {help: "fewest accounts you would expect", default: "1"}
+  min_documents: {help: "fewest documents you would expect, all users together", default: "1"}
+  used_within: {help: "someone logged in, or a document or task was added, at most this long before the backup; empty to skip", default: "30d"}
+services:
+  - name: redis
+    image: "docker.io/valkey/valkey:${valkey}"
+    ready:
+      exec: [valkey-cli, ping]
+      timeout: 1m
+  - name: paperless
+    image: "ghcr.io/paperless-ngx/paperless-ngx:${version}"
+    mounts:
+      - {from: "${media}", to: /usr/src/paperless/media}
+      - {from: "${data}", to: /usr/src/paperless/data}
+    env:
+      PAPERLESS_DBENGINE: sqlite
+      PAPERLESS_REDIS: redis://redis:6379
+      PAPERLESS_SECRET_KEY: undisaster
+      PAPERLESS_TASK_WORKERS: "1"
+    ready:
+      http: {url: "http://paperless:8000/accounts/login/"}
+      timeout: 15m # a newer version first brings the database up to date
+checks:
+  - type: sqlite
+    name: The database is undamaged and has user accounts
+    path: "${data}/db.sqlite3"
+    query: SELECT count(*) FROM auth_user WHERE username NOT IN ('AnonymousUser', 'consumer') # Paperless's own
+    min: "${min_users}"
+  - type: sqlite
+    name: The database knows enough documents
+    path: "${data}/db.sqlite3"
+    query: SELECT count(*) FROM documents_document WHERE deleted_at IS NULL
+    min: "${min_documents}"
+  - type: sqlite
+    name: Paperless was in use shortly before the backup
+    path: "${data}/db.sqlite3"
+    query: >-
+      SELECT CAST(strftime('%s', max(t)) AS INTEGER) FROM (SELECT max(modified) AS t FROM documents_document
+      UNION ALL SELECT max(last_login) FROM auth_user UNION ALL SELECT max(date_created) FROM documents_paperlesstask)
+    newest: "${used_within}"
+  - type: files_match
+    name: Every document is there, as it was added and as archived
+    path: "${data}/db.sqlite3"
+    # Documents in the trash still have their files.
+    query: >-
+      SELECT 'originals/' || filename FROM documents_document WHERE filename IS NOT NULL
+      UNION ALL SELECT 'archive/' || archive_filename FROM documents_document WHERE archive_filename IS NOT NULL
+    root: "${media}/documents"
+    min: 0 # counted above
+  - type: http
+    name: The login page opens
+    http: {url: "http://paperless:8000/accounts/login/"}
+  - type: exec
+    name: No document is damaged, by Paperless's own checksums
+    service: paperless
+    show: true
+    # This is document_sanity_checker, which itself reports success whatever it finds.
+    command:
+      - python3
+      - /usr/src/paperless/src/manage.py
+      - shell
+      - --no-imports
+      - -c
+      - |
+        import sys
+        try:
+            from documents.models import Document
+            from documents.sanity_checker import check_sanity
+            found = check_sanity()
+            for pk, messages in found.iter_messages():
+                bad = [m["message"].lower() for m in messages if m["level"] >= 40]  # 40 is an error
+                if not bad:
+                    continue
+                doc = Document.global_objects.filter(pk=pk).first()
+                name = "no name" if doc is None else str(doc.filename)
+                if doc and all("thumbnail" in m for m in bad):
+                    name = "thumbnail " + doc.thumbnail_path.name
+                elif doc and all("archive" in m for m in bad):
+                    name = "archive/" + str(doc.archive_filename)
+                print(f"document {pk}, {name}")
+        except Exception as e:
+            print("Paperless's own check could not run:", type(e).__name__)
+            sys.exit(126)  # nothing was tested
+        sys.exit(1 if found.has_error else 0)

@@ -57,6 +57,30 @@ func (f *forge) attach(repo string, size int) {
 	f.send("POST", "/api/v1/repos/"+f.user+"/"+repo+"/issues/1/assets", form.FormDataContentType(), body.Bytes())
 }
 
+// fill gives Boss a repository with a branch, a wiki, attachments and an LFS file, an
+// empty one, and a package.
+func (f *forge) fill(git func(script string)) {
+	f.Helper()
+	f.user = "Boss"
+	f.addRepo("Letters")
+	f.post("/user/repos", map[string]any{"name": "empty"})
+	f.post("/repos/Boss/Letters/branches", map[string]any{"new_branch_name": "feature/draft"})
+	f.post("/repos/Boss/Letters/wiki/new", map[string]any{"title": "Home", "content_base64": base64.StdEncoding.EncodeToString([]byte("Welcome"))})
+	f.post("/repos/Boss/Letters/issues", map[string]any{"title": "Write more"})
+	f.attach("Letters", 5000)
+	f.attach("Letters", 70000)
+	f.send("PUT", "/api/packages/Boss/generic/tool/1.0/tool.bin", "application/octet-stream", bytes.Repeat([]byte("p"), 9000))
+	video := bytes.Repeat([]byte("v"), 8000)
+	sum := sha256.Sum256(video)
+	f.send("PUT", fmt.Sprintf("/Boss/Letters.git/info/lfs/objects/%s/%d", hex.EncodeToString(sum[:]), len(video)), "application/octet-stream", video)
+	// Old projects have commits like this one, which git fsck calls an error.
+	git(`cd /data/git/repositories/boss/letters.git
+		commit=$(printf 'tree %s\nauthor A <a@example.com> 0123 +0000\ncommitter A <a@example.com> 0123 +0000\n\nold\n' $(git rev-parse main^{tree}) |
+			git hash-object -t commit -w --literally --stdin)
+		git update-ref refs/heads/old $commit
+		! git fsck 2>/dev/null`)
+}
+
 func TestForgejo(t *testing.T) {
 	l := newLab(t)
 	l.asRoot("mkdir -p forgejo")
@@ -78,24 +102,7 @@ func TestForgejo(t *testing.T) {
 	f.user = "someone"
 	f.addRepo("notes")
 	l.backup("only-a-repository")
-	f.user = "Boss"
-	f.addRepo("Letters")
-	f.post("/user/repos", map[string]any{"name": "empty"})
-	f.post("/repos/Boss/Letters/branches", map[string]any{"new_branch_name": "feature/draft"})
-	f.post("/repos/Boss/Letters/wiki/new", map[string]any{"title": "Home", "content_base64": base64.StdEncoding.EncodeToString([]byte("Welcome"))})
-	f.post("/repos/Boss/Letters/issues", map[string]any{"title": "Write more"})
-	f.attach("Letters", 5000)
-	f.attach("Letters", 70000)
-	f.send("PUT", "/api/packages/Boss/generic/tool/1.0/tool.bin", "application/octet-stream", bytes.Repeat([]byte("p"), 9000))
-	video := bytes.Repeat([]byte("v"), 8000)
-	sum := sha256.Sum256(video)
-	f.send("PUT", fmt.Sprintf("/Boss/Letters.git/info/lfs/objects/%s/%d", hex.EncodeToString(sum[:]), len(video)), "application/octet-stream", video)
-	// Old projects have commits like this one, which git fsck calls an error.
-	git(`cd /data/git/repositories/boss/letters.git
-		commit=$(printf 'tree %s\nauthor A <a@example.com> 0123 +0000\ncommitter A <a@example.com> 0123 +0000\n\nold\n' $(git rev-parse main^{tree}) |
-			git hash-object -t commit -w --literally --stdin)
-		git update-ref refs/heads/old $commit
-		! git fsck 2>/dev/null`)
+	f.fill(git)
 	l.asRoot("cp -a forgejo/git git-before")
 	f.commit("Letters", "gran.txt", strings.Repeat("Dear gran\n", 500))
 	// Copied while the app runs, with and without the log that holds the newest changes.

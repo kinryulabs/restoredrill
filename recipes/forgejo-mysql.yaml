@@ -1,0 +1,163 @@
+name: forgejo-mysql
+description: Forgejo with MariaDB or MySQL. Proves that the server starts, and that its accounts, repositories, attachments and packages come back undamaged.
+vars:
+  data: {help: "Forgejo's data folder inside the backup; the one mounted at /data, which holds git and gitea", required: true}
+  dump: {help: "the database dump inside the backup, made by mariadb-dump or mysqldump; with * the newest match is used", required: true}
+  version: {help: "Forgejo version; must match the live server, never older", default: "17.0.5"}
+  image: {help: "database image to load into; the same product and major version as the live server, never older", default: "docker.io/library/mariadb:11.8.10"}
+  min_users: {help: "fewest user accounts you would expect", default: "1"}
+  min_repos: {help: "fewest repositories you would expect, all owners together", default: "1"}
+  used_within: {help: "someone logged in, pushed or commented at most this long before the backup; empty to skip", default: "30d"}
+  max_branches_off: {help: "branches that may be at another commit than the database says, for backups made while people were pushing", default: "0"}
+  max_missing: {help: "attachments, LFS files and packages that may be missing or have the wrong size", default: "0"}
+  dump_age: {help: "the dump was written at most this long before the backup; empty to skip", default: "2d"}
+services:
+  - name: database
+    image: "${image}"
+    env: # MariaDB's image understands these names too
+      MYSQL_ROOT_PASSWORD: undisaster
+      MYSQL_DATABASE: forgejo
+    ready:
+      # Over TCP: the image's first-start server, which goes away again, has only a socket.
+      exec:
+        - sh
+        - -c
+        - c=mariadb-admin; command -v $c >/dev/null 2>&1 || c=mysqladmin; $c --host=127.0.0.1 --protocol=tcp ping
+      timeout: 5m
+    load:
+      engine: mysql
+      dump: "${dump}"
+      newest: "${dump_age}"
+      database: forgejo
+      user: root
+      password: undisaster
+  # Forgejo's image cannot ask the database. This makes a list for the check of the branches.
+  - name: branches
+    image: "${image}"
+    command: [sleep, infinity]
+    env:
+      MYSQL_PWD: undisaster
+    mounts:
+      - {from: "${data}", to: /data}
+    ready:
+      exec: ["true"]
+    setup:
+      - - sh
+        - -c
+        - |
+          c=mariadb; command -v $c >/dev/null 2>&1 || c=mysql
+          $c --batch --skip-column-names --raw --host=database --user=root forgejo > /data/undisaster-branches -e \
+            "SELECT concat(lower(r.owner_name), '/', r.lower_name, ' ', b.commit_id, ' ', b.name)
+             FROM branch b JOIN repository r ON r.id = b.repo_id
+             WHERE NOT b.is_deleted AND r.status <> 1" || rm -f /data/undisaster-branches
+  - name: forgejo
+    image: "codeberg.org/forgejo/forgejo:${version}"
+    mounts:
+      - {from: "${data}", to: /data}
+    # The image writes these over the restored app.ini, which may name a certificate, a
+    # Redis server or another port.
+    env:
+      FORGEJO__server__PROTOCOL: http
+      FORGEJO__server__HTTP_ADDR: ""
+      FORGEJO__server__HTTP_PORT: "3000"
+      FORGEJO__database__DB_TYPE: mysql
+      FORGEJO__database__HOST: database:3306
+      FORGEJO__database__NAME: forgejo
+      FORGEJO__database__USER: root
+      FORGEJO__database__PASSWD: undisaster
+      FORGEJO__database__SSL_MODE: disable
+      FORGEJO__cache__ADAPTER: memory
+      FORGEJO__session__PROVIDER: memory
+      FORGEJO__queue__TYPE: channel
+    ready:
+      http: {url: "http://forgejo:3000/api/healthz"}
+      timeout: 10m # a newer version first brings the database up to date
+checks:
+  - type: files
+    name: Forgejo's settings and keys are in the backup
+    path: "${data}/gitea/conf/app.ini"
+    min_bytes: 1
+  - type: files
+    name: The dump was written shortly before the backup
+    path: "${dump}"
+    min_bytes: 1
+    newest: "${dump_age}"
+  - type: sql
+    name: The database has Forgejo's tables in it
+    service: database
+    query: SELECT count(*) FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = 'repository'
+    min: 1
+  - type: sql
+    name: The user accounts are there
+    service: database
+    query: SELECT count(*) FROM `user` WHERE type = 0 # the others are organisations and bots
+    min: "${min_users}"
+  - type: sql
+    name: Forgejo was in use shortly before the backup
+    service: database
+    query: >-
+      SELECT max(t) FROM (SELECT max(updated_unix) AS t FROM repository
+      UNION ALL SELECT max(created_unix) FROM action UNION ALL SELECT max(last_login_unix) FROM `user`) AS times
+    newest: "${used_within}"
+  - type: files_match
+    name: Every repository is there
+    service: database
+    query: SELECT concat(lower(owner_name), '/', lower_name, '.git/HEAD') FROM repository WHERE status <> 1 # 1 is still being copied from elsewhere
+    root: "${data}/git/repositories"
+    min: "${min_repos}"
+  - type: files_match
+    name: Every attachment, LFS file and package is there in full
+    service: database
+    query: >-
+      SELECT concat('gitea/attachments/', substr(uuid, 1, 1), '/', substr(uuid, 2, 1), '/', uuid), size
+      FROM attachment WHERE coalesce(external_url, '') = ''
+      UNION SELECT concat('git/lfs/', substr(oid, 1, 2), '/', substr(oid, 3, 2), '/', substr(oid, 5)), size
+      FROM lfs_meta_object
+      UNION SELECT concat('gitea/packages/', substr(hash_sha256, 1, 2), '/', substr(hash_sha256, 3, 2), '/', hash_sha256), size
+      FROM package_blob
+    root: "${data}"
+    min: 0 # a server without any is fine
+    max_missing: "${max_missing}"
+  - type: http
+    name: Forgejo runs on the restored data
+    http: {url: "http://forgejo:3000/api/healthz", contains: '"status": "pass"'} # also asks the database
+  - type: exec
+    name: The database and the repositories agree on the latest commit of every branch
+    service: forgejo
+    show: true
+    # Finds a database that is older than the repositories, or the other way round.
+    command:
+      - su-exec
+      - git
+      - sh
+      - -c
+      - |
+        [ -e /data/undisaster-branches ] || { echo "the list of branches could not be made"; exit 126; }
+        off=0
+        while read -r repo commit branch; do
+          at=$(git -C "/data/git/repositories/$repo.git" rev-parse --verify --quiet "refs/heads/$branch")
+          [ "$at" = "$commit" ] || { off=$((off + 1)); echo "$repo branch $branch"; }
+        done < /data/undisaster-branches
+        [ "$off" -le "$1" ]
+      - sh
+      - "${max_branches_off}"
+  - type: exec
+    name: No repository or wiki is damaged
+    service: forgejo
+    show: true
+    # forgejo doctor has no check for this, and reports success when a check fails.
+    # Lines with "error in" are about oddly written commits, not about damage: old
+    # projects have them, and they were like that before the backup.
+    command:
+      - su-exec
+      - git
+      - sh
+      - -c
+      - |
+        bad=0
+        for repo in /data/git/repositories/*/*.git; do
+          [ -d "$repo" ] || continue
+          out=$(git -C "$repo" fsck --full --no-dangling --no-progress 2>&1) && continue
+          echo "$out" | grep -qvE '^((error|warning) in |notice: |warning: )' && bad=1 && echo "$${repo#/data/git/repositories/}"
+        done
+        exit $bad
