@@ -102,6 +102,8 @@ func TestForgejo(t *testing.T) {
 	f.user = "someone"
 	f.addRepo("notes")
 	l.backup("only-a-repository")
+	git("sqlite3 /data/gitea/gitea.db '.backup /data/gitea/early.db'")
+	l.asRoot("mv forgejo/gitea/early.db ../early.db")
 	f.fill(git)
 	l.asRoot("cp -a forgejo/git git-before")
 	f.commit("Letters", "gran.txt", strings.Repeat("Dear gran\n", 500))
@@ -122,9 +124,9 @@ func TestForgejo(t *testing.T) {
 	healthy("attachments-left-out", "--exclude=attachments")
 	healthy("database-left-out", "--exclude=gitea.db")
 	healthy("settings-left-out", "--exclude=app.ini")
-	broken := func(tag, damage string) {
+	broken := func(tag, damage string, extra ...string) {
 		l.asRoot("cp -a forgejo good; cd forgejo; " + damage)
-		healthy(tag, "--exclude="+l.live+"/good")
+		healthy(tag, append(extra, "--exclude="+l.live+"/good")...)
 		l.asRoot("rm -r forgejo; mv good forgejo")
 	}
 	const letters = "cd git/repositories/boss/letters.git; "
@@ -135,6 +137,7 @@ func TestForgejo(t *testing.T) {
 	broken("one-object-damaged", largest+`printf XX | dd of="$f" bs=1 seek=20 conv=notrunc 2>/dev/null`)
 	broken("branches-lost", letters+"rm -r refs/heads/* packed-refs 2>/dev/null || true")
 	broken("repositories-older-than-database", "rm -r git; cp -a ../git-before git")
+	broken("database-older-than-repositories", "cp ../../early.db gitea/gitea.db", "--exclude=gitea.db-wal", "--exclude=gitea.db-shm")
 	broken("one-attachment-lost", `rm "$(find gitea/attachments -type f -size +20k)"`)
 	broken("one-attachment-cut-off", `truncate -s 60000 "$(find gitea/attachments -type f -size +20k)"`)
 	broken("lfs-file-lost", "find git/lfs -type f -delete")
@@ -150,10 +153,13 @@ func TestForgejo(t *testing.T) {
 	run("healthy", model.Pass, "All 4 files")
 	run("live", model.Pass, "All 4 files")
 	l.drill(drill{name: "only-a-repository", recipe: "forgejo", want: model.Pass, vars: map[string]string{"data": "forgejo"}})
+	// With the lowest expectations, only the repositories give it away.
+	l.drill(drill{name: "database-older-than-repositories", recipe: "forgejo", want: model.Fail, vars: map[string]string{"data": "forgejo"},
+		says: []string{"The database knows every repository", "boss/letters is not in the database"}})
 	run("stale", model.Fail, "in use shortly before", "60 days")
 	run("no-users", model.Fail, "user accounts", "returned 0")
 	run("no-repositories", model.Fail, "Every repository", "lists no files")
-	run("log-left-out", model.Fail, "agree on the latest commit")
+	run("log-left-out", model.Fail, "the latest commit of every branch")
 	run("repositories-left-out", model.Fail, "Every repository", "is not in the backup")
 	run("attachments-left-out", model.Fail, "Every attachment", "2 of 4 files", "missing")
 	run("database-left-out", model.Fail, "does not contain", "gitea.db")
@@ -162,8 +168,8 @@ func TestForgejo(t *testing.T) {
 	run("one-object-lost", model.Fail, "No repository or wiki is damaged")
 	run("one-object-cut-off", model.Fail, "No repository or wiki is damaged")
 	run("one-object-damaged", model.Fail, "No repository or wiki is damaged")
-	run("branches-lost", model.Fail, "agree on the latest commit")
-	run("repositories-older-than-database", model.Fail, "agree on the latest commit")
+	run("branches-lost", model.Fail, "the latest commit of every branch")
+	run("repositories-older-than-database", model.Fail, "the latest commit of every branch")
 	run("one-attachment-lost", model.Fail, "Every attachment", "1 of 4 files", "missing")
 	run("one-attachment-cut-off", model.Fail, "Every attachment", "1 of 4 files", "wrong size")
 	run("lfs-file-lost", model.Fail, "Every attachment", "1 of 4 files", "missing")

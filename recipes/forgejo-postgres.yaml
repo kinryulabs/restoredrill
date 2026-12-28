@@ -8,7 +8,7 @@ vars:
   min_users: {help: "fewest user accounts you would expect", default: "1"}
   min_repos: {help: "fewest repositories you would expect, all owners together", default: "1"}
   used_within: {help: "someone logged in, pushed or commented at most this long before the backup; empty to skip", default: "30d"}
-  max_branches_off: {help: "branches that may be at another commit than the database says, for backups made while people were pushing", default: "0"}
+  max_branches_off: {help: "branches that may be at another commit than the database says, or repositories it does not know, for backups made while people were working", default: "0"}
   max_missing: {help: "attachments, LFS files and packages that may be missing or have the wrong size", default: "0"}
   dump_age: {help: "the dump was written at most this long before the backup; empty to skip", default: "2d"}
 services:
@@ -28,7 +28,7 @@ services:
       newest: "${dump_age}"
       database: forgejo
       user: postgres
-  # Forgejo's image cannot ask PostgreSQL. This makes a list for the check of the branches.
+  # Forgejo's image cannot ask PostgreSQL. This makes lists for the check of the branches.
   - name: branches
     image: "docker.io/library/postgres:${postgres}"
     command: [sleep, infinity]
@@ -42,10 +42,13 @@ services:
       - - sh
         - -c
         - |
-          psql -X -q -A -t -F ' ' -v ON_ERROR_STOP=1 -h database -U postgres -d forgejo > /data/undisaster-branches -c \
-            "SELECT lower(r.owner_name) || '/' || r.lower_name, b.commit_id, b.name
+          ask() { psql -X -q -A -t -F ' ' -v ON_ERROR_STOP=1 -h database -U postgres -d forgejo -c "$1"; }
+          ask "SELECT lower(owner_name) || '/' || lower_name FROM repository" > /tmp/repos &&
+            ask "SELECT lower(r.owner_name) || '/' || r.lower_name, b.commit_id, b.name
              FROM branch b JOIN repository r ON r.id = b.repo_id
-             WHERE NOT b.is_deleted AND r.status <> 1" || rm -f /data/undisaster-branches
+             WHERE NOT b.is_deleted AND r.status <> 1" > /tmp/branches &&
+            mv /tmp/repos /data/undisaster-repos && mv /tmp/branches /data/undisaster-branches
+          true # without the lists, the check says so
   - name: forgejo
     image: "codeberg.org/forgejo/forgejo:${version}"
     mounts:
@@ -119,7 +122,7 @@ checks:
     name: Forgejo runs on the restored data
     http: {url: "http://forgejo:3000/api/healthz", contains: '"status": "pass"'} # also asks the database
   - type: exec
-    name: The database and the repositories agree on the latest commit of every branch
+    name: The database knows every repository, and the latest commit of every branch
     service: forgejo
     show: true
     # Finds a database that is older than the repositories, or the other way round.
@@ -129,12 +132,19 @@ checks:
       - sh
       - -c
       - |
-        [ -e /data/undisaster-branches ] || { echo "the list of branches could not be made"; exit 126; }
+        [ -e /data/undisaster-branches ] && [ -e /data/undisaster-repos ] ||
+          { echo "the lists of branches and repositories could not be made"; exit 126; }
         off=0
         while read -r repo commit branch; do
           at=$(git -C "/data/git/repositories/$repo.git" rev-parse --verify --quiet "refs/heads/$branch")
           [ "$at" = "$commit" ] || { off=$((off + 1)); echo "$repo branch $branch"; }
         done < /data/undisaster-branches
+        cd /data/git/repositories
+        for repo in */*.git; do
+          repo=$${repo%.git}
+          [ ! -d "$repo.git" ] || grep -qxF -e "$repo" -e "$${repo%.wiki}" /data/undisaster-repos ||
+            { off=$((off + 1)); echo "$repo is not in the database"; }
+        done
         [ "$off" -le "$1" ]
       - sh
       - "${max_branches_off}"

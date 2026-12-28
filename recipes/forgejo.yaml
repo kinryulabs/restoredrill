@@ -6,7 +6,7 @@ vars:
   min_users: {help: "fewest user accounts you would expect", default: "1"}
   min_repos: {help: "fewest repositories you would expect, all owners together", default: "1"}
   used_within: {help: "someone logged in, pushed or commented at most this long before the backup; empty to skip", default: "30d"}
-  max_branches_off: {help: "branches that may be at another commit than the database says, for backups made while people were pushing", default: "0"}
+  max_branches_off: {help: "branches that may be at another commit than the database says, or repositories it does not know, for backups made while people were working", default: "0"}
   max_missing: {help: "attachments, LFS files and packages that may be missing or have the wrong size", default: "0"}
 services:
   - name: forgejo
@@ -67,7 +67,7 @@ checks:
     name: Forgejo runs on the restored data
     http: {url: "http://forgejo:3000/api/healthz", contains: '"status": "pass"'} # also asks the database
   - type: exec
-    name: The database and the repositories agree on the latest commit of every branch
+    name: The database knows every repository, and the latest commit of every branch
     service: forgejo
     show: true
     # Finds a database that is older than the repositories, or the other way round.
@@ -86,6 +86,13 @@ checks:
           at=$(git -C "/data/git/repositories/$repo.git" rev-parse --verify --quiet "refs/heads/$branch")
           [ "$at" = "$commit" ] || { off=$((off + 1)); echo "$repo branch $branch"; }
         done < /tmp/branches
+        sqlite3 -readonly /data/gitea/gitea.db "SELECT lower(owner_name) || '/' || lower_name FROM repository" > /tmp/repos || exit 126
+        cd /data/git/repositories
+        for repo in */*.git; do
+          repo=$${repo%.git}
+          [ ! -d "$repo.git" ] || grep -qxF -e "$repo" -e "$${repo%.wiki}" /tmp/repos ||
+            { off=$((off + 1)); echo "$repo is not in the database"; }
+        done
         [ "$off" -le "$1" ]
       - sh
       - "${max_branches_off}"
