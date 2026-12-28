@@ -66,6 +66,7 @@ func (f *forge) fill(git func(script string)) {
 	f.post("/user/repos", map[string]any{"name": "empty"})
 	f.post("/repos/Boss/Letters/branches", map[string]any{"new_branch_name": "feature/draft"})
 	f.post("/repos/Boss/Letters/branches", map[string]any{"new_branch_name": "größe"})
+	f.post("/repos/Boss/Letters/releases", map[string]any{"tag_name": "v1", "name": "One"})
 	f.post("/repos/Boss/Letters/wiki/new", map[string]any{"title": "Home", "content_base64": base64.StdEncoding.EncodeToString([]byte("Welcome"))})
 	f.post("/repos/Boss/Letters/issues", map[string]any{"title": "Write more"})
 	f.attach("Letters", 5000)
@@ -82,8 +83,13 @@ func (f *forge) fill(git func(script string)) {
 		! git fsck 2>/dev/null`)
 }
 
-// searchServers makes the live server use search engines that a drill cannot reach.
-const searchServers = `printf '\n[indexer]\nISSUE_INDEXER_TYPE = elasticsearch\nISSUE_INDEXER_CONN_STR = http://live-search.example:9200\nREPO_INDEXER_ENABLED = true\nREPO_INDEXER_TYPE = elasticsearch\nREPO_INDEXER_CONN_STR = http://live-search.example:9200\n' >> forgejo/gitea/conf/app.ini`
+// surroundings gives the live server a user, a proxy, a log folder and other servers that
+// a drill does not have.
+const surroundings = `sed -i -e '/^RUN_USER/d' -e 's/^\[server\]/[server]\nUSE_PROXY_PROTOCOL = true\nSTART_SSH_SERVER = true/' \
+	-e 's/^MODE .*/MODE = file/' -e 's|^ROOT_PATH .*|ROOT_PATH = /var/log/forgejo|' forgejo/gitea/conf/app.ini
+	sed -i '1i RUN_USER = forgejo' forgejo/gitea/conf/app.ini
+	printf '\n[queue.push_update]\nTYPE = redis\nCONN_STR = redis://live-redis.example:6379/0\n' >> forgejo/gitea/conf/app.ini
+	printf '\n[indexer]\nISSUE_INDEXER_TYPE = elasticsearch\nISSUE_INDEXER_CONN_STR = http://live-search.example:9200\nREPO_INDEXER_ENABLED = true\nREPO_INDEXER_TYPE = elasticsearch\nREPO_INDEXER_CONN_STR = http://live-search.example:9200\n' >> forgejo/gitea/conf/app.ini`
 
 func TestForgejo(t *testing.T) {
 	l := newLab(t)
@@ -122,7 +128,7 @@ func TestForgejo(t *testing.T) {
 		printf '\n[cache]\nADAPTER = redis\nHOST = redis://live-redis.example:6379/0\n[queue]\nTYPE = redis\nCONN_STR = redis://live-redis.example:6379/0\n' >> forgejo/gitea/conf/app.ini`)
 
 	healthy := func(tag string, extra ...string) { l.Helper(); l.backup(tag, append(extra, "--exclude=git-before")...) }
-	l.asRoot("grep -q '^SECRET_KEY' forgejo/gitea/conf/app.ini; " + searchServers)
+	l.asRoot("grep -q '^SECRET_KEY' forgejo/gitea/conf/app.ini; " + surroundings)
 	healthy("healthy")
 	healthy("stale", "--time="+time.Now().AddDate(0, 0, 60).Format(time.DateTime))
 	healthy("repositories-left-out", "--exclude="+l.live+"/forgejo/git")
@@ -142,6 +148,7 @@ func TestForgejo(t *testing.T) {
 	broken("one-object-lost", largest+`rm "$f"`)
 	broken("one-object-cut-off", largest+`truncate -s 20 "$f"`)
 	broken("one-object-damaged", largest+`printf XX | dd of="$f" bs=1 seek=20 conv=notrunc 2>/dev/null`)
+	broken("tags-lost", letters+"rm -r refs/tags; ! grep -s refs/tags packed-refs")
 	broken("branches-lost", letters+"rm -r refs/heads/* packed-refs 2>/dev/null || true")
 	broken("repositories-older-than-database", "rm -r git; cp -a ../git-before git")
 	broken("database-older-than-repositories", "cp ../../early.db gitea/gitea.db", "--exclude=gitea.db-wal", "--exclude=gitea.db-shm")
@@ -179,6 +186,7 @@ func TestForgejo(t *testing.T) {
 	run("one-object-lost", model.Fail, "No repository or wiki is damaged")
 	run("one-object-cut-off", model.Fail, "No repository or wiki is damaged")
 	run("one-object-damaged", model.Fail, "No repository or wiki is damaged")
+	run("tags-lost", model.Fail, "and every tag", "boss/letters tag v1")
 	run("branches-lost", model.Fail, "the latest commit of every branch")
 	run("repositories-older-than-database", model.Fail, "the latest commit of every branch")
 	run("one-attachment-lost", model.Fail, "Every attachment", "1 of 4 files", "missing")

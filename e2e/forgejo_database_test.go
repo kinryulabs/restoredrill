@@ -32,17 +32,24 @@ func testForgejoMySQL(t *testing.T, image string) {
 func testForgejoDatabase(t *testing.T, recipe, image string, env []string, kind, port, client, dumper string) {
 	l := newLab(t)
 	l.asRoot("mkdir -p forgejo dumps")
+	var more []string
+	if kind == "postgres" {
+		more = []string{"--env=FORGEJO__database__SCHEMA=forge"}
+	}
 	db := l.start("forgejo-database", append(append([]string{"--publish=127.0.0.1::3000"}, env...), image)...)
 	sql := func(text string) error {
 		_, err := l.try(text, "podman", "exec", "--interactive", db, "sh", "-ec", client)
 		return err
 	}
 	l.wait("the database starts", func() error { return sql("SELECT 1") })
-	app := l.start("forgejo", "--network=container:"+db, "--volume="+l.live+"/forgejo:/data",
+	if kind == "postgres" {
+		l.must(sql("CREATE SCHEMA forge"))
+	}
+	app := l.start("forgejo", append(more, "--network=container:"+db, "--volume="+l.live+"/forgejo:/data",
 		"--env=FORGEJO__security__INSTALL_LOCK=true", "--env=FORGEJO__server__LFS_START_SERVER=true",
 		"--env=FORGEJO__database__DB_TYPE="+kind, "--env=FORGEJO__database__HOST=127.0.0.1:"+port, "--env=FORGEJO__database__NAME=liveforge",
 		"--env=FORGEJO__database__USER=liveuser", "--env=FORGEJO__database__PASSWD="+fakePassword,
-		"codeberg.org/forgejo/forgejo:"+recipeDefault(t, recipe, "version"))
+		"codeberg.org/forgejo/forgejo:"+recipeDefault(t, recipe, "version"))...)
 	f := &forge{lab: l, url: l.address(db, "3000")}
 	l.wait("forgejo starts", func() error { _, err := request("GET", f.url+"/api/healthz", nil, nil); return err })
 	git := func(script string) {
@@ -70,6 +77,9 @@ func testForgejoDatabase(t *testing.T, recipe, image string, env []string, kind,
 	l.stop(app)
 	const old = " = 1600000000"
 	user := map[string]string{"postgres": `"user"`, "mysql": "`user`"}[kind]
+	if kind == "postgres" {
+		l.must(sql("ALTER DATABASE liveforge SET search_path = forge"))
+	}
 	l.must(sql("UPDATE repository SET updated_unix" + old + "; UPDATE action SET created_unix" + old + "; UPDATE " + user + " SET last_login_unix" + old))
 	dump("stale.sql", "liveforge")
 	l.stop(db)
@@ -83,7 +93,7 @@ func testForgejoDatabase(t *testing.T, recipe, image string, env []string, kind,
 		cp good.sql old.sql
 		touch -d '30 days ago' old.sql`)
 
-	l.asRoot(searchServers)
+	l.asRoot(surroundings)
 	l.backup("healthy")
 	l.backup("repositories-left-out", "--exclude="+l.live+"/forgejo/git")
 	l.backup("attachments-left-out", "--exclude=attachments")
@@ -93,6 +103,7 @@ func testForgejoDatabase(t *testing.T, recipe, image string, env []string, kind,
 		l.backup(tag, "--exclude="+l.live+"/good")
 		l.asRoot("rm -r forgejo; mv good forgejo")
 	}
+	broken("tags-lost", "cd git/repositories/boss/letters.git; rm -r refs/tags")
 	broken("secret-key-lost", "sed -i '/^SECRET_KEY/d' gitea/conf/app.ini")
 	broken("one-repository-lost", "rm -r git/repositories/boss/letters.git")
 	broken("one-object-lost", `cd git/repositories/boss/letters.git; f=$(find objects -type f -exec ls -S {} + | head -n 1); rm "$f"`)
@@ -118,6 +129,7 @@ func testForgejoDatabase(t *testing.T, recipe, image string, env []string, kind,
 		says: []string{"The database knows every repository", "boss/letters is not in the database"}})
 	run("repositories-left-out", "repositories-left-out", model.Fail, "good.sql", "Every repository", "is not in the backup")
 	run("attachments-left-out", "attachments-left-out", model.Fail, "good.sql", "Every attachment", "2 of 4 files", "missing")
+	run("tags-lost", "tags-lost", model.Fail, "good.sql", "and every tag", "boss/letters tag v1")
 	run("secret-key-lost", "secret-key-lost", model.Fail, "good.sql", "encrypts secrets with", "app.ini has no SECRET_KEY")
 	run("one-repository-lost", "one-repository-lost", model.Fail, "good.sql", "Every repository", "boss/letters.git", "missing")
 	run("one-object-lost", "one-object-lost", model.Fail, "good.sql", "No repository or wiki is damaged", "boss/letters.git")

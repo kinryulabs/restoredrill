@@ -6,7 +6,7 @@ vars:
   min_users: {help: "fewest user accounts you would expect", default: "1"}
   min_repos: {help: "fewest repositories you would expect, all owners together", default: "1"}
   used_within: {help: "someone logged in, pushed or commented at most this long before the backup; empty to skip", default: "30d"}
-  max_branches_off: {help: "branches that may be at another commit than the database says, or repositories it does not know, for backups made while people were working", default: "0"}
+  max_branches_off: {help: "branches that may be at another commit than the database says, tags that may be missing, or repositories the database does not know, for backups made while people were working", default: "0"}
   secret_key_elsewhere: {help: "yes if you keep SECRET_KEY outside the data folder, and have a copy of it", default: "no"}
   max_missing: {help: "attachments, LFS files and packages that may be missing or have the wrong size", default: "0"}
 services:
@@ -14,12 +14,24 @@ services:
     image: "codeberg.org/forgejo/forgejo:${version}"
     mounts:
       - {from: "${data}", to: /data}
-    # Keeps app.ini as it was in the backup, then does what the image does.
-    command: [sh, -c, "cp /data/gitea/conf/app.ini /tmp/restored.ini; exec s6-svscan /etc/s6"]
+    # Keeps app.ini as it was in the backup, and takes out the settings of single queues,
+    # which may name a Redis server too. Then does what the image does.
+    command:
+      - sh
+      - -c
+      - |
+        cp /data/gitea/conf/app.ini /tmp/restored.ini &&
+          awk '/^[ \t]*\[/ { skip = /^[ \t]*\[[ \t]*queue\./ } !skip' /tmp/restored.ini > /data/gitea/conf/app.ini
+        exec /usr/bin/s6-svscan /etc/s6
     # The image writes these over the restored app.ini, which may name a certificate, a
     # Redis or search server, files with keys, or another port.
     env:
+      FORGEJO____RUN_USER: git
       FORGEJO__server__PROTOCOL: http
+      FORGEJO__server__USE_PROXY_PROTOCOL: "false"
+      FORGEJO__server__START_SSH_SERVER: "false"
+      FORGEJO__log__MODE: console
+      FORGEJO__log__ROOT_PATH: /data/gitea/log
       FORGEJO__server__HTTP_ADDR: ""
       FORGEJO__server__HTTP_PORT: "3000"
       FORGEJO__database__DB_TYPE: sqlite3
@@ -100,7 +112,7 @@ checks:
       - sh
       - "${secret_key_elsewhere}"
   - type: exec
-    name: The database knows every repository, and the latest commit of every branch
+    name: The database knows every repository, the latest commit of every branch, and every tag
     service: forgejo
     show: true
     # Finds a database that is older than the repositories, or the other way round.
@@ -111,13 +123,17 @@ checks:
       - -c
       - |
         sqlite3 -readonly -separator ' ' /data/gitea/gitea.db > /tmp/branches \
-          "SELECT lower(r.owner_name) || '/' || r.lower_name, b.commit_id, b.name
+          "SELECT lower(r.owner_name) || '/' || r.lower_name, b.commit_id, 'heads', b.name
            FROM branch b JOIN repository r ON r.id = b.repo_id
-           WHERE NOT b.is_deleted AND r.status NOT IN (1, 3)" || exit 126 # nothing was tested
+           WHERE NOT b.is_deleted AND r.status NOT IN (1, 3)
+           UNION ALL SELECT lower(r.owner_name) || '/' || r.lower_name, '-', 'tags', t.tag_name
+           FROM release t JOIN repository r ON r.id = t.repo_id
+           WHERE NOT t.is_draft AND r.status NOT IN (1, 3)" || exit 126 # nothing was tested
         off=0
-        while read -r repo commit branch; do
-          at=$(git -C "/data/git/repositories/$repo.git" rev-parse --verify --quiet "refs/heads/$branch")
-          [ "$at" = "$commit" ] || { off=$((off + 1)); echo "$repo branch $branch"; }
+        while read -r repo commit kind name; do
+          at=$(git -C "/data/git/repositories/$repo.git" rev-parse --verify --quiet "refs/$kind/$name")
+          [ "$at" = "$commit" ] || { [ "$kind" = tags ] && [ -n "$at" ]; } ||
+            { off=$((off + 1)); [ "$kind" = tags ] && echo "$repo tag $name" || echo "$repo branch $name"; }
         done < /tmp/branches
         sqlite3 -readonly /data/gitea/gitea.db "SELECT lower(owner_name) || '/' || lower_name FROM repository" > /tmp/repos || exit 126
         cd /data/git/repositories
