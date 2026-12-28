@@ -59,6 +59,7 @@ services:
     # /usr/src/app/upload. If that path leads to them here too, Immich need not change any,
     # which it refuses to do when it comes upon a file of an external library first.
     command:
+      - -c # the image had none before version 1.136, and a second one does no harm
       - |
         live=$(psql --host=database --username=postgres --dbname="$DB_DATABASE_NAME" -XAtc \
           "SELECT value->>'location' FROM system_metadata WHERE key = 'MediaLocation'" 2>/dev/null) || live=
@@ -68,6 +69,7 @@ services:
             at=$${live%/}
             mkdir -p "$(dirname "$at")" && ln -sT /data "$at" && export IMMICH_MEDIA_LOCATION="$live";;
         esac
+        PATH=$PATH:$PWD # where start.sh was before version 1.136
         exec start.sh
     ready:
       http: {url: "http://immich:2283/api/server/ping"}
