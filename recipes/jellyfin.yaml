@@ -76,6 +76,16 @@ checks:
     root: "${config}"
     strip_prefix: /config/
   - type: files_match
+    name: Every collection and playlist is there
+    path: "${config}/data/jellyfin.db"
+    query: >-
+      SELECT replace(Path, '%AppDataPath%', '/config/data') || iif(Type LIKE '%.BoxSet', '/collection.xml', '/playlist.xml') FROM BaseItems
+      WHERE (Type LIKE '%.BoxSet' OR Type LIKE '%.Playlist') AND (Path LIKE '\%AppDataPath\%/%' ESCAPE '\' OR Path LIKE '/config/%')
+    root: "${config}"
+    strip_prefix: /config/
+    min: 0
+    max_missing: "${max_missing}"
+  - type: files_match
     name: Every poster and other picture that Jellyfin keeps is there
     path: "${config}/data/jellyfin.db"
     # The others lie beside the films, or are made again when needed.
@@ -90,9 +100,12 @@ checks:
   - type: files_match
     name: Every film, episode and song is there in full, if the drill was told where they are
     path: "${config}/data/jellyfin.db"
+    # A disc is a folder, listed with the size of all its files. The folder names are in
+    # double quotes, which SQLite reads as text too: names with an apostrophe are common.
     query: >-
-      SELECT Path, nullif(Size, 0) FROM BaseItems WHERE '${media}' <> '' AND NOT IsFolder AND NOT IsVirtualItem
-      AND MediaType IN ('Video', 'Audio', 'Book', 'Photo') AND substr(Path, 1, length('${media_path}') + 1) = '${media_path}/'
+      SELECT Path, CASE WHEN Data LIKE '%"VideoType":"Dvd"%' OR Data LIKE '%"VideoType":"BluRay"%' THEN NULL ELSE nullif(Size, 0) END
+      FROM BaseItems WHERE "./${media}" <> './' AND NOT IsFolder AND NOT IsVirtualItem
+      AND MediaType IN ('Video', 'Audio', 'Book', 'Photo') AND substr(Path, 1, length("${media_path}/")) = "${media_path}/"
     root: "./${media}" # an empty path is refused
     strip_prefix: "${media_path}/"
     min: 0
@@ -110,14 +123,14 @@ checks:
         def cut(path):
             with open(path, "rb") as f: data = f.read()
             if data.startswith(b"\x89PNG"): return b"IEND" not in data[-70000:]
-            if data.startswith(b"RIFF"): return int.from_bytes(data[4:8], "little") + 8 > len(data)
+            if data.startswith(b"RIFF"): return data[8:12] == b"WEBP" and int.from_bytes(data[4:8], "little") + 8 > len(data)
             if data.startswith(b"\xff\xd8\xff"):
                 # The end must come after the start of the last picture: the first can be a preview.
                 starts = [m.start() for m in re.finditer(rb"\xff\xda\x00[\x08\x0a\x0c\x0e][\x01-\x04]", data)]
                 return data.find(b"\xff\xd9", starts[-1] if starts else 0) < 0
-            # Other known kinds, and text such as SVG, are left alone.
+            # Other known kinds, and text such as SVG, are left alone, but not an error page.
             if data[4:8] == b"ftyp" or data.startswith((b"GIF8", b"BM", b"II*", b"MM\x00")): return False
-            return not data or any(c < 9 for c in data[:12] + data[-1000:])
+            return not data or re.match(rb"\s*<(!doctype html|html)", data, re.I) or any(c < 9 for c in data[:12] + data[-1000:])
         bad = []
         for folder, _, names in os.walk("/config/metadata"):
             for name in names:
