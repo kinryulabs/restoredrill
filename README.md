@@ -95,14 +95,15 @@ It can also tell you by Discord, Slack, Telegram, Gotify, email, a webhook or a 
 | `vaultwarden` | users and items are there, every attachment is there in full, the server runs on the data |
 | `nextcloud`, `nextcloud-mysql` | with PostgreSQL, or MariaDB and MySQL: the dump loads, every file users stored is there in full, Nextcloud starts |
 | `immich` | the dump loads, every original photo and video is there and matches its checksum, the server starts |
-| `forgejo` | with SQLite: every repository is there, undamaged and at the commit the database knows, attachments and packages are complete, the server runs |
+| `forgejo`, `forgejo-postgres`, `forgejo-mysql` | with SQLite, PostgreSQL, or MariaDB and MySQL: every repository is there, undamaged and at the commit the database knows, attachments and packages are complete, the server runs |
 | `gitea` | with SQLite: the same as `forgejo`, and the server lists the repositories |
-| `paperless` | with PostgreSQL: the dump loads, every document is there and matches its checksum, the server starts |
+| `paperless`, `paperless-sqlite` | with PostgreSQL, or SQLite: the database is sound, every document is there and matches its checksum, the server starts |
 | `bookstack` | with MariaDB or MySQL: the dump loads, every image and attachment is there, the newest page opens |
 | `wordpress` | with MariaDB or MySQL: the dump loads, every upload, the theme and all active plugins are there, visitors see the site |
 | `jellyfin` | accounts, libraries and what people watched are there, pictures and, if you like, every film are complete, the server runs |
 | `homeassistant` | accounts, devices, history and every automation are there, it starts with its own settings and not in recovery mode |
 | `postgres`, `mysql`, `mongodb` | a dump loads into a real server, and your own query or collection holds enough data |
+| `postgres-data` | a real server recovers on a data directory from `pg_basebackup`, pgBackRest or WAL-G, no table is damaged, and your own query holds enough data |
 | `files` | a folder restores, with enough files, recent ones, and photos and documents that are not scrambled |
 
 For anything else, [write one](docs/recipes.md): it is one YAML file. Recipes for more apps are the most useful thing you can contribute.

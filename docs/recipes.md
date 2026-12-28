@@ -301,6 +301,33 @@ Checks that the dump is complete, recent and loads without errors, that the data
 - Missing roles do not matter: ownership, grants and row security policies are not part of the claim.
 - Use an image at least as new as the `pg_dump` that wrote the dump, down to the last number. Newer dumps can hold commands that an older `psql` does not know.
 
+### postgres-data
+
+For backups of the data directory itself, as made by `pg_basebackup`, pgBackRest and WAL-G, or by copying the folder of a stopped server:
+
+```yaml
+recipe: postgres-data
+vars:
+  data: srv/pg/base                # holds PG_VERSION, and the WAL in pg_wal
+  image: docker.io/library/postgres:17.12
+  database: shop
+  query: SELECT count(*) FROM orders WHERE created_at > now() - interval '7 days'
+  min: "20"
+```
+
+Checks that the files match the list `pg_basebackup` made, if there is one; that PostgreSQL recovers on the directory with the WAL in it; that no table or index has lost its file or its end, by `pg_amcheck` and, if the server uses them, the checksums of every page; and that your query returns at least `min`.
+
+- [Sources](sources.md#command) shows how to restore from pgBackRest and WAL-G. `pg_basebackup` must write a folder, its default, and not tar files.
+- **The WAL the backup needs must be in `pg_wal`.** `pg_basebackup` puts it there. The restored settings for fetching WAL are not used, as the drill has no way to your archive. Missing WAL is a `FAIL`.
+- `image` must have the same major version, or the drill is an `ERROR`. Use the variant the live server runs, such as `17.12-alpine`: another C library sorts text differently, and its indexes then look damaged. It also needs your extensions.
+- A copy of a running server without `backup_label` is an `ERROR`. It can be damaged in ways nobody sees. If it is an atomic filesystem snapshot, set `snapshot: "yes"`.
+- For tablespaces, put each folder in the place of the link to it in `pg_tblspc`.
+- Without checksums (`SHOW data_checksums`), a changed letter inside a row goes unnoticed. PostgreSQL 18 uses them unless told not to.
+- Indexes other than B-trees are only covered by the checksums. A table without a B-tree index that lost its end is noticed up to PostgreSQL 17, and only if it was vacuumed or analysed since it grew.
+- The server runs with settings of its own. If the query needs a library loaded at the start, name it in `preload`.
+- Everything is read several times. For a large database, raise `timeout` in the drill.
+- For PostgreSQL 14 and newer.
+
 ### mysql
 
 As `postgres`, for MySQL and MariaDB:

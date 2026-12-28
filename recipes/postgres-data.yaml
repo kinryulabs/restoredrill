@@ -1,0 +1,249 @@
+name: postgres-data
+description: A PostgreSQL data directory, from pg_basebackup, pgBackRest, WAL-G or a copy of a stopped server. Proves that a real server recovers on it, that no table is damaged, and that a query of your choice finds enough data.
+vars:
+  data: {help: "the data directory inside the backup; the one that holds PG_VERSION, with the WAL it needs in pg_wal", required: true}
+  database: {help: "the database to query", required: true}
+  query: {help: "SQL that returns one number, such as SELECT count(*) FROM orders", required: true}
+  min: {help: "the number the query must at least return", default: "1"}
+  image: {help: "image to start it in; its major version must be that of the live server, and it needs the same extensions", default: "docker.io/library/postgres:17.12"}
+  preload: {help: "shared_preload_libraries, only if your query needs them, such as timescaledb", default: ""}
+  snapshot: {help: "yes if this is a filesystem snapshot of a running server, which has no backup_label", default: "no"}
+  data_age: {help: "PostgreSQL last wrote its control file at most this long before the backup; empty to skip", default: "2d"}
+services:
+  # Only a container: the checks start the server in it, because only they can tell a
+  # damaged backup from an image that does not suit it.
+  - name: postgres
+    image: "${image}"
+    command: [sleep, infinity]
+    mounts:
+      - {from: "${data}", to: /restored}
+    ready:
+      exec: ["true"]
+checks:
+  - type: files
+    name: The data directory is in the backup
+    path: "${data}/PG_VERSION"
+    min_bytes: 1
+  - type: files
+    name: It was written shortly before the backup
+    path: "${data}/global/pg_control"
+    min_bytes: 1
+    newest: "${data_age}"
+  - type: exec
+    name: The backup is complete, and PostgreSQL recovers on it
+    service: postgres
+    show: true
+    command:
+      - sh
+      - -c
+      - |
+        export LC_ALL=C
+        fail() { echo "$1"; exit 1; }
+        untested() { echo "$1"; exit 126; }
+        as=$(command -v gosu || command -v su-exec) && command -v postgres >/dev/null ||
+          untested "the image is not made like the official postgres image"
+        cd /restored || exit 126
+
+        have=$(head -n 1 PG_VERSION)
+        case $have in ''|*[!0-9.]*) fail "PG_VERSION is damaged";; esac
+        is=$(postgres --version | sed 's/[^0-9]*\([0-9]*\).*/\1/')
+        [ "$have" = "$is" ] || untested "the data is from PostgreSQL $have and the image has $is: set image to version $have"
+        [ "$is" -ge 14 ] || untested "this recipe needs PostgreSQL 14 or newer"
+
+        control=$(pg_controldata . 2>&1) || fail "global/pg_control is damaged"
+        case $control in *"does not match"*) fail "global/pg_control is damaged";; esac
+        field() { echo "$control" | sed -n "s/^$1: *//p"; }
+        if [ ! -e backup_label ]; then
+          [ ! -e backup_manifest ] || [ -e backup_label.old ] || fail "backup_label is missing"
+          case "$(field 'Database cluster state')" in
+            "shut down"*) ;;
+            *) [ "$1" = yes ] || untested "this is a copy of a running server without backup_label, which may be damaged unseen: use pg_basebackup, or set snapshot to yes if a filesystem snapshot was taken";;
+          esac
+        fi
+
+        for t in pg_tblspc/*; do
+          [ ! -L "$t" ] || [ -e "$t" ] || untested "the tablespace $t is a link to a folder elsewhere: have the backup put the folder itself in its place"
+        done
+        while read -r oid path; do
+          [ -z "$oid" ] || [ -d "pg_tblspc/$oid" ] || untested "the tablespace pg_tblspc/$oid is not in the data directory: have the backup put its folder there"
+        done 2>/dev/null < tablespace_map
+
+        # pg_basebackup leaves a list of files and checksums. A server that was once
+        # restored from such a backup still has the list, out of date.
+        lsn=$(sed -n 's/^START WAL LOCATION: \([^ ]*\) .*/\1/p' backup_label 2>/dev/null)
+        if [ -n "$lsn" ] && [ -e backup_manifest ] && { grep -qF "\"Start-LSN\": \"$lsn\"" backup_manifest || ! tail -n 1 backup_manifest | grep -q Manifest-Checksum; }; then
+          if ! pg_verifybackup --quiet . >/tmp/log 2>&1; then
+            grep -q 'manifest' /tmp/log && ! grep -q 'in the manifest' /tmp/log && fail "backup_manifest is damaged"
+            sed -n -e '/on disk but not in the manifest/d' -e 's/^[^"]*error: [^"]*"\([^"]*\)".*/\1 is missing or damaged/p' /tmp/log |
+              grep -v '^pg_wal' | sort -u > /tmp/bad
+            grep -q 'WAL parsing failed' /tmp/log && echo "the WAL it needs is missing or damaged" >> /tmp/bad
+            [ ! -s /tmp/bad ] || { cat /tmp/bad; exit 1; }
+          fi
+        fi
+
+        # The live server's settings name its own files, programs and archive.
+        rm -rf tablespace_map postmaster.pid postgresql.auto.conf recovery.signal standby.signal pg_replslot/*
+        [ -e pg_wal ] || { rm -f pg_wal; mkdir pg_wal; }
+        segment=$(($(field 'Bytes per WAL segment') / 1048576))
+        cat > /tmp/drill.conf <<END
+        listen_addresses = ''
+        unix_socket_directories = '/tmp'
+        hba_file = '/tmp/drill.hba'
+        ident_file = '/tmp/drill.ident'
+        shared_preload_libraries = '$2'
+        max_connections = $(field 'max_connections setting')
+        max_prepared_transactions = $(field 'max_prepared_xacts setting')
+        max_locks_per_transaction = $(field 'max_locks_per_xact setting')
+        max_replication_slots = 1000
+        max_logical_replication_workers = 0
+        min_wal_size = $((segment * 2 + 1))MB
+        max_wal_size = $((segment * 2 + 1024))MB
+        allow_in_place_tablespaces = on
+        archive_mode = off
+        autovacuum = off
+        fsync = off
+        lc_messages = 'C'
+        END
+        [ "$is" -lt 17 ] || echo "event_triggers = off" >> /tmp/drill.conf
+        [ "$is" -lt 18 ] || echo "max_active_replication_origins = 1000" >> /tmp/drill.conf
+        echo "local all all trust" > /tmp/drill.hba
+        : > /tmp/drill.ident
+        cat > /tmp/server <<END
+        #!/bin/sh
+        # server start|stop FOLDER
+        if [ \$1 = start ]; then
+          exec $as postgres pg_ctl start -D "\$2" -s -w -t 86400 -l "\$2/drill.log" -o "-c config_file=/tmp/drill.conf" >/dev/null 2>&1
+        fi
+        exec $as postgres pg_ctl stop -D "\$2" -s -w -t 86400 -m fast >/dev/null 2>&1
+        END
+        chmod 755 /tmp/server
+
+        # The image and these settings must work by themselves, or a failure proves nothing.
+        $as postgres initdb -D /tmp/empty -N >/tmp/log 2>&1 && /tmp/server start /tmp/empty && /tmp/server stop /tmp/empty ||
+          untested "the server in the image does not start, even without the backup: check image, preload and memory"
+        rm -rf /tmp/empty
+
+        chown -R postgres . && chmod 700 . || exit 126
+        if ! /tmp/server start /restored; then
+          grep -qiE 'no space left|cannot allocate memory|out of memory|could not (map|resize) ' drill.log && untested "the server ran out of memory or disk"
+          grep -qiE 'incompatible with server|could not access file' drill.log && untested "the server in the image does not suit the data"
+          grep -qiE 'WAL ends before|checkpoint record|WAL directory' drill.log && fail "the WAL it needs is missing or damaged"
+          file=$(sed -n 's/.*\(FATAL\|PANIC\):.* \(file\|directory\) "\([^"]*\)".*/\3/p' drill.log | head -n 1)
+          fail "the server does not start on this data$${file:+: $file is missing or damaged}"
+        fi
+        /tmp/server stop /restored || fail "the server recovers, but cannot write the data back"
+
+        # A login that is sure to exist and to see everything.
+        for try in 1 2 3 4; do
+          echo "CREATE ROLE undisaster SUPERUSER LOGIN" |
+            $as postgres postgres --single -c config_file=/tmp/drill.conf -c exit_on_error=on -D /restored template1 >/tmp/log 2>&1 && touch /tmp/recovered && exit 0
+          name=$(sed -n 's/.*initialized with LC_[A-Z]* "\([^"]*\)".*/\1/p' /tmp/log)
+          [ -n "$name" ] || fail "the server recovers, but its system tables cannot be read"
+          localedef -i "$${name%%.*}" -f UTF-8 "$name" >/dev/null 2>&1 || untested "the image lacks the language setting $name of the live server"
+        done
+        exit 126
+      - sh
+      - "${snapshot}"
+      - "${preload}"
+  - type: exec
+    name: No table or index is damaged or cut short
+    service: postgres
+    show: true
+    command:
+      - sh
+      - -c
+      - |
+        export LC_ALL=C PGHOST=/tmp PGUSER=undisaster PGCLIENTENCODING=UTF8
+        export PGOPTIONS='-c statement_timeout=0 -c lock_timeout=0 -c default_transaction_read_only=off -c search_path=pg_catalog'
+        [ -e /tmp/recovered ] || { echo "the server did not recover"; exit 126; }
+        as=$(command -v gosu || command -v su-exec)
+
+        if ! pg_controldata /restored | grep -q '^Data page checksum version: *0$'; then
+          if ! $as postgres pg_checksums --check -D /restored >/tmp/log 2>&1; then
+            sed -n 's/.*error: .*"\/restored\/\([^"]*\)".*/\1 is damaged/p' /tmp/log | sort -u > /tmp/bad
+            [ ! -s /tmp/bad ] || { cat /tmp/bad; exit 1; }
+            echo "the checksums could not be verified"; exit 126
+          fi
+        fi
+
+        /tmp/server start /restored || { echo "the server does not start a second time"; exit 126; }
+        : > /tmp/bad; : > /tmp/unsure; : > /tmp/sorted
+        run() { PGDATABASE=$1 psql -X -q -w -A -t -v ON_ERROR_STOP=1 2>/tmp/log; }
+        echo "SELECT datcollate FROM pg_database UNION SELECT datctype FROM pg_database" | run template1 |
+          while read -r name; do
+            localedef -i "$${name%%.*}" -f UTF-8 "$name" >/dev/null 2>&1 # does nothing for one that is there
+          done
+        echo "SELECT datname FROM pg_database WHERE datallowconn AND datconnlimit <> -2 ORDER BY 1" | run template1 > /tmp/databases ||
+          { echo "the list of databases cannot be read"; exit 1; }
+        while IFS= read -r db; do
+          if ! echo "SELECT 1" | run "$db" >/dev/null; then
+            if grep -q locale /tmp/log; then echo "the image lacks a language setting of the database $db" >> /tmp/unsure
+            else echo "the database $db cannot be opened" >> /tmp/bad; fi
+            continue
+          fi
+          lacks=$(echo "SELECT string_agg(extname, ' ') FROM pg_extension WHERE extname NOT IN (SELECT name FROM pg_available_extensions)" | run "$db")
+          [ -z "$lacks" ] || { echo "the image lacks the extension $lacks" >> /tmp/unsure; continue; }
+          # Text sorted by another C library looks damaged to this one.
+          echo "SELECT 1 FROM pg_collation WHERE collversion IS DISTINCT FROM pg_collation_actual_version(oid) AND collprovider <> 'd' LIMIT 1" | run "$db" >> /tmp/sorted
+          [ "$(cat /restored/PG_VERSION)" -lt 15 ] ||
+            echo "SELECT 1 FROM pg_database WHERE datname = current_database() AND datcollversion IS DISTINCT FROM pg_database_collation_actual_version(oid)" | run "$db" >> /tmp/sorted
+          echo "DROP EXTENSION IF EXISTS pageinspect CASCADE; CREATE EXTENSION pageinspect" | run "$db" ||
+            { echo "the image lacks the extension pageinspect" >> /tmp/unsure; continue; }
+          # What amcheck cannot see: a file that is gone, and a table that lost its end.
+          run "$db" >> /tmp/bad <<'END' || echo "the tables of the database $db cannot all be read" >> /tmp/bad
+        CREATE TEMP TABLE rel AS SELECT c.oid, c.relkind, c.relpages, c.relpersistence, pg_relation_filepath(c.oid) AS path,
+          coalesce(t.oid, c.oid)::regclass::text AS name
+          FROM pg_class c LEFT JOIN pg_class t ON t.reltoastrelid = c.oid WHERE c.relpersistence <> 't' AND pg_relation_filepath(c.oid) IS NOT NULL;
+        CREATE TEMP TABLE there AS SELECT *, (pg_stat_file(path, true)).size AS size FROM rel;
+        SELECT DISTINCT name || ' has lost its file' FROM there WHERE size IS NULL;
+        CREATE TEMP TABLE pair AS SELECT DISTINCT ON (t.oid) t.name, t.oid AS tab, i.oid AS idx
+          FROM there t JOIN pg_index x ON x.indrelid = t.oid JOIN there i ON i.oid = x.indexrelid JOIN pg_class c ON c.oid = i.oid JOIN pg_am a ON a.oid = c.relam
+          WHERE a.amname = 'btree' AND x.indisvalid AND x.indpred IS NULL AND t.size IS NOT NULL AND i.size IS NOT NULL ORDER BY t.oid, i.size;
+        SELECT format($$SELECT %L || ' has lost rows at its end' WHERE (SELECT max((coalesce(tids[cardinality(tids)], htid)::text::point)[0])
+          FROM generate_series(1, pg_relation_size(%s::oid) / current_setting('block_size')::int - 1) p, bt_page_items(%L, p))
+          >= pg_relation_size(%s::oid) / current_setting('block_size')::int$$, name, idx, idx::regclass, tab) FROM pair \gexec
+        -- Without an index there are only the statistics. Since PostgreSQL 18 these can come from another server.
+        -- Recovery empties unlogged tables, which no backup holds.
+        SELECT name || ' is shorter than it was' FROM there WHERE relkind IN ('r', 'm') AND relpersistence = 'p' AND size / current_setting('block_size')::int < relpages
+          AND oid NOT IN (SELECT tab FROM pair) AND current_setting('server_version_num')::int < 180000;
+        END
+        done < /tmp/databases
+
+        pg_amcheck --all --install-missing --heapallindexed --jobs=2 >/tmp/log 2>&1
+        code=$?
+        if [ $code != 0 ]; then
+          sed -n 's/^\(btree index\|heap table\) "\([^"]*\)".*/\1 \2 is damaged/p' /tmp/log | sort -u > /tmp/found
+          if [ ! -s /tmp/found ]; then echo "pg_amcheck could not finish" >> /tmp/unsure
+          elif grep -q '^heap table' /tmp/found; then cat /tmp/found >> /tmp/bad
+          elif ! grep 'ERROR: ' /tmp/log | grep -qv 'order invariant violated\|key invariant violated\|bound invariant violated' && [ -s /tmp/sorted ]; then
+            echo "text was sorted by another version of the C library: use the image that the live server uses" >> /tmp/unsure
+          elif ! grep 'ERROR: ' /tmp/log | grep -qv 'does not exist\|could not access file'; then
+            echo "an index needs a function that is not there" >> /tmp/unsure
+          else cat /tmp/found >> /tmp/bad; fi
+        fi
+        if ! echo "SELECT 1" | run template1 >/dev/null || grep -qi 'no space left\|out of memory' /restored/drill.log; then
+          echo "the server ran out of memory or disk, or stopped, during the checks"; exit 126
+        fi
+        [ ! -s /tmp/bad ] || { sort -u /tmp/bad; exit 1; }
+        [ ! -s /tmp/unsure ] || { sort -u /tmp/unsure; exit 126; }
+  - type: exec
+    name: Your query finds enough data
+    service: postgres
+    show: true
+    command:
+      - sh
+      - -c
+      - |
+        export LC_ALL=C PGHOST=/tmp PGUSER=undisaster PGCLIENTENCODING=UTF8 PGDATABASE="$1" PGOPTIONS='-c statement_timeout=0 -c lock_timeout=0'
+        untested() { echo "$1"; exit 126; }
+        [ -e /tmp/recovered ] || untested "the server did not recover"
+        if ! n=$(printf '%s\n;\n' "$2" | psql -X -q -w -A -t -v ON_ERROR_STOP=1 2>/tmp/log); then
+          grep -q 'FATAL: .*database .* does not exist' /tmp/log && untested "there is no database $1, only $(tr '\n' ' ' < /tmp/databases)"
+          untested "the query does not work in the database $1"
+        fi
+        case $n in ''|-|?*-*|*[!0-9-]*) untested "the query must return one whole number";; esac
+        [ "$n" -ge "$3" ] || { echo "it returned $n, and at least $3 was expected"; exit 1; }
+      - sh
+      - "${database}"
+      - "${query}"
+      - "${min}"
