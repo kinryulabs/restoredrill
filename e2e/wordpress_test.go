@@ -42,13 +42,18 @@ func TestWordPress(t *testing.T) {
 	// A theme and a plugin of the owner's, an add-on for a cache server that is not
 	// there, and a firewall that starts before WordPress, as Wordfence does.
 	l.asRoot(`cd wordpress/wp-content
-		mkdir -p themes/mine plugins/teapot
+		mkdir -p themes/mine plugins/teapot plugins/bell plugins/links plugins/soap
 		printf '/*\nTheme Name: Mine\nVersion: 1.0\n*/\n' > themes/mine/style.css
 		cat > themes/mine/index.php <<'END'
 <!DOCTYPE html><html><head><?php wp_head(); ?></head><body><?php while (have_posts()) { the_post(); the_title(); the_content(); } wp_footer(); ?></body></html>
 END
-		printf '<?php\n/* Plugin Name: Teapot */\nadd_action("wp_footer", function () { echo "short and stout"; });\n' > plugins/teapot/teapot.php
-		chown -R --reference=. themes/mine plugins/teapot`)
+		printf '<?php\nclass Kettle { function boil() { return str_repeat("hot ", 40 << 20); } }\n' > plugins/teapot/kettle.php
+		# Needs more memory than the image allows.
+		printf '<?php\n/* Plugin Name: Teapot */\n@include __DIR__ . "/kettle.php";\nadd_action("wp_footer", function () { echo strlen((new Kettle)->boil()); });\n' > plugins/teapot/teapot.php
+		printf '<?php\n/* Plugin Name: Bell */\n' > plugins/bell/bell.php
+		printf '<?php\n/* Plugin Name: Soap */\nadd_action("init", function () { new SoapClient(null, ["location" => "http://x/", "uri" => "x"]); });\n' > plugins/soap/soap.php
+		printf '<?php\n/* Plugin Name: Links */\nadd_action("template_redirect", function () { if (is_singular()) { wp_redirect("https://shop.example.net/things/"); exit; } });\n' > plugins/links/links.php
+		chown -R --reference=. themes/mine plugins`)
 	php(`switch_theme("mine"); ok(activate_plugin("teapot/teapot.php") === null);
 		update_option("permalink_structure", "/%postname%/"); global $wp_rewrite; $wp_rewrite->init(); flush_rewrite_rules();
 		ok(wp_insert_user(["user_login" => "someone", "user_email" => "someone@example.com", "user_pass" => "` + fakePassword + `"]));
@@ -63,6 +68,14 @@ END
 			wp_update_attachment_metadata($id, wp_generate_attachment_metadata($id, $made["file"]));`, name))
 	}
 	l.sh("", "rm", "upload")
+	// A club that mostly uploads minutes. WordPress makes previews of a PDF, and a plugin
+	// other formats of an image; only their names tell what they belong to.
+	php(`foreach (range("a", "l") as $x) {
+			$made = ok(wp_upload_bits("minutes-$x.pdf", null, file_get_contents("/tmp/upload")));
+			ok(wp_insert_attachment(["post_title" => "file", "post_mime_type" => "application/pdf", "post_status" => "inherit"], $made["file"], 0, true));
+			$dir = dirname($made["file"]);
+			foreach (["-pdf", "-pdf-212x300", "-300x225-jpg"] as $more) ok(copy(glob("$dir/bread*-150x150.jpg")[0], "$dir/minutes-$x$more.jpg"));
+		}`)
 	if got := sql("SELECT count(*) FROM blog_postmeta WHERE meta_value LIKE '%medium%' AND meta_value LIKE '%\"filesize\"%'"); got != "1" {
 		l.Fatalf("%s images have smaller copies, want 1", got)
 	}
@@ -88,10 +101,20 @@ END
 	variant("cache-server.sql", noNotes+longAgo)
 	variant("cache-server-stale.sql", noNotes+longAgo+oldPlan)
 	variant("plugin-deleted.sql", `UPDATE blog_options SET option_value = 'a:2:{i:0;s:17:"teapot/teapot.php";i:1;s:19:"hello-old/hello.php";}' WHERE option_name = 'active_plugins'`)
+	variant("links.sql", `UPDATE blog_options SET option_value = 'a:1:{i:0;s:15:"links/links.php";}' WHERE option_name = 'active_plugins'`)
+	variant("soap.sql", `UPDATE blog_options SET option_value = 'a:1:{i:0;s:13:"soap/soap.php";}' WHERE option_name = 'active_plugins'`)
 	variant("no-administrator.sql", "TRUNCATE blog_usermeta")
 	variant("upload-path.sql", "UPDATE blog_options SET option_value = 'files' WHERE option_name = 'upload_path'")
 	// The tables have hardly changed since, and an older WordPress refuses newer ones.
 	variant("older-php.sql", "UPDATE blog_options SET option_value = '53496' WHERE option_name = 'db_version'")
+	// Makes it a network of sites, as "Network Setup" does.
+	php(`require_once ABSPATH . "wp-admin/includes/upgrade.php"; require_once ABSPATH . "wp-admin/includes/network.php";
+		foreach ($wpdb->tables("ms_global") as $short => $name) $wpdb->$short = $name;
+		install_network();
+		populate_network(1, "blog.example.com", "boss@example.com", "Net", "/", false);
+		$wpdb->query("DELETE FROM blog_sitemeta WHERE meta_key = 'active_sitewide_plugins'");
+		ok($wpdb->insert("blog_sitemeta", ["site_id" => 1, "meta_key" => "active_sitewide_plugins", "meta_value" => serialize(["bell/bell.php" => time()])]));`)
+	dump("dumps/network.sql", "livedb")
 	sql(`CREATE TABLE keep AS SELECT * FROM blog_posts; UPDATE blog_posts SET post_status = 'draft'`)
 	dump("dumps/no-posts.sql", "livedb")
 	sql("DROP TABLE blog_posts; RENAME TABLE keep TO blog_posts; " + longAgo + oldPlan + `
@@ -109,6 +132,7 @@ END
 		echo "php_value auto_prepend_file /var/www/html/firewall.php" >> .htaccess
 		grep -q postname .htaccess || grep -q RewriteRule .htaccess
 		echo 'Header always set X-Frame-Options "SAMEORIGIN"' >> .htaccess
+		printf 'AuthType Basic\nAuthName Members\nAuthUserFile /home/live/.htpasswd\nRequire valid-user\n' >> .htaccess
 		# A sound file that was written without going back to note its length.
 		{ printf 'RIFF\377\377\377\377WAVEfmt \020\0\0\0\001\0\001\0\100\037\0\0\200\076\0\0\002\0\020\0data\377\377\377\377'; head -c 20000 /dev/urandom; } > wp-content/uploads/talk.wav
 		sed -i "s/^<?php/&\ndefine('WP_CACHE', true);\ndefine('MYSQL_CLIENT_FLAGS', MYSQLI_CLIENT_SSL);/" wp-config.php
@@ -154,6 +178,11 @@ RewriteRule . /blog/index.php [L]
 END`)
 	broken("address-in-settings", `sed -i "s/^<?php/&\ndefine('WP_HOME', 'https:\/\/www.example.com:8443');\ndefine('WP_SITEURL', WP_HOME);/" ../../wp-config.php; grep -q 8443 ../../wp-config.php`)
 	broken("https-forced", `printf 'RewriteEngine On\nRewriteCond %%{HTTPS} off\nRewriteRule ^(.*)$ https://%%{HTTP_HOST}%%{REQUEST_URI} [L,R=301]\n' | cat - ../../.htaccess > ../../new; mv ../../new ../../.htaccess`)
+	broken("nginx", "rm ../../.htaccess")
+	const network = `sed -i "s/^<?php/&\ndefine('MULTISITE', true); define('SUBDOMAIN_INSTALL', false); define('DOMAIN_CURRENT_SITE', 'blog.example.com'); define('PATH_CURRENT_SITE', '\/'); define('SITE_ID_CURRENT_SITE', 1); define('BLOG_ID_CURRENT_SITE', 1);/" ../../wp-config.php; grep -q MULTISITE ../../wp-config.php; `
+	broken("network", network)
+	broken("network-plugin-lost", network+"rm -r ../plugins/bell")
+	broken("plugin-file-lost", "rm ../plugins/teapot/kettle.php")
 	broken("unknown-module", "echo PagespeedEnabled on >> ../../.htaccess")
 	broken("upload-path", "mv ../uploads ../../files")
 	broken("theme-damaged", "echo '<?php }' > ../themes/mine/index.php")
@@ -169,16 +198,22 @@ END`)
 		maps.Copy(vars, more)
 		l.drill(drill{name: name, tag: tag, recipe: "wordpress", want: want, says: says, vars: vars})
 	}
-	run("healthy", "healthy", model.Pass, "good.sql", "Every upload", "All 3 files")
+	run("healthy", "healthy", model.Pass, "good.sql", "Every upload", "All 15 files")
 	run("program-left-out", "program-left-out", model.Pass, "good.sql", "Visitors see the site")
 	run("one-image-shrunk-by-a-plugin", "one-image-shrunk-by-a-plugin", model.Pass, "good.sql", "Every upload")
 	run("subfolder", "subfolder", model.Pass, "subfolder.sql", "Visitors see the site")
 	run("address-in-settings", "address-in-settings", model.Pass, "other-address.sql", "Visitors see the site")
 	run("https-forced", "https-forced", model.Pass, "good.sql", "Visitors see the site")
+	run("nginx", "nginx", model.Pass, "good.sql", "Visitors see the site")
+	run("newest-page-elsewhere", "healthy", model.Pass, "links.sql", "Visitors see the site")
+	run("php-extension-missing", "healthy", model.Error, "soap.sql", "could not be tested", "SoapClient")
+	run("plugin-file-lost", "plugin-file-lost", model.Fail, "good.sql", "Visitors see the site", "HTTP status 500")
+	run("network", "network", model.Pass, "network.sql", "all active plugins")
+	run("network-plugin-lost", "network-plugin-lost", model.Fail, "network.sql", "all active plugins", "bell/bell.php is missing")
 	run("cache-server", "healthy", model.Pass, "cache-server.sql", "site was in use")
 	run("cache-server-stale", "healthy", model.Fail, "cache-server-stale.sql", "site was in use", "60 days")
 	with("older-php", "program-left-out", model.Pass, "older-php.sql", map[string]string{"version": "6.1.1-php7.4"})
-	with("upload-path", "upload-path", model.Pass, "upload-path.sql", map[string]string{"uploads": "files"}, "All 3 files")
+	with("upload-path", "upload-path", model.Pass, "upload-path.sql", map[string]string{"uploads": "files"}, "All 15 files")
 	run("plugin-deleted", "healthy", model.Fail, "plugin-deleted.sql", "all active plugins", "hello-old/hello.php is missing")
 	with("plugin-deleted-long-ago", "healthy", model.Pass, "plugin-deleted.sql", map[string]string{"max_plugins_missing": "1"})
 	run("unknown-module", "unknown-module", model.Error, "good.sql", "could not be tested", "PagespeedEnabled")
@@ -191,7 +226,7 @@ END`)
 	run("themes-left-out", "themes-left-out", model.Fail, "good.sql", "theme and all active plugins", "themes/mine/style.css is missing")
 	run("plugins-left-out", "plugins-left-out", model.Fail, "good.sql", "theme and all active plugins", "plugins/teapot/teapot.php is missing")
 	run("theme-damaged", "theme-damaged", model.Fail, "good.sql", "Visitors see the site", "HTTP status 500")
-	run("one-image-lost", "one-image-lost", model.Fail, "good.sql", "Every upload", "1 of 3 files", "missing", ".jpg")
+	run("one-image-lost", "one-image-lost", model.Fail, "good.sql", "Every upload", "1 of 15 files", "missing", ".jpg")
 	run("one-image-cut-off", "one-image-cut-off", model.Fail, "good.sql", "is cut off", ".jpg")
 	run("one-image-scrambled", "one-image-scrambled", model.Fail, "good.sql", "cut off or scrambled", ".jpg")
 	run("small-images-lost", "small-images-lost", model.Fail, "good.sql", "other sizes of every image", ".jpg")

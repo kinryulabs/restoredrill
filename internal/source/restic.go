@@ -308,13 +308,13 @@ func (r *restic) Latest(ctx context.Context) (model.Snapshot, error) {
 	for _, s := range all {
 		if s.ID != "" && oldEnough(s.Time, r.spec.OlderThan.D()) && (newest.ID == "" || s.Time.After(newest.Time)) {
 			newest = s.Snapshot
+			newest.Paths = s.Paths
 		}
 	}
-	if r.spec.OneJob {
-		return newest, nil // and none is ErrNoSnapshot below
-	}
-	if err := oneJob(all, len(r.spec.Tags) > 0); err != nil {
-		return model.Snapshot{}, err
+	if !r.spec.OneJob {
+		if err := oneJob(all, len(r.spec.Tags) > 0); err != nil {
+			return model.Snapshot{}, err
+		}
 	}
 	if newest.ID == "" && r.spec.OlderThan > 0 && len(all) > 0 {
 		return model.Snapshot{}, explain(ErrNoSnapshot, "the repository has no snapshot as old as older_than asks for")
@@ -401,7 +401,7 @@ func (r *restic) Size(ctx context.Context, s model.Snapshot) (int64, error) {
 	if len(r.spec.Include) > 0 {
 		// stats cannot count part of a snapshot. A dry run can, from restic 0.17 on.
 		// Its target is never created.
-		args := append([]string{"--dry-run", "--json", "--target=" + filepath.Join(os.TempDir(), "undisaster-dry-run")}, includes(r.spec.Include)...)
+		args := append([]string{"--dry-run", "--json", "--target=" + filepath.Join(os.TempDir(), "undisaster-dry-run")}, includes(r.include(s))...)
 		out, err := r.run(ctx, "restore", append(args, s.ID)...)
 		if ctx.Err() != nil {
 			return 0, ctx.Err()
@@ -448,7 +448,40 @@ func includes(paths []string) []string {
 }
 
 func (r *restic) Restore(ctx context.Context, s model.Snapshot, dest string) error {
-	return r.restore(ctx, s, dest, r.spec.Include)
+	return r.restore(ctx, s, dest, r.include(s))
+}
+
+// include returns the folders to restore. Those of one_job can have a * where the folder
+// has another name in every backup; the snapshot knows which it was.
+func (r *restic) include(s model.Snapshot) []string {
+	if !r.spec.OneJob {
+		return r.spec.Include
+	}
+	var out []string
+	for _, inc := range r.spec.Include {
+		if strings.Contains(inc, "*") {
+			for _, p := range s.Paths {
+				if real, ok := follow(inc, p); ok {
+					inc = real
+					break
+				}
+			}
+		}
+		out = append(out, inc)
+	}
+	return out
+}
+
+// follow puts the names in the folder p in place of the wildcards in pattern.
+func follow(pattern, p string) (string, bool) {
+	want, have := strings.Split(path.Clean(pattern), "/"), strings.Split(path.Clean(p), "/")
+	for i := range min(len(want), len(have)) {
+		if ok, err := path.Match(strings.NewReplacer(`\`, `\\`, "?", `\?`, "[", `\[`).Replace(want[i]), have[i]); err != nil || !ok {
+			return "", false
+		}
+		want[i] = have[i]
+	}
+	return strings.Join(want, "/"), true
 }
 
 func (r *restic) restore(ctx context.Context, s model.Snapshot, dest string, include []string) error {

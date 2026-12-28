@@ -570,6 +570,7 @@ func TestExec(t *testing.T) {
 		{"command says no", fmt.Errorf("podman: %w", exitError(1)), false, model.Fail},
 		{"engine failure", exitError(125), false, model.Error},
 		{"not executable", exitError(126), false, model.Error},
+		{"killed", exitError(137), false, model.Error},
 		{"no such command", exitError(127), false, model.Error},
 		{"client killed", exitError(-1), false, model.Error},
 		{"unknown error", errors.New("socket gone"), false, model.Error},

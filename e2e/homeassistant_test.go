@@ -149,6 +149,9 @@ END`)
 		sed -i 's/"server_port": 8123/"server_port": 8443, "server_host": ["192.0.2.10"], "ssl_certificate": "\/ssl\/live.pem", "ssl_key": "\/ssl\/live.key"/' .storage/http
 		grep -q live.pem .storage/http
 		sed -i '/^http:/,/threshold/d' configuration.yaml
+		mkdir packages
+		printf 'homeassistant:\n  packages: !include_dir_named packages\n' >> configuration.yaml
+		printf 'http:\n  ssl_certificate: /ssl/live.pem\n  ssl_key: /ssl/live.key\n' > packages/net.yaml
 		printf '"http" :\n  ssl_certificate: /ssl/live.pem\n  ssl_key: /ssl/live.key' >> configuration.yaml
 		# A device that was found and never wanted, by an integration that is gone; an old
 		# account whose name was typed with a capital; what a power cut leaves behind.

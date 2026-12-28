@@ -146,7 +146,7 @@ Checks the same as `forgejo`, and also that Gitea lists the repositories for an 
 - For the default SQLite database and the normal image only, not the rootless one, whose folders are laid out differently.
 - Stopping Gitea during the backup is safest. If you copy the folder while it runs, include `gitea.db-wal` or `gitea.db-journal` when there is one: changes are in there. For a backup made while people push, raise `max_branches_off` a little.
 - If the drill reports branches that disagree although nobody pushed, run "Sync missed branches from git data to databases" under *Site administration*. If it reports a repository that is not in the database, look for it there under "Unadopted Repositories", and adopt or delete it.
-- Without `SECRET_KEY`, nobody with a second factor can log in, and stored passwords of mirrors are lost. If you give it to Gitea in the environment and `app.ini` has no line for it, keep it safe yourself and set `secret_key_elsewhere` to `"yes"`. A line without a value is fine: that is how the image sets Gitea up without the web page.
+- Without `SECRET_KEY`, nobody with a second factor can log in, and stored passwords of mirrors are lost. If you give it to Gitea in the environment or, with `SECRET_KEY_URI`, in a file outside the data folder, keep it safe yourself and set `secret_key_elsewhere` to `"yes"`. A line without a value is fine: that is how the image sets Gitea up without the web page.
 - `git fsck` reads every object. With many large repositories, raise `timeout` in the drill.
 - Not checked: avatars, the files and logs of Actions, and storage moved elsewhere in `app.ini`, such as S3. For attachments, LFS files or packages kept elsewhere the check fails.
 
@@ -221,14 +221,16 @@ Checks that the dump loads, is recent and holds accounts, an administrator and p
 
 - `html` can be the whole folder, or only `wp-config.php`, `.htaccess` and `wp-content`. Program files that are missing come from the image.
 - `wp-config.php` is not edited. The drill defines its own database in a file that PHP runs first. It also deletes `object-cache.php` and `advanced-cache.php` from the throwaway copy: they need a cache server, or answer with saved pages.
-- The site is asked for under its own address, with `https` if that has it. A `.htaccess` that uses an Apache module the image does not know gives an error.
+- The site is asked for under its own address, with `https` if that has it. A password in `.htaccess` is lifted. It is an error, and not a failure, if the site needs an Apache module or a PHP extension that the image does not have, or more than 512 MB of memory.
+- A site served by nginx has no `.htaccess`, so the drill uses WordPress's own when there is none, and does not report a lost one.
+- If the newest page only leads to another site, that counts as an answer.
 - The two examples of a new site, "Hello world!" and "Sample Page", only count as pages once somebody has edited them.
 - `used_within` looks at the last time WordPress checked for updates, which visits set off twice a day, and at the last post or comment. With a cache server such as Redis it goes by WordPress's list of planned tasks.
-- If more than half of the images and documents in the uploads folder are not in the database, the drill fails, as the dump is then of another site. If other programs put files there, raise `max_unknown`.
+- If the database does not know most of the images and documents in the uploads folders of each month, like `2026/12`, the drill fails, as the dump is then of another site. It takes at least ten such files. If other programs put files there, raise `max_unknown`.
 - If it reports a plugin whose files somebody deleted by hand on the live server, open the *Plugins* page there, which drops it from the list, or raise `max_plugins_missing`.
 - If the drill reports files that are also missing or broken on the live server, raise `max_missing` or `max_cut_off`.
 - Plugins that shrink images do not tell WordPress the new size. So a cut-off image or PDF is recognised by its missing end, and only other files by their size.
-- Not checked: the tables and files of single plugins, the other sites of a multisite network, and a `wp-content` moved with `WP_CONTENT_DIR`. If the option `upload_path`, as on some old sites, or the constant `UPLOADS` names another folder for uploads, set `uploads`. If uploads are kept elsewhere, such as in S3, the check fails.
+- Not checked: must-use plugins (`mu-plugins`), of which the database has no list; the tables and files of single plugins, the other sites of a multisite network, and a `wp-content` moved with `WP_CONTENT_DIR`. If the option `upload_path`, as on some old sites, or the constant `UPLOADS` names another folder for uploads, set `uploads`. If uploads are kept elsewhere, such as in S3, the check fails.
 
 ### jellyfin
 
@@ -270,7 +272,7 @@ Checks that the history is undamaged and recent; that the files in `.storage` wi
 - An automation counts as lost if it last worked according to the history, and is gone after the restore. If your history leaves out automations, this is not noticed.
 - A missing integration that is only set up in `configuration.yaml` is noticed if one of its entities still worked when the backup was made.
 - If it reports an integration that you deleted from `custom_components` long ago, remove its entry on the live server, or raise `max_missing`.
-- The live server's port, address and certificate, under `http`, are taken out of the throwaway copy.
+- The live server's port, address and certificate, under `http`, are taken out of the throwaway copy, also in packages and included files.
 - Not checked: folders outside `/config`, such as `/media` and `/ssl`, and add-ons, which only exist in Home Assistant OS.
 
 ### mongodb
@@ -479,7 +481,7 @@ Every check has a `type` and a `name`. Write the name as a claim that somebody w
 | `sql` | `query` finds something in the database of `service`, which needs a `load` section | `min`, `newest` |
 | `files_match` | every file the database lists is in the backup | see below |
 | `http` | the app answers | `http` with `url`; `status`, 200 if left out; `contains`, a text the page must hold; `headers` |
-| `exec` | `command`, a list, succeeds inside `service` | `show: true` puts the first three lines it prints into the result when it fails. Results are stored and sent out, so print names only, never contents. Exit status 126 means that nothing could be tested, which is an `ERROR` |
+| `exec` | `command`, a list, succeeds inside `service` | `show: true` puts the first three lines it prints into the result when it fails. Results are stored and sent out, so print names only, never contents. Exit status 126 means that nothing could be tested, and 137 that the command was killed; both are an `ERROR` |
 
 For `sqlite` and `sql`, the query returns one row with one column. With `min` it must be at least that number. With `newest` it must be a time, at most this long before the backup. Return it in UTC with a time zone, or as seconds since 1970; without a zone, a borderline result is an error.
 

@@ -230,8 +230,9 @@ type Check struct {
 
 // Snapshot identifies what was restored.
 type Snapshot struct {
-	ID   string    `json:"id"`
-	Time time.Time `json:"time"`
+	ID    string    `json:"id"`
+	Time  time.Time `json:"time"`
+	Paths []string  `json:"-"` // that were backed up; restic only
 	// Named is the date in the name, if Time comes from it and not from the file, whose own
 	// time is then the later FileTime.
 	Named    time.Time `json:"-"`
