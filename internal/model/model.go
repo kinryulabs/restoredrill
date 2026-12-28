@@ -83,6 +83,21 @@ type Notify struct {
 	Webhook string   `yaml:"webhook"` // POST JSON
 	Ntfy    string   `yaml:"ntfy"`    // POST plain text to an ntfy topic URL
 	Command []string `yaml:"command"` // JSON on stdin
+	Discord string   `yaml:"discord"` // address of a webhook
+	Slack   string   `yaml:"slack"`   // address of an incoming webhook
+	// Telegram is the chat; the bot's token is in TokenFile.
+	Telegram string `yaml:"telegram"`
+	Gotify   string `yaml:"gotify"` // address of the server
+	// TokenFile holds the token for telegram, gotify or ntfy, or the last part of the
+	// address for discord or slack. It is read for every message.
+	TokenFile string `yaml:"token_file"`
+
+	Email        string `yaml:"email"` // recipients, separated by commas
+	From         string `yaml:"from"`  // filled by config: User if left out
+	SMTP         string `yaml:"smtp"`  // host:port; TLS from the start on 465, STARTTLS elsewhere
+	User         string `yaml:"user"`
+	PasswordFile string `yaml:"password_file"`
+
 	// Ping is called after every complete run, so that a monitor such as healthchecks.io
 	// can raise the alarm when undisaster itself has stopped running.
 	Ping string `yaml:"ping"`

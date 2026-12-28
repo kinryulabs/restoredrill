@@ -19,6 +19,8 @@ checks, record the result, delete everything.
    and neither must anything a file format can name, such as SQLite's super-journal.
 6. Secrets never appear in output, history, notifications or the process arguments
    undisaster itself builds. What a recipe puts in `command` or `setup` is visible there.
+7. File names come from the backup. In a message they must not mention people, add formatting
+   or make a link, and an error about a message must not name its address.
 
 ## Packages
 
@@ -31,6 +33,6 @@ checks, record the result, delete everything.
 | `check` | the check types, and safe path lookup in the restored tree |
 | `drill` | runs one drill from start to clean-up |
 | `report` | terminal, JSON, HTML, history, overdue |
-| `notify` | webhook, ntfy, command, ping |
+| `notify` | ntfy, Discord, Slack, Telegram, Gotify, email, webhook, command, ping |
 
 Exit status: 0 all passed, 1 a backup failed or is overdue, 2 a drill could not be carried out.

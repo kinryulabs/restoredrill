@@ -117,52 +117,61 @@ func TestLoadErrors(t *testing.T) {
 		yaml string
 		want []string
 	}{
-		"empty":           {"", []string{"file is empty"}},
-		"comment only":    {"# hi\n", []string{"file is empty"}},
-		"null document":   {"---\n", []string{"name: value"}},
-		"not a mapping":   {"- a\n", []string{"line 1", "name: value"}},
-		"bad syntax":      {"drills:\n  - name: a\n bad\n", []string{"line", "not valid YAML"}},
-		"unquoted var":    {"a: {b: ${c}}\n", []string{"needs quotes"}},
-		"two documents":   {drill(src) + "---\na: 1\n", []string{"only one document"}},
-		"unknown key":     {"drills:\n  - name: a\n    recipee: tiny\n", []string{"line 3", `"recipee"`, `Did you mean "recipe"`}},
-		"far unknown key": {"zzzzzz: 1\n", []string{"line 1", "allowed here are", "state_dir"}},
-		"duplicate key":   {"engine: podman\nengine: docker\n", []string{"line 2", "set twice", "line 1"}},
-		"alias":           {"state_dir: &x /a\nwork_dir: *x\n", []string{"line 2", "aliases"}},
-		"bad duration":    {drill("every: weekly, " + src), []string{"line 2", "every", "7d", `"weekly"`}},
-		"bare number":     {drill("every: 7, " + src), []string{"every", "7d"}},
-		"list for text":   {"state_dir: [a]\n", []string{"state_dir", "single piece of text"}},
-		"text for list":   {drill("source: {type: dir, path: /b, include: x}, recipe: tiny"), []string{"include must be a list"}},
-		"empty item":      {drill("source: {type: dir, path: /b, include: [~]}, recipe: tiny"), []string{"include has an empty item"}},
-		"text for group":  {drill("source: /b, recipe: tiny"), []string{"source must be a group"}},
-		"no drills":       {"engine: podman\n", []string{"no drills"}},
-		"engine":          {"engine: lxc\n" + drill(src), []string{"podman or docker", "lxc"}},
-		"no max_age":      {"drills: [{name: a, " + src + "}]\n", []string{`drill "a"`, "needs max_age", "max_age: 2d"}},
-		"zero max_age":    {"drills: [{name: a, max_age: 0, " + src + "}]\n", []string{"needs max_age"}},
-		"no name":         {"drills: [{" + src + "}]\n", []string{"drill number 1", "name"}},
-		"bad name":        {"drills: [{name: My App, " + src + "}]\n", []string{"small letters"}},
-		"same name":       {"drills: [{name: a, " + src + "}, {name: a, " + src + "}]\n", []string{"two drills"}},
-		"no source type":  {drill("source: {path: /b}, recipe: tiny"), []string{"it needs a type"}},
-		"bad source type": {drill("source: {type: borg}, recipe: tiny"), []string{"borg"}},
-		"dir no path":     {drill("source: {type: dir}, recipe: tiny"), []string{"needs path"}},
-		"dir with repo":   {drill("source: {type: dir, path: /b, repo: /r}, recipe: tiny"), []string{"only for type restic"}},
-		"dir include up":  {drill("source: {type: dir, path: /b, include: [../x]}, recipe: tiny"), []string{"inside the backup folder"}},
-		"restic empty":    {drill("source: {type: restic}, recipe: tiny"), []string{"needs repo", "password_file"}},
-		"restic url":      {drill("source: {type: restic, repo: 'https://h/r', password_file: p}, recipe: tiny"), []string{"rest:"}},
-		"repo typo":       {drill("source: {type: restic, repo: 'Rest:https://h/r', password_file: p}, recipe: tiny"), []string{"rest:"}},
-		"restic include":  {drill("source: {type: restic, repo: /r, password_file: p, include: [data]}, recipe: tiny"), []string{"full paths"}},
-		"restic path":     {drill("source: {type: restic, repo: /r, password_file: p, path: data}, recipe: tiny"), []string{"full path"}},
-		"other home":      {drill("source: {type: dir, path: ~bob/x}, recipe: tiny"), []string{"only ~/"}},
-		"no recipe":       {drill("source: {type: dir, path: /b}"), []string{"no recipe"}},
-		"missing recipe":  {drill("source: {type: dir, path: /b}, recipe: nope"), []string{`"nope"`, "tiny", "./nope.yaml"}},
-		"recipe var":      {drill(src + ", vars: {x: 1}"), []string{`"x"`, "no vars"}},
-		"work in backup":  {"work_dir: /b/w\n" + drill(src), []string{"inside the backup"}},
-		"backup in work":  {"work_dir: /\nstate_dir: /s\n" + drill(src), []string{"where things get deleted"}},
-		"state in repo":   {"state_dir: /r/s\nwork_dir: /w\n" + drill("source: {type: restic, repo: /r, password_file: p}, recipe: tiny"), []string{"state_dir", "inside the backup"}},
-		"notify none":     {drill(src) + "notify: [{on: always}]\n", []string{"notify number 1", "exactly one"}},
-		"notify two":      {drill(src) + "notify: [{ntfy: 'https://h/t', command: [x]}]\n", []string{"exactly one", "has 2"}},
-		"notify on":       {drill(src) + "notify: [{on: never, command: [x]}]\n", []string{"failure or always"}},
-		"notify command":  {drill(src) + "notify: [{command: []}]\n", []string{"needs a command"}},
-		"several at once": {"engine: lxc\ndrills: [{name: a}]\n", []string{"engine", "it needs a type", "no recipe"}},
+		"empty":            {"", []string{"file is empty"}},
+		"comment only":     {"# hi\n", []string{"file is empty"}},
+		"null document":    {"---\n", []string{"name: value"}},
+		"not a mapping":    {"- a\n", []string{"line 1", "name: value"}},
+		"bad syntax":       {"drills:\n  - name: a\n bad\n", []string{"line", "not valid YAML"}},
+		"unquoted var":     {"a: {b: ${c}}\n", []string{"needs quotes"}},
+		"two documents":    {drill(src) + "---\na: 1\n", []string{"only one document"}},
+		"unknown key":      {"drills:\n  - name: a\n    recipee: tiny\n", []string{"line 3", `"recipee"`, `Did you mean "recipe"`}},
+		"far unknown key":  {"zzzzzz: 1\n", []string{"line 1", "allowed here are", "state_dir"}},
+		"duplicate key":    {"engine: podman\nengine: docker\n", []string{"line 2", "set twice", "line 1"}},
+		"alias":            {"state_dir: &x /a\nwork_dir: *x\n", []string{"line 2", "aliases"}},
+		"bad duration":     {drill("every: weekly, " + src), []string{"line 2", "every", "7d", `"weekly"`}},
+		"bare number":      {drill("every: 7, " + src), []string{"every", "7d"}},
+		"list for text":    {"state_dir: [a]\n", []string{"state_dir", "single piece of text"}},
+		"text for list":    {drill("source: {type: dir, path: /b, include: x}, recipe: tiny"), []string{"include must be a list"}},
+		"empty item":       {drill("source: {type: dir, path: /b, include: [~]}, recipe: tiny"), []string{"include has an empty item"}},
+		"text for group":   {drill("source: /b, recipe: tiny"), []string{"source must be a group"}},
+		"no drills":        {"engine: podman\n", []string{"no drills"}},
+		"engine":           {"engine: lxc\n" + drill(src), []string{"podman or docker", "lxc"}},
+		"no max_age":       {"drills: [{name: a, " + src + "}]\n", []string{`drill "a"`, "needs max_age", "max_age: 2d"}},
+		"zero max_age":     {"drills: [{name: a, max_age: 0, " + src + "}]\n", []string{"needs max_age"}},
+		"no name":          {"drills: [{" + src + "}]\n", []string{"drill number 1", "name"}},
+		"bad name":         {"drills: [{name: My App, " + src + "}]\n", []string{"small letters"}},
+		"same name":        {"drills: [{name: a, " + src + "}, {name: a, " + src + "}]\n", []string{"two drills"}},
+		"no source type":   {drill("source: {path: /b}, recipe: tiny"), []string{"it needs a type"}},
+		"bad source type":  {drill("source: {type: borg}, recipe: tiny"), []string{"borg"}},
+		"dir no path":      {drill("source: {type: dir}, recipe: tiny"), []string{"needs path"}},
+		"dir with repo":    {drill("source: {type: dir, path: /b, repo: /r}, recipe: tiny"), []string{"only for type restic"}},
+		"dir include up":   {drill("source: {type: dir, path: /b, include: [../x]}, recipe: tiny"), []string{"inside the backup folder"}},
+		"restic empty":     {drill("source: {type: restic}, recipe: tiny"), []string{"needs repo", "password_file"}},
+		"restic url":       {drill("source: {type: restic, repo: 'https://h/r', password_file: p}, recipe: tiny"), []string{"rest:"}},
+		"repo typo":        {drill("source: {type: restic, repo: 'Rest:https://h/r', password_file: p}, recipe: tiny"), []string{"rest:"}},
+		"restic include":   {drill("source: {type: restic, repo: /r, password_file: p, include: [data]}, recipe: tiny"), []string{"full paths"}},
+		"restic path":      {drill("source: {type: restic, repo: /r, password_file: p, path: data}, recipe: tiny"), []string{"full path"}},
+		"other home":       {drill("source: {type: dir, path: ~bob/x}, recipe: tiny"), []string{"only ~/"}},
+		"no recipe":        {drill("source: {type: dir, path: /b}"), []string{"no recipe"}},
+		"missing recipe":   {drill("source: {type: dir, path: /b}, recipe: nope"), []string{`"nope"`, "tiny", "./nope.yaml"}},
+		"recipe var":       {drill(src + ", vars: {x: 1}"), []string{`"x"`, "no vars"}},
+		"work in backup":   {"work_dir: /b/w\n" + drill(src), []string{"inside the backup"}},
+		"backup in work":   {"work_dir: /\nstate_dir: /s\n" + drill(src), []string{"where things get deleted"}},
+		"state in repo":    {"state_dir: /r/s\nwork_dir: /w\n" + drill("source: {type: restic, repo: /r, password_file: p}, recipe: tiny"), []string{"state_dir", "inside the backup"}},
+		"notify none":      {drill(src) + "notify: [{on: always}]\n", []string{"notify number 1", "exactly one"}},
+		"notify two":       {drill(src) + "notify: [{ntfy: 'https://h/t', command: [x]}]\n", []string{"exactly one", "has 2"}},
+		"notify on":        {drill(src) + "notify: [{on: never, command: [x]}]\n", []string{"failure or always"}},
+		"notify command":   {drill(src) + "notify: [{command: []}]\n", []string{"needs a command"}},
+		"notify no token":  {drill(src) + "notify: [{telegram: 5}, {gotify: 'https://h'}]\n", []string{"number 1: it needs token_file", "number 2: it needs token_file"}},
+		"notify token":     {drill(src) + "notify: [{webhook: 'https://h', token_file: t}]\n", []string{"token_file is only for"}},
+		"notify chat":      {drill(src) + "notify: [{telegram: my chat, token_file: t}]\n", []string{"number of a chat"}},
+		"notify not mail":  {drill(src) + "notify: [{ntfy: 'https://h/t', user: u}]\n", []string{"only for email"}},
+		"notify no smtp":   {drill(src) + "notify: [{email: me@example.org, from: a@example.org}]\n", []string{"it needs smtp"}},
+		"notify smtp url":  {drill(src) + "notify: [{email: me@example.org, from: a@example.org, smtp: 'smtps://h:465'}]\n", []string{"it needs smtp"}},
+		"notify password":  {drill(src) + "notify: [{email: me@example.org, smtp: 'h:587', user: a@example.org}]\n", []string{"go together"}},
+		"notify no from":   {drill(src) + "notify: [{email: me@example.org, smtp: 'h:587', user: a, password_file: p}]\n", []string{"it needs from"}},
+		"notify addresses": {drill(src) + "notify: [{email: me, smtp: 'h:587', from: you}]\n", []string{"email must be", "from must be"}},
+		"several at once":  {"engine: lxc\ndrills: [{name: a}]\n", []string{"engine", "it needs a type", "no recipe"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := Load(write(t, t.TempDir(), "c.yaml", tc.yaml))
@@ -179,6 +188,39 @@ func TestNotifyAddressIsNotRepeated(t *testing.T) {
 	wantErr(t, err, "webhook", "https://")
 	if strings.Contains(err.Error(), "s3cret") {
 		t.Errorf("address leaked: %v", err)
+	}
+}
+
+func TestNotifyTargets(t *testing.T) {
+	useBuiltins(t, map[string]string{"tiny.yaml": tiny})
+	dir := t.TempDir()
+	c, err := Load(write(t, dir, "c.yaml", `
+drills: [{name: a, max_age: 2d, source: {type: dir, path: /b}, recipe: tiny}]
+notify:
+  - {telegram: -1001234567890, token_file: tg}
+  - {telegram: "@channel", token_file: /etc/tg}
+  - {gotify: "https://gotify.example.org", token_file: g}
+  - {discord: "https://discord.example.org/api/webhooks/1/x"}
+  - {slack: "https://slack.example.org/services/T/B", token_file: s}
+  - {ntfy: "https://ntfy.example.org/t", token_file: n}
+  - {email: "a@example.org, b@example.org", smtp: "mail.example.org:587", user: u@example.org, password_file: p}
+  - {email: a@example.org, from: "Backups <b@example.org>", smtp: "localhost:25"}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := c.Notify
+	for _, tc := range [][2]string{
+		{n[0].Telegram, "-1001234567890"},
+		{n[0].TokenFile, dir + "/tg"},
+		{n[1].TokenFile, "/etc/tg"},
+		{n[6].PasswordFile, dir + "/p"},
+		{n[6].From, "u@example.org"},
+		{n[7].From, "Backups <b@example.org>"},
+	} {
+		if tc[0] != tc[1] {
+			t.Errorf("got %q, want %q", tc[0], tc[1])
+		}
 	}
 }
 

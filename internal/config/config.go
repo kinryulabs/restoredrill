@@ -4,6 +4,8 @@ package config
 import (
 	"errors"
 	"fmt"
+	"net"
+	"net/mail"
 	"net/url"
 	"os"
 	"path"
@@ -296,7 +298,7 @@ func validateNotify(p *problems, where string, n *model.Notify, base string) {
 	}
 	count := 0
 	// The addresses often hold a secret, so messages do not repeat them.
-	for _, dest := range [][2]string{{"webhook", n.Webhook}, {"ntfy", n.Ntfy}, {"ping", n.Ping}} {
+	for _, dest := range [][2]string{{"webhook", n.Webhook}, {"ntfy", n.Ntfy}, {"ping", n.Ping}, {"discord", n.Discord}, {"slack", n.Slack}, {"gotify", n.Gotify}} {
 		name, u := dest[0], dest[1]
 		if u == "" {
 			continue
@@ -313,7 +315,50 @@ func validateNotify(p *problems, where string, n *model.Notify, base string) {
 			fix(p, where+": command", &n.Command[0], base)
 		}
 	}
+	if n.Telegram != "" {
+		count++
+		if !telegramChat.MatchString(n.Telegram) {
+			p.add("%s: telegram must be the number of a chat, such as 123456789, or the @name of a channel", where)
+		}
+	}
+	if n.Email != "" {
+		count++
+		validateEmail(p, where, n)
+	} else if n.From != "" || n.SMTP != "" || n.User != "" || n.PasswordFile != "" {
+		p.add("%s: from, smtp, user and password_file are only for email. Remove them, or set email to who should get the mail", where)
+	}
+	switch {
+	case n.TokenFile == "" && (n.Telegram != "" || n.Gotify != ""):
+		p.add("%s: it needs token_file, a file that holds the token", where)
+	case n.TokenFile != "" && n.Telegram == "" && n.Gotify == "" && n.Ntfy == "" && n.Discord == "" && n.Slack == "":
+		p.add("%s: token_file is only for telegram, gotify, ntfy, discord and slack. Remove it", where)
+	}
+	fix(p, where+": token_file", &n.TokenFile, base)
+	fix(p, where+": password_file", &n.PasswordFile, base)
 	if count != 1 {
-		p.add("%s: it needs exactly one of webhook, ntfy, command or ping, but has %d. Use a separate entry for each", where, count)
+		p.add("%s: it needs exactly one of ntfy, discord, slack, telegram, gotify, email, webhook, command or ping, but has %d. Use a separate entry for each", where, count)
+	}
+}
+
+var telegramChat = regexp.MustCompile(`^(-?[0-9]+|@[A-Za-z0-9_]+)$`)
+
+func validateEmail(p *problems, where string, n *model.Notify) {
+	if _, err := mail.ParseAddressList(n.Email); err != nil {
+		p.add("%s: email must be an address such as me@example.org, or several with commas between them", where)
+	}
+	if host, port, err := net.SplitHostPort(n.SMTP); err != nil || host == "" || port == "" || strings.Contains(n.SMTP, "/") {
+		p.add("%s: it needs smtp, the mail server and its port, such as mail.example.org:587", where)
+	}
+	if (n.User == "") != (n.PasswordFile == "") {
+		p.add("%s: user and password_file, a file that holds the password, go together. Set both, or neither if the mail server asks for no login", where)
+	}
+	if n.From == "" {
+		if n.From = n.User; !strings.Contains(n.User, "@") {
+			p.add("%s: it needs from, the address the mail comes from", where)
+			return
+		}
+	}
+	if _, err := mail.ParseAddress(n.From); err != nil {
+		p.add("%s: from must be an address such as backup@example.org", where)
 	}
 }

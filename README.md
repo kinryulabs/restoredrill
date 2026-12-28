@@ -70,6 +70,8 @@ notify:
   - ping: https://hc-ping.com/your-id   # see below
 ```
 
+It can also tell you by Discord, Slack, Telegram, Gotify, email, a webhook or a [command of yours](docs/config.md#notify).
+
 [All settings](docs/config.md) · [Sources](docs/sources.md) · `restic ls latest` shows the paths in a restic backup.
 
 ## Recipes
