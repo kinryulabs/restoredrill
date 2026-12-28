@@ -10,9 +10,13 @@ import (
 	"github.com/kinryulabs/undisaster/internal/model"
 )
 
-func TestNextcloud(t *testing.T) {
+func TestNextcloud(t *testing.T) { testNextcloud(t, recipeDefault(t, "nextcloud", "version")) }
+
+func TestNextcloudOlder(t *testing.T) { testNextcloud(t, older("28.0.14")) }
+
+func testNextcloud(t *testing.T, version string) {
 	l := newLab(t)
-	version, postgres := recipeDefault(t, "nextcloud", "version"), recipeDefault(t, "nextcloud", "postgres")
+	postgres := recipeDefault(t, "nextcloud", "postgres")
 	l.asRoot("mkdir -p nextcloud/html")
 	// The live names and passwords must not matter to the drill.
 	db := l.start("database", "--publish=127.0.0.1::80", "--add-host=live-db.example:127.0.0.1",
@@ -127,9 +131,19 @@ func TestNextcloud(t *testing.T) {
 
 	run := func(name, tag string, want model.Status, dump string, says ...string) {
 		l.drill(drill{name: name, tag: tag, recipe: "nextcloud", want: want, says: says, vars: map[string]string{
-			"html": "nextcloud/html", "data": "nextcloud/html/data", "dump": "nextcloud/" + dump, "min_users": "2", "min_files": "3"}})
+			"html": "nextcloud/html", "data": "nextcloud/html/data", "dump": "nextcloud/" + dump, "min_users": "2", "min_files": "3", "version": version}})
 	}
 	run("healthy", "healthy", model.Pass, "dump.sql")
+	if version != recipeDefault(t, "nextcloud", "version") {
+		run("healthy-without-program-files", "small", model.Pass, "dump.sql")
+		run("app-left-out", "app-left-out", model.Fail, "dump.sql", "switched on is there", "user_oidc is missing")
+		run("one-file-lost", "one-file-lost", model.Fail, "dump.sql", "missing", "someone/files/photo.jpg")
+		for _, tag := range []string{"healthy", "small"} {
+			l.drill(drill{name: "another-version-" + tag, tag: tag, recipe: "nextcloud", want: model.Error, says: []string{"Nextcloud runs", "set version to " + version},
+				vars: map[string]string{"html": "nextcloud/html", "data": "nextcloud/html/data", "dump": "nextcloud/dump.sql", "min_users": "2", "min_files": "3"}})
+		}
+		return
+	}
 	sample := func(tag string, want model.Status, says ...string) {
 		l.drill(drill{name: "sample-" + tag, tag: tag, recipe: "nextcloud", want: want, says: says, sample: "1m", vars: map[string]string{
 			"html": "nextcloud/html", "data": "nextcloud/html/data", "dump": "nextcloud/dump.sql", "min_users": "2", "min_files": "3"}})

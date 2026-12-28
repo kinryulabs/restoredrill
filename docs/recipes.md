@@ -47,6 +47,7 @@ vars:
 Checks that the dump loads, is recent and holds accounts; that every file the database lists for a user is on disk with the right size; that every app that is switched on is there; and that Nextcloud starts, is installed, and needs no upgrade.
 
 - For PostgreSQL only. Make the dump with `pg_dump`, in plain SQL or with `--format=custom`. For one by `pg_dumpall`, set `database` to the name of the live database.
+- `version` must be the live server's. If Nextcloud does not work because it is another one, the drill is an `ERROR` that names the right one. Tested with Nextcloud 28 to 34.
 - Best made the way Nextcloud's manual says: maintenance mode on, dump, copy the files, maintenance mode off. For a backup made while people work, raise `max_missing` a little.
 - `html` can be the whole folder, or only `config`, `custom_apps`, `themes` and any other folder with apps you added. Program files that are missing come from the image.
 - `config.php` still names your live database, Redis and domain. The drill does not edit it. It adds `config/zz-undisaster.config.php` to the throwaway copy, which Nextcloud reads last. That file points at the drill's own database, looks for apps in the folders of `html`, turns caches off, and turns maintenance mode off.

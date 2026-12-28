@@ -11,15 +11,19 @@ import (
 )
 
 func TestNextcloudMariaDB(t *testing.T) {
-	testNextcloudMySQL(t, recipeDefault(t, "nextcloud-mysql", "image"), false)
+	testNextcloudMySQL(t, recipeDefault(t, "nextcloud-mysql", "image"), recipeDefault(t, "nextcloud-mysql", "version"), false)
+}
+
+func TestNextcloudMariaDBOlder(t *testing.T) {
+	testNextcloudMySQL(t, recipeDefault(t, "nextcloud-mysql", "image"), older("28.0.14"), false)
 }
 
 // The other product, and a server that encrypts its files.
 func TestNextcloudMySQLEncrypted(t *testing.T) {
-	testNextcloudMySQL(t, recipeDefault(t, "mysql", "image"), true)
+	testNextcloudMySQL(t, recipeDefault(t, "mysql", "image"), recipeDefault(t, "nextcloud-mysql", "version"), true)
 }
 
-func testNextcloudMySQL(t *testing.T, image string, encrypted bool) {
+func testNextcloudMySQL(t *testing.T, image, version string, encrypted bool) {
 	l := newLab(t)
 	l.asRoot("mkdir -p nextcloud/html")
 	const prepare = `export MYSQL_PWD=` + fakePassword + `
@@ -37,7 +41,7 @@ func testNextcloudMySQL(t *testing.T, image string, encrypted bool) {
 	app := l.start("nextcloud", "--network=container:"+db, "--volume="+l.live+"/nextcloud/html:/var/www/html",
 		"--env=MYSQL_HOST=live-db.example", "--env=MYSQL_DATABASE=livecloud", "--env=MYSQL_USER=liveuser", "--env=MYSQL_PASSWORD="+fakePassword,
 		"--env=NEXTCLOUD_ADMIN_USER=admin", "--env=NEXTCLOUD_ADMIN_PASSWORD="+fakePassword,
-		"docker.io/library/nextcloud:"+recipeDefault(t, "nextcloud-mysql", "version")+"-apache")
+		"docker.io/library/nextcloud:"+version+"-apache")
 	url := l.address(db, "80")
 	l.wait("nextcloud installs", func() error {
 		out, err := request("GET", url+"/status.php", nil, nil)
@@ -136,9 +140,15 @@ func testNextcloudMySQL(t *testing.T, image string, encrypted bool) {
 	run := func(name, tag string, want model.Status, dump string, says ...string) {
 		l.Helper()
 		l.drill(drill{name: name, tag: tag, recipe: "nextcloud-mysql", want: want, says: says, vars: map[string]string{
-			"image": image, "html": "nextcloud/html", "data": "nextcloud/html/data", "dump": "nextcloud/" + dump, "min_users": "2", "min_files": "3"}})
+			"image": image, "html": "nextcloud/html", "data": "nextcloud/html/data", "dump": "nextcloud/" + dump, "min_users": "2", "min_files": "3", "version": version}})
 	}
 	run("healthy", "healthy", model.Pass, "dump.sql", "Every file the users stored")
+	if version != recipeDefault(t, "nextcloud-mysql", "version") {
+		run("one-file-lost", "one-file-lost", model.Fail, "dump.sql", "missing", notes)
+		l.drill(drill{name: "another-version", tag: "healthy", recipe: "nextcloud-mysql", want: model.Error, says: []string{"Nextcloud runs", "set version to " + version}, vars: map[string]string{
+			"image": image, "html": "nextcloud/html", "data": "nextcloud/html/data", "dump": "nextcloud/dump.sql", "min_users": "2", "min_files": "3"}})
+		return
+	}
 	run("healthy-ldap", "ldap", model.Pass, "ldap.sql")
 	run("one-file-lost", "one-file-lost", model.Fail, "dump.sql", "missing", notes)
 	run("one-file-cut-off", "one-file-cut-off", model.Fail, "dump.sql", "wrong size", notes)
