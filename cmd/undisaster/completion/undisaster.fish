@@ -36,6 +36,7 @@ complete -c undisaster -n '__fish_seen_subcommand_from run status' -l metrics -r
 complete -c undisaster -n '__fish_seen_subcommand_from run' -l verbose -d 'show every step and app output'
 complete -c undisaster -n '__fish_seen_subcommand_from run' -l due -d 'run only drills that are due'
 complete -c undisaster -n '__fish_seen_subcommand_from run' -l jobs -x -d 'drills at the same time'
+complete -c undisaster -n '__fish_seen_subcommand_from run' -l for -x -d 'start no more drills after this long, such as 3h'
 complete -c undisaster -n '__fish_seen_subcommand_from run' -l accept-shrink -d 'let the backup be much smaller, once'
 
 complete -c undisaster -n '__fish_seen_subcommand_from run check' -a '(__undisaster_drills)' -d drill

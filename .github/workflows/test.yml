@@ -29,7 +29,14 @@ jobs:
       - run: go vet ./...
       - run: go test -race ./...
       - run: GOOS=darwin go vet ./...
-  docker:
+      - run: go vet -tags e2e ./e2e
+      - name: Repositories on servers
+        run: go build -o "$RUNNER_TEMP/undisaster" ./cmd/undisaster && e2e/remote.sh "$RUNNER_TEMP/undisaster" docker
+  engines:
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [docker, podman, rootful]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -40,4 +47,4 @@ jobs:
         with:
           go-version: stable
       - run: go build -o "$RUNNER_TEMP/undisaster" ./cmd/undisaster
-      - run: e2e/docker.sh "$RUNNER_TEMP/undisaster"
+      - run: e2e/engines.sh "$RUNNER_TEMP/undisaster" ${{ matrix.engine }}

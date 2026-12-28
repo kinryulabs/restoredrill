@@ -19,7 +19,7 @@ _undisaster() {
                 [[ ${COMP_WORDS[i+1]} == = ]] && ((i++))
                 ((++i < COMP_CWORD)) && config=${COMP_WORDS[i]}
                 ;;
-            --html | --metrics | --jobs)
+            --html | --metrics | --jobs | --for)
                 [[ ${COMP_WORDS[i+1]} == = ]] && ((i++))
                 ((i++))
                 ;;
@@ -36,14 +36,14 @@ _undisaster() {
             COMPREPLY=($(compgen -f -- "$cur"))
             return
             ;;
-        --jobs) return ;;
+        --jobs | --for) return ;;
     esac
 
     if [[ -z $cmd ]]; then
         words="init recipes validate check notify-test run status clean selftest completion version help"
     elif [[ $cur == -* ]]; then
         case $cmd in
-            run) words="--config --due --jobs --accept-shrink --json --verbose --html --metrics" ;;
+            run) words="--config --due --jobs --for --accept-shrink --json --verbose --html --metrics" ;;
             status) words="--config --json --html --metrics" ;;
             init | validate | check | notify-test | clean) words="--config" ;;
         esac

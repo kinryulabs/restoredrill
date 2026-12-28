@@ -52,6 +52,7 @@ _undisaster() {
                 '--verbose[show every step and app output]' \
                 '--due[run only drills that are due]' \
                 '--jobs[drills at the same time]:number:' \
+                '--for[start no more drills after this long, such as 3h]:time:' \
                 '--accept-shrink[let the backup be much smaller than last time, once]' \
                 '*:drill:_undisaster_drills'
             ;;
