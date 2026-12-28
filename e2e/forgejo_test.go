@@ -19,7 +19,7 @@ import (
 
 type forge struct {
 	*lab
-	url, user string
+	url, user, version string
 }
 
 func (f *forge) send(method, path, contentType string, body []byte) string {
@@ -67,7 +67,13 @@ func (f *forge) fill(git func(script string)) {
 	f.post("/repos/Boss/Letters/branches", map[string]any{"new_branch_name": "feature/draft"})
 	f.post("/repos/Boss/Letters/branches", map[string]any{"new_branch_name": "größe"})
 	f.post("/repos/Boss/Letters/releases", map[string]any{"tag_name": "v1", "name": "One"})
-	f.post("/repos/Boss/Letters/wiki/new", map[string]any{"title": "Home", "content_base64": base64.StdEncoding.EncodeToString([]byte("Welcome"))})
+	if strings.HasPrefix(f.version, "7.") { // its API cannot make the first page
+		git(`mkdir /tmp/wiki; cd /tmp/wiki; git init --quiet --initial-branch=master .; echo Welcome > Home.md; git add .
+			git -c user.name=Boss -c user.email=boss@example.com commit --quiet --message=Home
+			git clone --quiet --bare . /data/git/repositories/boss/letters.wiki.git`)
+	} else {
+		f.post("/repos/Boss/Letters/wiki/new", map[string]any{"title": "Home", "content_base64": base64.StdEncoding.EncodeToString([]byte("Welcome"))})
+	}
 	f.post("/repos/Boss/Letters/issues", map[string]any{"title": "Write more"})
 	f.attach("Letters", 5000)
 	f.attach("Letters", 70000)
@@ -91,13 +97,17 @@ const surroundings = `sed -i -e '/^RUN_USER/d' -e 's/^\[server\]/[server]\nUSE_P
 	printf '\n[queue.push_update]\nTYPE = redis\nCONN_STR = redis://live-redis.example:6379/0\n' >> forgejo/gitea/conf/app.ini
 	printf '\n[indexer]\nISSUE_INDEXER_TYPE = elasticsearch\nISSUE_INDEXER_CONN_STR = http://live-search.example:9200\nREPO_INDEXER_ENABLED = true\nREPO_INDEXER_TYPE = elasticsearch\nREPO_INDEXER_CONN_STR = http://live-search.example:9200\n' >> forgejo/gitea/conf/app.ini`
 
-func TestForgejo(t *testing.T) {
+func TestForgejo(t *testing.T) { testForgejo(t, recipeDefault(t, "forgejo", "version")) }
+
+func TestForgejoOlder(t *testing.T) { testForgejo(t, older("7.0.16")) }
+
+func testForgejo(t *testing.T, version string) {
 	l := newLab(t)
 	l.asRoot("mkdir -p forgejo")
 	app := l.start("forgejo", "--publish=127.0.0.1::3000", "--volume="+l.live+"/forgejo:/data",
 		"--env=FORGEJO__security__INSTALL_LOCK=true", "--env=FORGEJO__server__LFS_START_SERVER=true",
-		"codeberg.org/forgejo/forgejo:"+recipeDefault(t, "forgejo", "version"))
-	f := &forge{lab: l, url: l.address(app, "3000")}
+		"codeberg.org/forgejo/forgejo:"+version)
+	f := &forge{lab: l, url: l.address(app, "3000"), version: version}
 	l.wait("forgejo starts", func() error { _, err := request("GET", f.url+"/api/healthz", nil, nil); return err })
 	git := func(script string) {
 		l.Helper()
@@ -162,9 +172,15 @@ func TestForgejo(t *testing.T) {
 	run := func(name string, want model.Status, says ...string) {
 		l.Helper()
 		l.drill(drill{name: name, recipe: "forgejo", want: want, says: says,
-			vars: map[string]string{"data": "forgejo", "min_users": "2", "min_repos": "3"}})
+			vars: map[string]string{"data": "forgejo", "min_users": "2", "min_repos": "3", "version": version}})
 	}
 	run("healthy", model.Pass, "All 4 files")
+	if version != recipeDefault(t, "forgejo", "version") {
+		run("one-attachment-lost", model.Fail, "Every attachment", "1 of 4 files", "missing")
+		run("repositories-older-than-database", model.Fail, "the latest commit of every branch")
+		l.drill(drill{name: "healthy-upgraded", tag: "healthy", recipe: "forgejo", want: model.Pass, vars: map[string]string{"data": "forgejo", "min_users": "2", "min_repos": "3"}})
+		return
+	}
 	run("live", model.Pass, "All 4 files")
 	l.drill(drill{name: "only-a-repository", recipe: "forgejo", want: model.Pass, vars: map[string]string{"data": "forgejo"}})
 	// With the lowest expectations, only the repositories give it away.
