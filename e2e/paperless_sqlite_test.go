@@ -50,13 +50,16 @@ db.commit()`))
 	l.backup("no-documents")
 	add("Letter to gran é.txt", []byte(strings.Repeat("Dear gran\n", 500)))
 	add("Recipe.txt", []byte("Flour, water, salt"))
+	add("Old.txt", []byte("Not needed any more"))
 	add("Receipt.jpg", photo(l, 1)) // gets an archived PDF as well
 	l.wait("documents are read", func() error {
-		if got := query("SELECT count(*), count(archive_filename) FROM documents_document"); got != "3|1" {
+		if got := query("SELECT count(*), count(archive_filename) FROM documents_document"); got != "4|1" {
 			return fmt.Errorf("documents and archived ones: %s", got)
 		}
 		return nil
 	})
+	// A document in the trash still has its files, and does not count.
+	l.request("DELETE", url+"/api/documents/"+query("SELECT id FROM documents_document WHERE title = 'Old'")+"/", map[string]string{"Authorization": login}, nil)
 	l.backup("live")
 	l.stop(app)
 	l.stop(redis)
@@ -86,13 +89,13 @@ db.commit()`))
 		l.drill(drill{name: name, recipe: "paperless-sqlite", want: want, says: says, vars: map[string]string{
 			"media": "paperless/media", "data": "paperless/data", "min_documents": "3"}})
 	}
-	run("healthy", model.Pass, "All 4 files")
-	run("live", model.Pass, "All 4 files")
+	run("healthy", model.Pass, "All 5 files")
+	run("live", model.Pass, "All 5 files")
 	run("no-documents", model.Fail, "knows enough documents", "returned 0")
 	run("stale", model.Fail, "Paperless was in use", "60 days")
 	run("documents-left-out", model.Fail, "Every document", "is not in the backup")
 	run("thumbnails-left-out", model.Fail, "No document is damaged", "thumbnail 0000001.webp")
-	run("one-document-lost", model.Fail, "1 of 4 files", "Letter to gran")
+	run("one-document-lost", model.Fail, "1 of 5 files", "Letter to gran")
 	run("one-document-cut-off", model.Fail, "No document is damaged", "document 1, ", "Letter to gran")
 	run("one-document-damaged", model.Fail, "No document is damaged", "document 1, ", "Letter to gran")
 	run("archived-pdf-cut-off", model.Fail, "No document is damaged", "archive/", "Receipt.pdf")
