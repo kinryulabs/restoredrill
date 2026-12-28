@@ -42,6 +42,9 @@ type Defaults map[string]map[string]string
 // Propose returns a drill for every app that was recognised, or for the folders in roots
 // when there is none, and what else there is to say about the backup.
 func (s *Scan) Propose(roots []string, defaults Defaults) (drills []Drill, notes []string) {
+	for len(s.open) > 0 {
+		s.leave()
+	}
 	p := &proposer{Scan: s, defaults: defaults, claims: s.claimed(), kinds: map[string][]string{}}
 	p.dropRarer()
 	p.findApps()

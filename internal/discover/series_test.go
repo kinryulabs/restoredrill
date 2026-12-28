@@ -168,6 +168,24 @@ func TestSplitSeriesIsNamed(t *testing.T) {
 	}
 }
 
+func TestDeepNeighboursAreNamed(t *testing.T) {
+	const deep = "home/me/server/docker/volumes/"
+	tr := tree{deep + "vault/db.sqlite3": "x", deep + "vault/rsa_key.pem": "x", deep + "photos/2026/a.jpg": "xx", deep + "a/b": "x", "home/me/server/z/y/x/w/v": "x"}
+	got, text := tr.propose(t, true, 0, "/home/me")
+	want(t, got, "vaultwarden", "vaultwarden", "/"+deep+"vault")
+	contains(t, text, "/"+deep+"photos (1 file, 2 bytes)", "/"+deep+"a (1 file", "/home/me/server/z (1 file")
+	got, text = tree{deep + "a/x.sql": pgDump("17.1", "orders"), deep + "b/c": "x"}.propose(t, true, 1<<20, "/home/me")
+	want(t, got, "x", "postgres", "/"+deep+"a/x.sql")
+	contains(t, text, "/"+deep+"b (1 file")
+
+	many := tree{deep + "z/x.sql": pgDump("17.1", "orders")}
+	for i := range maxBelow + 1 {
+		many[fmt.Sprintf("%sf%d/a", deep, i)] = "x"
+	}
+	_, text = many.propose(t, true, 1<<20, "/home/me")
+	contains(t, text, "not everything was looked at")
+}
+
 func TestLinksAreNotTakenForDumps(t *testing.T) {
 	s := NewScan(now, true, nil)
 	for _, e := range []source.Entry{

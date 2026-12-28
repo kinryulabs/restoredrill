@@ -67,6 +67,9 @@ type Scan struct {
 	remembered int
 	namesLost  bool     // there were more
 	links      []string // the first maxLinks symbolic links
+
+	open []*folder // the folders that lead to the present entry, from the top
+	kept int       // folders in stats that are there because of what is next to them
 }
 
 type stat struct {
@@ -112,6 +115,9 @@ func (s *Scan) mark(dir string, m marks) {
 		return
 	}
 	s.marked[dir] |= m
+	if m&^(hasData|hasUpload|hasLibrary|hasProfile) != 0 {
+		s.telling()
+	}
 }
 
 // Add takes in one entry.
@@ -181,6 +187,7 @@ func (s *Scan) Add(e source.Entry) {
 			}
 		case dumpName.MatchString(base):
 			s.addDump(e, dir, base)
+			s.telling()
 		}
 	}
 }
@@ -196,6 +203,7 @@ func later(a, b source.Entry) bool {
 
 // count adds a file to every folder it is in. Deep folders are counted while there is room.
 func (s *Scan) count(e source.Entry, dir string) {
+	s.follow(e, dir)
 	if e.Type != "file" {
 		if e.Type == "dir" {
 			s.stat(e.Path)
@@ -224,6 +232,72 @@ func (st *stat) add(e source.Entry) {
 	st.bytes += e.Size
 	if e.ModTime.After(st.newest) {
 		st.newest = e.ModTime
+	}
+}
+
+// folder is one whose contents are still coming in. Once they are, its subfolders are
+// forgotten again, unless there is something in it that may get a drill: then the others
+// have to be named as left out.
+type folder struct {
+	path    string
+	stat    stat
+	below   []folder
+	lost    bool // there were more below, with no stat
+	telling bool
+}
+
+const maxBelow = 2_000
+
+// follow keeps account of the folders on the way to e. A listing goes through one folder
+// after the other.
+func (s *Scan) follow(e source.Entry, dir string) {
+	if len(s.open) == 0 {
+		s.open = []*folder{{}}
+	}
+	for len(s.open) > 1 && !within(dir, []string{s.open[len(s.open)-1].path}) {
+		s.leave()
+	}
+	switch top := s.open[len(s.open)-1]; e.Type {
+	case "dir":
+		s.open = append(s.open, &folder{path: e.Path})
+	case "file":
+		top.stat.add(e)
+	}
+}
+
+// telling notes that the present folder holds something that may get a drill.
+func (s *Scan) telling() { s.open[len(s.open)-1].telling = true }
+
+func (s *Scan) leave() {
+	f := s.open[len(s.open)-1]
+	s.open = s.open[:len(s.open)-1]
+	if f.telling {
+		s.overflow = s.overflow || f.lost
+		for _, b := range f.below {
+			if s.stats[b.path] == nil && s.kept < maxStats {
+				s.kept++
+				st := b.stat
+				st.seen = true
+				s.stats[b.path] = &st
+			}
+		}
+	}
+	if len(s.open) == 0 {
+		return
+	}
+	up := s.open[len(s.open)-1]
+	up.telling = up.telling || f.telling
+	up.stat.files += f.stat.files
+	up.stat.bytes += f.stat.bytes
+	if f.stat.newest.After(up.stat.newest) {
+		up.stat.newest = f.stat.newest
+	}
+	switch {
+	case f.stat.files == 0:
+	case len(up.below) < maxBelow || f.telling:
+		up.below = append(up.below, folder{path: f.path, stat: f.stat})
+	case s.stats[f.path] == nil:
+		up.lost = true
 	}
 }
 
