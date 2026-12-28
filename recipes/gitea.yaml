@@ -15,8 +15,9 @@ services:
     mounts:
       - {from: "${data}", to: /data}
     # The image writes these over the restored app.ini, which may name a certificate, a
-    # Redis server, files with keys, or another port.
+    # Redis server, files with keys, another user or another port.
     env:
+      GITEA____RUN_USER: git
       GITEA__server__PROTOCOL: http
       GITEA__server__HTTP_ADDR: ""
       GITEA__server__HTTP_PORT: "3000"
@@ -32,8 +33,15 @@ services:
       GITEA__security__INTERNAL_TOKEN_URI: ""
       GITEA__server__LFS_JWT_SECRET_URI: ""
       GITEA__oauth2__JWT_SECRET_URI: ""
-    # Keeps app.ini as it was in the backup, then does what the image does.
-    command: [sh, -c, "cp /data/gitea/conf/app.ini /tmp/restored.ini; exec /usr/bin/s6-svscan /etc/s6"]
+    # Keeps app.ini as it was in the backup, and takes out the settings of single queues,
+    # which may name a Redis server too. Then does what the image does.
+    command:
+      - sh
+      - -c
+      - |
+        cp /data/gitea/conf/app.ini /tmp/restored.ini &&
+          awk '/^[ \t]*\[/ { skip = /^[ \t]*\[[ \t]*queue\./ } !skip' /tmp/restored.ini > /data/gitea/conf/app.ini
+        exec /usr/bin/s6-svscan /etc/s6
     ready:
       http: {url: "http://gitea:3000/api/healthz"}
       timeout: 10m # a newer version first brings the database up to date

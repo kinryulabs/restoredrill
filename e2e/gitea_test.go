@@ -75,8 +75,10 @@ func TestGitea(t *testing.T) {
 	// The live server's surroundings must not matter to the drill.
 	l.asRoot(`sed -i -e 's/^HTTP_PORT .*/HTTP_PORT = 443\nPROTOCOL = https\nCERT_FILE = \/certs\/live.pem/' \
 		-e 's/^ROOT_URL .*/ROOT_URL = https:\/\/git.example.com\/\nUSE_PROXY_PROTOCOL = true/' gitea/gitea/conf/app.ini
+		sed -i -e '/^RUN_USER/d' -e '1i RUN_USER = live' gitea/gitea/conf/app.ini
 		grep -q live.pem gitea/gitea/conf/app.ini
-		printf '\n[cache]\nADAPTER = redis\nHOST = redis://live-redis.example:6379/0\n[queue]\nTYPE = redis\nCONN_STR = redis://live-redis.example:6379/0\n[indexer]\nISSUE_INDEXER_TYPE = elasticsearch\nISSUE_INDEXER_CONN_STR = http://live-search.example:9200\n' >> gitea/gitea/conf/app.ini`)
+		grep -q USE_PROXY gitea/gitea/conf/app.ini
+		printf '\n[cache]\nADAPTER = redis\nHOST = redis://live-redis.example:6379/0\n[queue]\nTYPE = redis\nCONN_STR = redis://live-redis.example:6379/0\n[queue.push_update]\nTYPE = redis\n[indexer]\nISSUE_INDEXER_TYPE = elasticsearch\nISSUE_INDEXER_CONN_STR = http://live-search.example:9200\n' >> gitea/gitea/conf/app.ini`)
 
 	healthy := func(tag string, extra ...string) { l.Helper(); l.backup(tag, append(extra, "--exclude=git-before")...) }
 	healthy("healthy")
