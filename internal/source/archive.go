@@ -18,6 +18,7 @@ import (
 // archive reads the newest of the tar files that match a pattern.
 type archive struct {
 	pattern string
+	older   time.Duration
 	file    string
 	info    fs.FileInfo
 }
@@ -30,7 +31,7 @@ func (a *archive) Latest(context.Context) (model.Snapshot, error) {
 	a.file, a.info = "", nil
 	for _, m := range matches {
 		info, err := os.Stat(m) // "latest" is often a link
-		if err == nil && info.Mode().IsRegular() && (a.info == nil || info.ModTime().After(a.info.ModTime())) {
+		if err == nil && info.Mode().IsRegular() && oldEnough(info.ModTime(), a.older) && (a.info == nil || info.ModTime().After(a.info.ModTime())) {
 			a.file, a.info = m, info
 		}
 	}
@@ -39,6 +40,9 @@ func (a *archive) Latest(context.Context) (model.Snapshot, error) {
 		if _, err := os.Stat(dir); err != nil && !strings.ContainsAny(dir, `*?[`) {
 			return model.Snapshot{}, fmt.Errorf("the folder %s cannot be opened. If it is on another disk or a network share, check that it is mounted", dir)
 		}
+		if a.older > 0 {
+			return model.Snapshot{}, explain(ErrNoSnapshot, "there is no archive at %s as old as older_than asks for", a.pattern)
+		}
 		return model.Snapshot{}, explain(ErrNoSnapshot, "there is no archive at %s", a.pattern)
 	}
 	return model.Snapshot{ID: filepath.Base(a.file), Time: a.info.ModTime()}, nil
@@ -46,6 +50,9 @@ func (a *archive) Latest(context.Context) (model.Snapshot, error) {
 
 // Size is that of the archive itself, which for a compressed one is less than needed.
 func (a *archive) Size(context.Context, model.Snapshot) (int64, error) { return a.info.Size(), nil }
+
+// A program that writes an archive can pause this long between two parts of it.
+const stillWritten = 5 * time.Minute
 
 var (
 	// tar and the programs it uses to decompress say it in these ways.
@@ -90,10 +97,10 @@ func (a *archive) Restore(ctx context.Context, _ model.Snapshot, dest string) er
 		return fmt.Errorf("%s, which this archive is compressed with, is not installed", noUnpacker.FindStringSubmatch(stderr)[1])
 	case strings.Contains(stderr, "Cannot mknod"):
 		return errors.New("the archive holds device files, which only root can restore")
+	case time.Since(a.info.ModTime()) < stillWritten:
+		return fmt.Errorf("tar could not read the archive, but it was changed only a moment ago, so it may still be being written: %s", short)
 	case brokenArchive.MatchString(stderr):
 		return explain(ErrDamaged, "the archive %s is damaged or cut off: %s", filepath.Base(a.file), short)
-	case time.Since(a.info.ModTime()) < time.Minute:
-		return fmt.Errorf("tar could not read the archive, which may still be being written: %s", short)
 	}
 	return fmt.Errorf("tar could not unpack the archive: %s", short)
 }

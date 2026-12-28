@@ -1,0 +1,19 @@
+# Copy to ~/.config/systemd/user/ together with undisaster.timer. Then:
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now undisaster.timer
+#   loginctl enable-linger      # run also while you are not logged in
+# What it said: journalctl --user -u undisaster
+
+[Unit]
+Description=Prove that the backups restore
+Documentation=https://github.com/kinryulabs/undisaster
+
+[Service]
+Type=oneshot
+# Found in /usr/local/bin and /usr/bin. Write the full path if yours is elsewhere.
+ExecStart=undisaster run --due -c %h/undisaster.yaml
+Nice=10
+# A stop reaches undisaster alone, and leaves it time to delete the restored copy.
+KillMode=mixed
+TimeoutStopSec=5min
+# Settings such as NoNewPrivileges or PrivateTmp would keep rootless podman from working.

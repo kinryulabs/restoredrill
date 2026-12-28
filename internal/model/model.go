@@ -4,6 +4,8 @@ package model
 
 import (
 	"context"
+	"io"
+	"io/fs"
 	"time"
 )
 
@@ -28,12 +30,14 @@ func Worst(a, b Status) Status {
 
 // Config is the user's undisaster.yaml.
 type Config struct {
-	StateDir string   `yaml:"state_dir"` // history and reports
-	WorkDir  string   `yaml:"work_dir"`  // restores land here, then are deleted
-	Engine   string   `yaml:"engine"`    // podman | docker | "" (auto, podman first)
-	Jobs     int      `yaml:"jobs"`      // drills at the same time; 0 = by memory and processors
-	Drills   []Drill  `yaml:"drills"`
-	Notify   []Notify `yaml:"notify"`
+	StateDir string  `yaml:"state_dir"` // history and reports
+	WorkDir  string  `yaml:"work_dir"`  // restores land here, then are deleted
+	Engine   string  `yaml:"engine"`    // podman | docker | "" (auto, podman first)
+	Jobs     int     `yaml:"jobs"`      // drills at the same time; 0 = by memory and processors
+	Drills   []Drill `yaml:"drills"`
+	// Others are files that other machines wrote with "status --json". Globs allowed.
+	Others []string `yaml:"others"`
+	Notify []Notify `yaml:"notify"`
 }
 
 type Drill struct {
@@ -47,6 +51,11 @@ type Drill struct {
 	// MaxShrink is how many percent smaller, in bytes or in files, the backup may be than
 	// the one that last passed. nil means DefaultMaxShrink; 100 switches it off.
 	MaxShrink *int64 `yaml:"max_shrink"`
+
+	// Sample, such as 20g, is how much to restore of the folders the recipe names under
+	// sample. Files that are left out are looked up in the backup's own list.
+	Sample      string `yaml:"sample"`
+	SampleBytes int64  `yaml:"-"` // filled by config
 
 	Loaded *Recipe `yaml:"-"` // filled by config: vars substituted, validated
 	// Fingerprint changes when the source or the recipe does. Older results then no
@@ -71,6 +80,9 @@ type SourceSpec struct {
 	// file of all counts, which is wrong when nothing changes for a while.
 	DatedBy string   `yaml:"dated_by"`
 	Include []string `yaml:"include"` // restore only these paths
+	// OlderThan, for restic and archive, passes over backups younger than this, to test
+	// one from longer ago.
+	OlderThan Duration `yaml:"older_than"`
 	// Command, for type command, restores the newest backup into the folder it is
 	// started in ($UNDISASTER_DEST). TimeCommand prints when that backup was made, and
 	// optionally its name, which Command then finds in $UNDISASTER_SNAPSHOT.
@@ -83,6 +95,21 @@ type Notify struct {
 	Webhook string   `yaml:"webhook"` // POST JSON
 	Ntfy    string   `yaml:"ntfy"`    // POST plain text to an ntfy topic URL
 	Command []string `yaml:"command"` // JSON on stdin
+	Discord string   `yaml:"discord"` // address of a webhook
+	Slack   string   `yaml:"slack"`   // address of an incoming webhook
+	// Telegram is the chat; the bot's token is in TokenFile.
+	Telegram string `yaml:"telegram"`
+	Gotify   string `yaml:"gotify"` // address of the server
+	// TokenFile holds the token for telegram, gotify or ntfy, or the last part of the
+	// address for discord or slack. It is read for every message.
+	TokenFile string `yaml:"token_file"`
+
+	Email        string `yaml:"email"` // recipients, separated by commas
+	From         string `yaml:"from"`  // filled by config: User if left out
+	SMTP         string `yaml:"smtp"`  // host:port; TLS from the start on 465, STARTTLS elsewhere
+	User         string `yaml:"user"`
+	PasswordFile string `yaml:"password_file"`
+
 	// Ping is called after every complete run, so that a monitor such as healthchecks.io
 	// can raise the alarm when undisaster itself has stopped running.
 	Ping string `yaml:"ping"`
@@ -93,8 +120,19 @@ type Recipe struct {
 	Name        string         `yaml:"name"`
 	Description string         `yaml:"description"`
 	Vars        map[string]Var `yaml:"vars"`
-	Services    []Service      `yaml:"services"` // started in order
-	Checks      []Check        `yaml:"checks"`   // run in order after all services are ready
+	Services    []Service      `yaml:"services"`        // started in order
+	Checks      []Check        `yaml:"checks"`          // run in order after all services are ready
+	Sample      *Sampling      `yaml:"sample" json:"-"` // changes no verdict of a full drill
+}
+
+// Sampling says which folders may be restored in part, because no check needs the
+// content of every file in them.
+type Sampling struct {
+	Paths []string `yaml:"paths"` // inside the restored tree, no globs
+	Keep  []string `yaml:"keep"`  // names of files and folders below those to always restore
+	// Listed are folders of which no file is ever picked, such as previews that the app
+	// can make again.
+	Listed []string `yaml:"listed"`
 }
 
 type Var struct {
@@ -217,6 +255,8 @@ type Engine interface {
 	OutOfMemory(ctx context.Context, containerID string) bool
 	// Exec returns stdout untrimmed. When the command itself fails, the error works with ExitCode.
 	Exec(ctx context.Context, containerID string, argv []string, stdin []byte) (stdout string, err error)
+	// ExecTo is Exec for output of any size.
+	ExecTo(ctx context.Context, containerID string, argv []string, stdin []byte, stdout io.Writer) error
 	// CopyIn places a host file inside the container.
 	CopyIn(ctx context.Context, containerID, hostPath, containerPath string) error
 	// HTTP makes a GET from inside the run's network, using a helper container.
@@ -239,7 +279,13 @@ type Env struct {
 	Engine     Engine
 	Services   map[string]Service
 	Containers map[string]string // service name -> container ID
+	// Unopened tells the files of which a sample left out the content. nil: none.
+	Unopened func(fs.FileInfo) bool
 }
+
+// OnlyListed tells whether the file's name, size and date come from the backup's list,
+// while its content was not restored.
+func (e *Env) OnlyListed(info fs.FileInfo) bool { return e.Unopened != nil && e.Unopened(info) }
 
 type CheckResult struct {
 	Name    string  `json:"name"`
@@ -250,16 +296,19 @@ type CheckResult struct {
 }
 
 type Result struct {
-	Drill          string        `json:"drill"`
-	RunID          string        `json:"run_id"`
-	Fingerprint    string        `json:"fingerprint"`
-	Status         Status        `json:"status"`
-	Summary        string        `json:"summary"` // one plain sentence
-	Snapshot       Snapshot      `json:"snapshot"`
-	Started        time.Time     `json:"started"`
-	Seconds        float64       `json:"seconds"`
-	RestoreSeconds float64       `json:"restore_seconds"`
-	RestoredBytes  int64         `json:"restored_bytes"`
-	RestoredFiles  int64         `json:"restored_files"`
-	Checks         []CheckResult `json:"checks"`
+	Drill          string    `json:"drill"`
+	RunID          string    `json:"run_id"`
+	Fingerprint    string    `json:"fingerprint"`
+	Status         Status    `json:"status"`
+	Summary        string    `json:"summary"` // one plain sentence
+	Snapshot       Snapshot  `json:"snapshot"`
+	Started        time.Time `json:"started"`
+	Seconds        float64   `json:"seconds"`
+	RestoreSeconds float64   `json:"restore_seconds"`
+	RestoredBytes  int64     `json:"restored_bytes"`
+	RestoredFiles  int64     `json:"restored_files"`
+	// What a sample left out: files that were only looked up in the backup's list.
+	UnopenedFiles int64         `json:"unopened_files,omitempty"`
+	UnopenedBytes int64         `json:"unopened_bytes,omitempty"`
+	Checks        []CheckResult `json:"checks"`
 }

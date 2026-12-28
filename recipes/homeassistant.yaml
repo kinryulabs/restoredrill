@@ -1,0 +1,203 @@
+name: homeassistant
+description: Home Assistant in its container image, with its default database. Proves that it starts with its own settings, and that accounts, devices, automations and history come back.
+vars:
+  config: {help: "Home Assistant's folder inside the backup; the one mounted at /config, which holds configuration.yaml and .storage", required: true}
+  version: {help: "Home Assistant version; must match the live server, never older", default: "2026.12.3"}
+  min_users: {help: "fewest people with an account you would expect", default: "1"}
+  min_entities: {help: "fewest entities (sensors, lights, automations and so on) you would expect", default: "1"}
+  used_within: {help: "Home Assistant recorded something at most this long before the backup; empty to skip", default: "2d"}
+  max_missing: {help: "automations, scripts and scenes, and again added integrations, that may be missing", default: "0"}
+services:
+  # Readies the throwaway copy before Home Assistant starts, which replaces damaged
+  # settings with empty ones. Needs no Home Assistant itself.
+  - name: tools
+    image: docker.io/library/python:3.14.11-alpine
+    mounts:
+      - {from: "${config}", to: /config}
+    command:
+      - python3
+      - -I
+      - -c
+      - |
+        import base64, hashlib, hmac, json, os, re, sqlite3, sys, time
+        store = "/config/.storage/"
+        def load(name):
+            with open(store + name, encoding="utf-8") as f: return json.load(f)
+        def save(name, data):
+            with open(store + name, "w", encoding="utf-8") as f: json.dump(data, f)
+        found = {"damaged": [], "users": 0, "locked_out": 0, "token": "", "states": {}, "integrations": []}
+
+        core = ["auth", "core.config_entries", "core.device_registry", "core.entity_registry", "onboarding"]
+        for name in core:
+            if not os.path.isfile(store + name): found["damaged"].append(f"{name} is missing")
+        for name in sorted(os.listdir(store) if os.path.isdir(store) else []):
+            if ".corrupt" in name or not os.path.isfile(store + name): continue # set aside by Home Assistant long ago
+            with open(store + name, "rb") as f: start = f.read(1)
+            if name not in core and start not in (b"{", b"[", b"\0"): continue # an add-on may keep other things here
+            try: load(name)
+            except ValueError: found["damaged"].append(f"{name} is damaged or cut off")
+
+        # An access token for the owner, as if made on the profile page.
+        try:
+            auth = load("auth")
+            data = auth["data"]
+            people = [u for u in data["users"] if not u.get("system_generated") and u.get("is_active", True)]
+            logins = {c["user_id"]: c for c in data["credentials"] if c["auth_provider_type"] == "homeassistant"}
+            try: known = {u["username"] for u in load("auth_provider.homeassistant")["data"]["users"]}
+            except (OSError, ValueError): known = set()
+            found["users"] = len(people)
+            found["locked_out"] = sum(c["data"].get("username") not in known for c in logins.values())
+            people.sort(key=lambda u: (not u.get("is_owner"), "system-admin" not in u.get("group_ids", [])))
+            key = os.urandom(32).hex()
+            data["refresh_tokens"].append({"id": "undisaster", "user_id": people[0]["id"], "client_id": None, "client_name": "undisaster",
+                "client_icon": None, "token_type": "long_lived_access_token", "created_at": "2026-01-01T00:00:00+00:00",
+                "access_token_expiration": 315360000.0, "token": os.urandom(32).hex(), "jwt_key": key})
+            save("auth", auth)
+            part = lambda b: base64.urlsafe_b64encode(b).rstrip(b"=")
+            text = part(b'{"alg":"HS256","typ":"JWT"}') + b"." + part(json.dumps(
+                {"iss": "undisaster", "iat": int(time.time()) - 60, "exp": int(time.time()) + 86400}).encode())
+            found["token"] = (text + b"." + part(hmac.digest(key.encode(), text, hashlib.sha256))).decode()
+        except (OSError, ValueError, KeyError, IndexError, TypeError): pass
+
+        # What the automations and the like were doing when they were last seen.
+        try:
+            registry = load("core.entity_registry")["data"]["entities"]
+            db = sqlite3.connect("file:/config/home-assistant_v2.db?mode=ro", uri=True)
+            for e in registry:
+                if e["entity_id"].split(".")[0] in ("automation", "script", "scene") and e["platform"] in ("automation", "script", "homeassistant") and not e.get("disabled_by"):
+                    row = db.execute("SELECT s.state FROM states s JOIN states_meta m ON m.metadata_id = s.metadata_id WHERE m.entity_id = ? "
+                        "ORDER BY s.last_updated_ts DESC LIMIT 1", (e["entity_id"],)).fetchone()
+                    if row: found["states"][e["entity_id"]] = row[0]
+            db.close()
+        except (OSError, ValueError, KeyError, TypeError, sqlite3.Error): pass
+        try: found["integrations"] = sorted({e["domain"] for e in load("core.config_entries")["data"]["entries"] if not e.get("disabled_by")})
+        except (OSError, ValueError, KeyError, TypeError): pass
+
+        # The live server's port, address and certificate are of no use here.
+        try:
+            http = load("http")
+            if "stable" in http["data"]:
+                for k in ("server_host", "ssl_certificate", "ssl_key", "ssl_peer_certificate"): http["data"]["stable"].pop(k, None)
+                http["data"]["stable"]["server_port"] = 8123
+                http["data"]["pending"] = None
+                save("http", http)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError): pass
+        try:
+            with open("/config/configuration.yaml", encoding="utf-8", newline="") as f: text = f.read()
+            with open("/config/configuration.yaml", "w", encoding="utf-8", newline="") as f:
+                f.write(re.sub(r"(?m)^http:.*\n?(?:(?:[ \t#].*|\r?)\n)*", "", text))
+        except (OSError, ValueError): pass
+        with open("/config/.undisaster.json", "w") as f: json.dump(found, f)
+        with open("/config/.undisaster.py", "w") as f: f.write(sys.argv[1])
+        open("/tmp/ready", "w").close()
+        while True: time.sleep(3600)
+      # The second script asks the running Home Assistant. The checks below use it.
+      - |
+        import json, os, sys, time, urllib.error, urllib.request
+        def stop(code, why): print(why); sys.exit(code)
+        with open("/config/.undisaster.json") as f: found = json.load(f)
+        def ask(path):
+            r = urllib.request.Request("http://127.0.0.1:8123/api/" + path, headers={"Authorization": "Bearer " + found["token"]})
+            with urllib.request.urlopen(r, timeout=60) as answer: return json.load(answer)
+        for _ in range(300): # some integrations take long to give up on the network
+            try:
+                about = ask("config")
+                if about["state"] == "RUNNING" or about["recovery_mode"]: break
+            except urllib.error.HTTPError as e:
+                if e.code == 401 and found["token"]: stop(126, "Home Assistant did not accept the access token made for this drill")
+                if e.code == 401: stop(1, "there is no account to log in with")
+            except OSError: pass
+            time.sleep(2)
+        else: stop(126, "Home Assistant did not finish starting in 10 minutes")
+        if about["recovery_mode"]: stop(1, "it started in recovery mode, because its settings could not be read")
+        want, most = sys.argv[1], int(sys.argv[2])
+        if want == "runs": sys.exit(0)
+        states = {s["entity_id"]: s for s in ask("states")}
+        if want == "entities":
+            if len(states) < most: stop(1, f"it shows {len(states)} entities, and at least {most} were expected")
+        elif want == "automations":
+            # Those that were already gone on the live server do not count.
+            lost = [e for e, was in found["states"].items() if was != "unavailable" and
+                (e not in states or states[e]["state"] == "unavailable" and states[e]["attributes"].get("restored"))]
+            if len(lost) > most: stop(1, "\n".join(lost))
+        elif want == "integrations":
+            import importlib.util
+            own = os.path.join(os.path.dirname(importlib.util.find_spec("homeassistant").origin), "components")
+            lost = [d for d in found["integrations"] if not os.path.isfile(f"{own}/{d}/manifest.json")
+                and not os.path.isfile(f"/config/custom_components/{d}/manifest.json")]
+            if len(lost) > most: stop(1, "\n".join(f"custom_components/{d}" for d in lost))
+    ready:
+      exec: [test, -f, /tmp/ready]
+  - name: homeassistant
+    image: "docker.io/homeassistant/home-assistant:${version}"
+    mounts:
+      - {from: "${config}", to: /config}
+    ready:
+      # Any answer will do. The checks below judge it, and say what is wrong.
+      exec: [curl, --silent, --output, /dev/null, "http://127.0.0.1:8123/"]
+      timeout: 15m # a newer version first brings the database up to date
+checks:
+  - type: files
+    name: Home Assistant's settings are in the backup
+    path: "${config}/configuration.yaml"
+    min_bytes: 1
+  - type: sqlite
+    name: The history is undamaged and has something in it
+    path: "${config}/home-assistant_v2.db"
+    query: SELECT count(*) FROM states
+    min: 1
+  - type: sqlite
+    name: Home Assistant was running shortly before the backup
+    path: "${config}/home-assistant_v2.db"
+    query: SELECT max(last_updated_ts) FROM states
+    newest: "${used_within}"
+  - type: exec
+    name: The files with accounts, devices and integrations are there and whole
+    service: tools
+    show: true
+    command:
+      - python3
+      - -I
+      - -c
+      - |
+        import json, sys
+        with open("/config/.undisaster.json") as f: found = json.load(f)
+        for line in found["damaged"]: print(line)
+        sys.exit(1 if found["damaged"] else 0)
+  - type: exec
+    name: The accounts are there, with their passwords
+    service: tools
+    show: true
+    command:
+      - python3
+      - -I
+      - -c
+      - |
+        import json, sys
+        with open("/config/.undisaster.json") as f: found = json.load(f)
+        bad = []
+        if found["users"] < int(sys.argv[1]): bad.append(f"{found['users']} accounts, and at least {sys.argv[1]} were expected")
+        if found["locked_out"]: bad.append(f"{found['locked_out']} accounts lack their password (auth_provider.homeassistant)")
+        for line in bad: print(line)
+        sys.exit(1 if bad else 0)
+      - "${min_users}"
+  - type: exec
+    name: Home Assistant runs with its own settings, not in recovery mode
+    service: homeassistant
+    show: true
+    command: [python3, -I, /config/.undisaster.py, runs, "0"]
+  - type: exec
+    name: The entities are there
+    service: homeassistant
+    show: true
+    command: [python3, -I, /config/.undisaster.py, entities, "${min_entities}"]
+  - type: exec
+    name: No automation, script or scene got lost
+    service: homeassistant
+    show: true
+    command: [python3, -I, /config/.undisaster.py, automations, "${max_missing}"]
+  - type: exec
+    name: Integrations that were added by hand are in the backup
+    service: homeassistant
+    show: true
+    command: [python3, -I, /config/.undisaster.py, integrations, "${max_missing}"]

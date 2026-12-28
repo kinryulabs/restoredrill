@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"runtime"
@@ -15,20 +16,26 @@ import (
 // runTool runs a backup program in dir. stderr is cut to its first 64 KB, and has not
 // been cleared of secrets.
 func runTool(ctx context.Context, dir string, env []string, bin string, args ...string) (stdout []byte, stderr string, err error) {
+	var out bytes.Buffer
+	stderr, err = streamTool(ctx, dir, env, &out, bin, args...)
+	return out.Bytes(), stderr, err
+}
+
+// streamTool is runTool for output that is too much to keep.
+func streamTool(ctx context.Context, dir string, env []string, stdout io.Writer, bin string, args ...string) (stderr string, err error) {
 	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.Dir, cmd.Env = dir, env
 	// It may start ssh or rclone; stopping has to reach those too.
 	cmd.SysProcAttr = childAttr()
 	cmd.Cancel = func() error { return stopGroup(cmd.Process.Pid) }
 	cmd.WaitDelay = 5 * time.Second
-	var out bytes.Buffer
 	errs := &headBuffer{room: 64 << 10}
-	cmd.Stdout, cmd.Stderr = &out, errs
+	cmd.Stdout, cmd.Stderr = stdout, errs
 	// childAttr ties the program's life to this OS thread, so the thread has to last as long.
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	err = cmd.Run()
-	return out.Bytes(), errs.String(), err
+	return errs.String(), err
 }
 
 // stopGroup lets the program put things in order, such as removing its lock from a

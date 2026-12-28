@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -81,6 +82,15 @@ func (e *fakeEngine) Exec(ctx context.Context, _ string, argv []string, _ []byte
 	}
 	e.log("exec " + argv[0])
 	return e.execOut + "\nexit=0\n", nil
+}
+func (e *fakeEngine) ExecTo(ctx context.Context, id string, argv []string, stdin []byte, w io.Writer) error {
+	out, err := e.Exec(ctx, id, argv, stdin)
+	if _, end, ok := strings.Cut(string(stdin), "SELECT '"); ok { // as a real client answers
+		mark, _, _ := strings.Cut(end, "'")
+		out += "\x00" + mark + "\x00"
+	}
+	_, _ = io.WriteString(w, out)
+	return err
 }
 func (e *fakeEngine) CopyIn(context.Context, string, string, string) error { return nil }
 func (e *fakeEngine) HTTP(context.Context, string, model.HTTPProbe) (int, string, error) {

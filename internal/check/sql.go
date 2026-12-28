@@ -1,10 +1,15 @@
 package check
 
 import (
+	"bufio"
 	"context"
+	"crypto/rand"
 	"errors"
+	"io"
 	"regexp"
 	"strings"
+	"sync/atomic"
+	"time"
 
 	"github.com/kinryulabs/undisaster/internal/model"
 )
@@ -19,6 +24,10 @@ import (
 //   - mysql --batch ends each row with a newline, puts a tab between columns, and
 //     writes newline, tab, NUL and backslash inside values as \n \t \0 \\. NULL is
 //     printed as the word NULL.
+//
+// A container engine can lose the query, a part of the answer, or the end of either, and
+// still report success or wait for ever. So the last row has to be a word made up for this
+// call, and the client is told to quit rather than left to find the end of its input.
 const (
 	psqlScript = `IFS= read -r p
 if [ -n "$p" ]; then PGPASSWORD=$p; export PGPASSWORD; fi
@@ -37,6 +46,8 @@ var (
 	errTooLong  = errors.New("password contains a line break")
 	errBadSize  = errors.New("the second column is not a size")
 	errNotSetUp = errors.New("no database set up")
+	errRowSize  = errors.New("a row is too long")
+	errNoAnswer = errors.New("no complete answer")
 )
 
 // queryService runs query in the service's own database client and calls each once per
@@ -50,7 +61,8 @@ func queryService(ctx context.Context, env *model.Env, service, query string, si
 	if strings.ContainsAny(l.Password, "\r\n\x00") {
 		return errTooLong
 	}
-	stdin := []byte(l.Password + "\n" + trimQuery(query) + "\n;\n")
+	mark := rand.Text()
+	stdin := []byte(l.Password + "\n" + trimQuery(query) + "\n;\nSELECT '" + mark + "';\n\\q\n")
 	user, db := l.User, l.Database
 	var argv []string
 	mysql := false
@@ -72,20 +84,17 @@ func queryService(ctx context.Context, env *model.Env, service, query string, si
 	default:
 		return errNotSetUp
 	}
-	out, err := env.Engine.Exec(ctx, id, argv, stdin)
-	if err != nil {
-		return err
-	}
-	end, column := "\x00", columnSep
+	end, column := byte(0), columnSep
 	if mysql {
-		end, column = "\n", "\t"
+		end, column = '\n', "\t"
 	}
-	for out != "" {
-		var row string
-		row, out, _ = strings.Cut(out, end)
+	return ask(ctx, env.Engine, id, argv, stdin, end, func(row string) (more bool, err error) {
+		if row == mark {
+			return false, nil
+		}
 		row, size, two := strings.Cut(row, column)
 		if two && (!sized || strings.Contains(size, column)) {
-			return errColumns
+			return false, errColumns
 		}
 		v := value{text: row, null: row == ""}
 		if mysql {
@@ -94,11 +103,73 @@ func queryService(ctx context.Context, env *model.Env, service, query string, si
 		if v.size = size; mysql && size == "NULL" {
 			v.size = ""
 		}
-		if !each(v) {
-			return nil
+		return each(v), nil
+	})
+}
+
+const maxRow = 64 << 20
+
+// ask runs a client and calls row for each row, until that wants no more. If the output
+// ends before, or stays away for too long, the error is errNoAnswer: whatever arrived
+// may be a part. The time that row takes does not count.
+func ask(ctx context.Context, eng model.Engine, id string, argv []string, stdin []byte, end byte, row func(string) (bool, error)) error {
+	limit := patience(ctx)
+	ctx, stop := context.WithCancel(ctx)
+	defer stop()
+	from, to := io.Pipe()
+	ended := make(chan error, 1)
+	go func() {
+		err := eng.ExecTo(ctx, id, argv, stdin, to)
+		to.Close()
+		ended <- err
+	}()
+	var silent atomic.Bool
+	timer := time.AfterFunc(limit, func() { silent.Store(true); stop() })
+	// An engine may never notice that the client has ended, so it is not waited for long.
+	finish := func() error {
+		timer.Stop()
+		defer time.AfterFunc(5*time.Second, stop).Stop()
+		_, _ = io.Copy(io.Discard, from)
+		return <-ended
+	}
+	defer finish()
+
+	in := bufio.NewReaderSize(from, 64<<10)
+	for {
+		timer.Reset(limit)
+		var text []byte
+		var err error
+		for more := true; more; {
+			var part []byte
+			part, err = in.ReadSlice(end)
+			text = append(text, part...)
+			more = errors.Is(err, bufio.ErrBufferFull)
+			if len(text) > maxRow {
+				return errRowSize
+			}
+		}
+		timer.Stop()
+		if err != nil { // the client ended without the mark
+			if err = <-ended; err == nil || silent.Load() {
+				err = errNoAnswer
+			}
+			ended <- err // for finish
+			return err
+		}
+		more, err := row(string(text[:len(text)-1]))
+		if !more || err != nil {
+			return err
 		}
 	}
-	return nil
+}
+
+// patience is how long a client may say nothing. There are up to three tries, and a slow
+// query on a large database needs most of the time it can get.
+func patience(ctx context.Context) time.Duration {
+	if until, ok := ctx.Deadline(); ok {
+		return time.Until(until) / 3
+	}
+	return 10 * time.Minute
 }
 
 var mysqlUnescape = strings.NewReplacer(`\\`, `\`, `\n`, "\n", `\t`, "\t", `\0`, "\x00")
@@ -122,6 +193,9 @@ func sqlCheck(ctx context.Context, env *model.Env, c model.Check) verdict {
 	return judge(c, env.Snapshot.Time, rows)
 }
 
+// lostContact now and then happens to MariaDB's client on a busy machine.
+var lostContact = regexp.MustCompile(`(?i)broken pipe|connection reset|lost connection|server closed|gone away|ERROR 20(06|13|26)`)
+
 var queryProblems = []struct {
 	match *regexp.Regexp
 	say   string
@@ -131,8 +205,9 @@ var queryProblems = []struct {
 	{regexp.MustCompile(`(?i)syntax`), "The query in the recipe is not valid for this database."},
 	{regexp.MustCompile(`(?i)permission denied|command denied`), "The database user in the recipe is not allowed to run the query."},
 	{regexp.MustCompile(`(?i)unknown database|database .* does not exist`), "The database named in the recipe does not exist, so the query could not be run."},
+	{lostContact, "The connection to the database broke, so the query could not be run."},
 	{regexp.MustCompile(`(?i)password|authentication|access denied|role .* does not exist`), "The database refused the login in the recipe, so the query could not be run."},
-	{regexp.MustCompile(`(?i)connect|server closed|gone away`), "The database could not be reached, so the query could not be run."},
+	{regexp.MustCompile(`(?i)connect`), "The database could not be reached, so the query could not be run."},
 }
 
 // queryFailed words an error without quoting it: database errors can repeat row
@@ -146,25 +221,31 @@ func queryFailed(ctx context.Context, env *model.Env, service string, err error)
 		return unproven("The second column of the query must be a file size in bytes.")
 	case errors.Is(err, errTooLong):
 		return unproven("The database password in the recipe contains a line break, which is not supported.")
+	case errors.Is(err, errRowSize):
+		return unproven("The query returned a value larger than undisaster can read.")
 	case errors.Is(err, errNotSetUp):
 		return unproven("The recipe does not set up a database for %s, so the query could not be run.", show(service))
 	case service != "" && stoppedService(ctx, env, service) != "":
 		return unproven("%s stopped running, so the query could not be run.", show(service))
 	}
+	if errors.Is(err, errNoAnswer) {
+		v := unproven("The database client gave no complete answer, although it was asked %d times. If the database is large, raise timeout in this drill; if not, the container engine is at fault.", tries)
+		v.again = true
+		return v
+	}
 	// Only a client that ran and failed has something to say about the query. sqlite has
 	// no client, and its errors always come from the database.
 	if code, ran := model.ExitCode(err); service != "" && !ran {
-		switch {
-		case strings.Contains(err.Error(), "output is larger than"):
-			return unproven("The query returned more data than undisaster can read at once.")
-		case code == 126 || code == 127:
+		if code == 126 || code == 127 {
 			return unproven("The database client was not found in the container, so the query could not be run.")
 		}
 		return unproven("The database client could not be run in the container, so the query gave no answer.")
 	}
 	for _, p := range queryProblems {
 		if p.match.MatchString(err.Error()) {
-			return unproven("%s", p.say)
+			v := unproven("%s", p.say)
+			v.again = p.match == lostContact
+			return v
 		}
 	}
 	return unproven("The database reported an error, so the query gave no answer.")

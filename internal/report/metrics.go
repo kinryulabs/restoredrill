@@ -4,20 +4,23 @@ import (
 	"bufio"
 	"fmt"
 	"io"
+	"strings"
 	"time"
 
 	"github.com/kinryulabs/undisaster/internal/model"
 )
 
+var label = strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`)
+
 // Metrics writes where every drill stands in Prometheus' text format, for the
-// textfile collector of its node exporter. Drill names need no escaping.
+// textfile collector of its node exporter. Names from other machines may hold anything.
 func Metrics(w io.Writer, states []State, now time.Time) error {
 	b := bufio.NewWriter(w)
 	metric := func(name, help string, value func(State) (float64, bool)) {
 		fmt.Fprintf(b, "# HELP undisaster_%s %s\n# TYPE undisaster_%s gauge\n", name, help, name)
 		for _, s := range states {
 			if v, ok := value(s); ok {
-				fmt.Fprintf(b, "undisaster_%s{drill=%q} %g\n", name, s.Drill.Name, v)
+				fmt.Fprintf(b, "undisaster_%s{drill=\"%s\"} %g\n", name, label.Replace(clean(s.Drill.Name)), v)
 			}
 		}
 	}

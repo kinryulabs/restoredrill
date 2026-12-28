@@ -4,6 +4,8 @@ package config
 import (
 	"errors"
 	"fmt"
+	"net"
+	"net/mail"
 	"net/url"
 	"os"
 	"path"
@@ -74,7 +76,10 @@ func Load(file string) (*model.Config, error) {
 		p.add("jobs is how many drills may run at the same time, from 1 to %d, or left out to decide by memory and processors, got %d", MaxJobs, c.Jobs)
 	}
 
-	if len(c.Drills) == 0 {
+	for i := range c.Others {
+		fix(p, "others", &c.Others[i], base)
+	}
+	if len(c.Drills) == 0 && len(c.Others) == 0 {
 		p.add("there are no drills. Add at least one under drills")
 	}
 	seen := map[string]bool{}
@@ -96,6 +101,9 @@ func Load(file string) (*model.Config, error) {
 		if d.MaxAge == 0 {
 			p.add("%s: it needs max_age. Without it, a backup job that stopped long ago would still pass. Allow a little more than the time between two backups, such as max_age: 2d for a nightly backup", where)
 		}
+		if d.Source.OlderThan > 0 && d.MaxAge > 0 && d.MaxAge <= d.Source.OlderThan {
+			p.add("%s: max_age must be longer than older_than, or no backup would ever fit both", where)
+		}
 		if d.MaxShrink != nil && (*d.MaxShrink < 1 || *d.MaxShrink > 100) {
 			p.add("%s: max_shrink is a percentage from 1 to 100, where 100 allows anything, got %d", where, *d.MaxShrink)
 		}
@@ -105,6 +113,7 @@ func Load(file string) (*model.Config, error) {
 			p.add("%s: %w", where, err)
 			continue
 		}
+		validateSample(p, where, d)
 		if d.Fingerprint, err = fingerprint(d); err != nil {
 			p.add("%s: %w", where, err)
 		}
@@ -116,6 +125,32 @@ func Load(file string) (*model.Config, error) {
 		return nil, err
 	}
 	return c, nil
+}
+
+var sampleText = regexp.MustCompile(`^([1-9][0-9]{0,5})([mgt])$`)
+
+func validateSample(p *problems, where string, d *model.Drill) {
+	if d.Sample == "" {
+		return
+	}
+	m := sampleText.FindStringSubmatch(d.Sample)
+	switch {
+	case m == nil:
+		p.add("%s: sample is how much to restore, such as 20g, got %q", where, d.Sample)
+		return
+	case d.Source.Type != "restic" && d.Source.Type != "dir":
+		p.add("%s: sample works with the source types restic and dir, not with %s", where, d.Source.Type)
+	case d.Loaded.Sample == nil:
+		p.add("%s: the recipe %s needs every file, so sample does not work with it. Leave it out", where, d.Loaded.Name)
+	default:
+		for _, f := range slices.Concat(d.Loaded.Sample.Paths, d.Loaded.Sample.Listed) {
+			if strings.ContainsAny(f, `*?[\`) {
+				p.add("%s: sample works only with plain paths, and %q has a *, ?, [ or backslash. Write the path in full, or leave out sample", where, f)
+			}
+		}
+	}
+	n, _ := strconv.ParseInt(m[1], 10, 64)
+	d.SampleBytes = n * map[string]int64{"m": 1e6, "g": 1e9, "t": 1e12}[m[2]]
 }
 
 // trusted refuses, for root, a file that somebody else could have changed: a config can
@@ -141,6 +176,9 @@ var (
 	drillName = regexp.MustCompile(`^[a-z0-9-]+$`)
 	repoKind  = regexp.MustCompile(`^(sftp|rest|s3|b2|azure|gs|swift|rclone):`)
 )
+
+// RemoteRepo tells whether a restic repository's address is something else than a folder.
+func RemoteRepo(repo string) bool { return repoKind.MatchString(repo) }
 
 // resolvePath expands a leading ~ and makes s absolute, relative to base.
 func resolvePath(s, base string) (string, error) {
@@ -176,6 +214,9 @@ func validateSource(p *problems, where string, s *model.SourceSpec, base string)
 	where += ": source"
 	if s.Type != "command" && (len(s.Command) > 0 || len(s.TimeCommand) > 0) {
 		p.add("%s: command and time_command are only for type command. Remove them, or change the type", where)
+	}
+	if s.OlderThan > 0 && s.Type != "restic" && s.Type != "archive" {
+		p.add("%s: older_than works with the types restic and archive, where older backups can be told apart. Remove it", where)
 	}
 	switch s.Type {
 	case "restic":
@@ -296,7 +337,7 @@ func validateNotify(p *problems, where string, n *model.Notify, base string) {
 	}
 	count := 0
 	// The addresses often hold a secret, so messages do not repeat them.
-	for _, dest := range [][2]string{{"webhook", n.Webhook}, {"ntfy", n.Ntfy}, {"ping", n.Ping}} {
+	for _, dest := range [][2]string{{"webhook", n.Webhook}, {"ntfy", n.Ntfy}, {"ping", n.Ping}, {"discord", n.Discord}, {"slack", n.Slack}, {"gotify", n.Gotify}} {
 		name, u := dest[0], dest[1]
 		if u == "" {
 			continue
@@ -313,7 +354,50 @@ func validateNotify(p *problems, where string, n *model.Notify, base string) {
 			fix(p, where+": command", &n.Command[0], base)
 		}
 	}
+	if n.Telegram != "" {
+		count++
+		if !telegramChat.MatchString(n.Telegram) {
+			p.add("%s: telegram must be the number of a chat, such as 123456789, or the @name of a channel", where)
+		}
+	}
+	if n.Email != "" {
+		count++
+		validateEmail(p, where, n)
+	} else if n.From != "" || n.SMTP != "" || n.User != "" || n.PasswordFile != "" {
+		p.add("%s: from, smtp, user and password_file are only for email. Remove them, or set email to who should get the mail", where)
+	}
+	switch {
+	case n.TokenFile == "" && (n.Telegram != "" || n.Gotify != ""):
+		p.add("%s: it needs token_file, a file that holds the token", where)
+	case n.TokenFile != "" && n.Telegram == "" && n.Gotify == "" && n.Ntfy == "" && n.Discord == "" && n.Slack == "":
+		p.add("%s: token_file is only for telegram, gotify, ntfy, discord and slack. Remove it", where)
+	}
+	fix(p, where+": token_file", &n.TokenFile, base)
+	fix(p, where+": password_file", &n.PasswordFile, base)
 	if count != 1 {
-		p.add("%s: it needs exactly one of webhook, ntfy, command or ping, but has %d. Use a separate entry for each", where, count)
+		p.add("%s: it needs exactly one of ntfy, discord, slack, telegram, gotify, email, webhook, command or ping, but has %d. Use a separate entry for each", where, count)
+	}
+}
+
+var telegramChat = regexp.MustCompile(`^(-?[0-9]+|@[A-Za-z0-9_]+)$`)
+
+func validateEmail(p *problems, where string, n *model.Notify) {
+	if _, err := mail.ParseAddressList(n.Email); err != nil {
+		p.add("%s: email must be an address such as me@example.org, or several with commas between them", where)
+	}
+	if host, port, err := net.SplitHostPort(n.SMTP); err != nil || host == "" || port == "" || strings.Contains(n.SMTP, "/") {
+		p.add("%s: it needs smtp, the mail server and its port, such as mail.example.org:587", where)
+	}
+	if (n.User == "") != (n.PasswordFile == "") {
+		p.add("%s: user and password_file, a file that holds the password, go together. Set both, or neither if the mail server asks for no login", where)
+	}
+	if n.From == "" {
+		if n.From = n.User; !strings.Contains(n.User, "@") {
+			p.add("%s: it needs from, the address the mail comes from", where)
+			return
+		}
+	}
+	if _, err := mail.ParseAddress(n.From); err != nil {
+		p.add("%s: from must be an address such as backup@example.org", where)
 	}
 }

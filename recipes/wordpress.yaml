@@ -1,0 +1,259 @@
+name: wordpress
+description: WordPress with MariaDB or MySQL. Proves that the site's pages, accounts, uploads, theme and plugins come back, and that visitors can see it.
+vars:
+  html: {help: "the site's folder inside the backup; the one that holds wp-config.php and wp-content", required: true}
+  dump: {help: "the database dump inside the backup, made by mariadb-dump or mysqldump; with * the newest match is used", required: true}
+  version: {help: "WordPress version, if you like with the PHP version, as in 7.2.0-php8.3; must match the live server", default: "7.2.0"}
+  image: {help: "database image to load into; the same product and major version as the live server, never older", default: "docker.io/library/mariadb:11.8.10"}
+  table_prefix: {help: "$table_prefix in wp-config.php, or WORDPRESS_TABLE_PREFIX", default: wp_}
+  min_users: {help: "fewest accounts you would expect", default: "1"}
+  min_posts: {help: "fewest published posts and pages you would expect, both together", default: "1"}
+  used_within: {help: "WordPress looked for updates, or somebody wrote something, at most this long before the backup; empty to skip", default: "7d"}
+  max_missing: {help: "uploads, and again smaller copies of images, that may be missing or have the wrong size", default: "0"}
+  max_cut_off: {help: "images, PDF and office files that may be cut off or scrambled, if some are like that on the live server too", default: "0"}
+  max_damaged: {help: "percent of images, PDFs and the like that may hold something else than their name says; many more point to ransomware or a failing disk", default: "5"}
+  dump_age: {help: "the dump was written at most this long before the backup; empty to skip", default: "2d"}
+services:
+  - name: database
+    image: "${image}"
+    env: # MariaDB's image understands these names too
+      MYSQL_ROOT_PASSWORD: undisaster
+      MYSQL_DATABASE: wordpress
+    ready:
+      # Over TCP: the image's first-start server, which goes away again, has only a socket.
+      exec:
+        - sh
+        - -c
+        - c=mariadb-admin; command -v $c >/dev/null 2>&1 || c=mysqladmin; $c --host=127.0.0.1 --protocol=tcp ping
+      timeout: 5m
+    load:
+      engine: mysql
+      dump: "${dump}"
+      newest: "${dump_age}"
+      database: wordpress
+      user: root
+      password: undisaster
+  - name: wordpress
+    image: "docker.io/library/wordpress:${version}-apache"
+    mounts:
+      - {from: "${html}", to: /var/www/html}
+    env:
+      WORDPRESS_TABLE_PREFIX: "${table_prefix}" # read by the wp-config.php of this image
+    # The restored wp-config.php still names the live database. PHP runs another file
+    # before it, and what is defined there first wins. So nothing in the copy is edited.
+    command:
+      - sh
+      - -ec
+      - |
+        cat > /undisaster.php <<'END'
+        <?php
+        define('DB_HOST', 'database');
+        define('DB_NAME', 'wordpress');
+        define('DB_USER', 'root');
+        define('DB_PASSWORD', 'undisaster');
+        define('MYSQL_CLIENT_FLAGS', 0);
+        define('WP_CACHE', false); # a saved page would prove nothing
+        define('DISABLE_WP_CRON', true);
+        define('AUTOMATIC_UPDATER_DISABLED', true);
+        define('WP_HTTP_BLOCK_EXTERNAL', true);
+        if (($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '') === 'https') $_SERVER['HTTPS'] = 'on';
+        END
+        # As "admin" values, so that a restored .htaccess cannot change them.
+        cat > /etc/apache2/conf-enabled/undisaster.conf <<'END'
+        php_admin_value auto_prepend_file /undisaster.php
+        php_admin_flag display_errors off
+        END
+        cd /var/www/html
+        # The image adds its own themes and plugins, so note first what the backup has.
+        find wp-content/themes wp-content/plugins -maxdepth 3 -type f > /restored 2>/dev/null || true
+        # Add-ons that ask a cache server, or answer with saved pages.
+        rm -f wp-content/object-cache.php wp-content/advanced-cache.php .maintenance
+        chown -R www-data:www-data .
+        exec docker-entrypoint.sh apache2-foreground
+    ready:
+      # Any answer will do. The checks below judge it, and say what is wrong.
+      exec: [curl, --silent, --output, /dev/null, "http://127.0.0.1/wp-includes/version.php"]
+      timeout: 15m # handing over many files takes a while
+checks:
+  - type: files
+    name: WordPress's settings are in the backup
+    path: "${html}/wp-config.php"
+    min_bytes: 1
+  - type: file_types
+    name: Images, documents and the like hold what their names say
+    path: "${html}/wp-content"
+    max_damaged: "${max_damaged}"
+  - type: files
+    name: The dump was written shortly before the backup
+    path: "${dump}"
+    min_bytes: 1
+    newest: "${dump_age}"
+  - type: sql
+    name: The database has WordPress's tables in it
+    service: database
+    query: SELECT count(*) FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = '${table_prefix}users'
+    min: 1
+  - type: sql
+    name: The user accounts are there
+    service: database
+    query: SELECT count(*) FROM ${table_prefix}users
+    min: "${min_users}"
+  - type: sql
+    name: The published posts and pages are there
+    service: database
+    query: SELECT count(*) FROM ${table_prefix}posts WHERE post_type IN ('post', 'page') AND post_status = 'publish'
+    min: "${min_posts}"
+  - type: sql
+    name: The site was in use shortly before the backup
+    service: database
+    # Visits make WordPress look for updates twice a day. It notes when, also if it finds none.
+    query: >-
+      SELECT max(t) FROM (
+        SELECT CAST(substring_index(substring_index(option_value, '"last_checked";i:', -1), ';', 1) AS UNSIGNED) AS t
+        FROM ${table_prefix}options
+        WHERE option_name LIKE '\_site\_transient\_update\_%' AND option_value LIKE '%"last_checked";i:%'
+        UNION ALL SELECT timestampdiff(SECOND, '1970-01-01', max(post_modified_gmt)) FROM ${table_prefix}posts WHERE post_status <> 'future'
+        UNION ALL SELECT timestampdiff(SECOND, '1970-01-01', max(comment_date_gmt)) FROM ${table_prefix}comments) AS uses
+    newest: "${used_within}"
+  - type: files_match
+    name: Every upload is there
+    service: database
+    # Many sites shrink images and PDFs afterwards without telling WordPress, so for
+    # those the size it noted means little. Below they are checked in another way.
+    query: >-
+      SELECT f.meta_value, CASE WHEN p.post_mime_type NOT LIKE 'image/%' AND p.post_mime_type <> 'application/pdf'
+        AND m.meta_value LIKE '%"filesize";i:%' AND m.meta_value NOT LIKE '%"sizes";a:%'
+        THEN CAST(substring_index(substring_index(m.meta_value, '"filesize";i:', -1), ';', 1) AS UNSIGNED) END
+      FROM ${table_prefix}posts p
+      JOIN ${table_prefix}postmeta f ON f.post_id = p.ID AND f.meta_key = '_wp_attached_file'
+      LEFT JOIN ${table_prefix}postmeta m ON m.post_id = p.ID AND m.meta_key = '_wp_attachment_metadata'
+      WHERE p.post_type = 'attachment'
+    root: "${html}/wp-content/uploads"
+    min: 0 # a site without any is fine
+    max_missing: "${max_missing}"
+  - type: exec
+    name: The theme and all active plugins are in the backup
+    service: wordpress
+    show: true
+    command:
+      - php
+      - -r
+      - |
+        $db = new mysqli("database", "root", "undisaster", "wordpress");
+        $option = fn($name) => $db->execute_query("SELECT option_value FROM $argv[1]options WHERE option_name = ?", [$name])->fetch_column();
+        require "/var/www/html/wp-includes/version.php";
+        if ($option("db_version") > $wp_db_version) {
+          echo "the database comes from a newer WordPress: set version to that of the live server\n";
+          exit(126);
+        }
+        $want = ["themes/" . $option("template") . "/style.css", "themes/" . $option("stylesheet") . "/style.css"];
+        foreach (unserialize($option("active_plugins"), ["allowed_classes" => false]) ?: [] as $plugin) $want[] = "plugins/$plugin";
+        $have = array_flip(file("/restored", FILE_IGNORE_NEW_LINES));
+        $lost = array_filter(array_unique($want), fn($file) => !isset($have["wp-content/$file"]));
+        foreach ($lost as $file) echo "$file is missing\n";
+        exit($lost ? 1 : 0);
+      - "${table_prefix}"
+  - type: exec
+    name: The other sizes of every image are there
+    service: wordpress
+    show: true
+    # Pages show these, and WordPress does not make them again by itself.
+    command:
+      - php
+      - -r
+      - |
+        $db = new mysqli("database", "root", "undisaster", "wordpress");
+        $lost = [];
+        $rows = $db->query("SELECT f.meta_value, m.meta_value FROM $argv[1]postmeta f
+          JOIN $argv[1]postmeta m ON m.post_id = f.post_id AND m.meta_key = '_wp_attachment_metadata'
+          JOIN $argv[1]posts p ON p.ID = f.post_id AND p.post_type = 'attachment'
+          WHERE f.meta_key = '_wp_attached_file'", MYSQLI_USE_RESULT);
+        while ([$file, $about] = $rows->fetch_row()) {
+          $about = @unserialize($about, ["allowed_classes" => false]);
+          if (!is_array($about)) continue;
+          $names = array_column((array) ($about["sizes"] ?? []), "file");
+          if (isset($about["original_image"])) $names[] = $about["original_image"];
+          foreach (array_unique($names) as $name) {
+            $path = ltrim(dirname($file) . "/$name", "./");
+            if (!@filesize("/var/www/html/wp-content/uploads/$path")) $lost[] = $path;
+          }
+        }
+        if (count($lost) > $argv[2]) { echo implode("\n", $lost), "\n"; exit(1); }
+      - "${table_prefix}"
+      - "${max_missing}"
+  - type: exec
+    name: No image, PDF or office file is cut off or scrambled
+    service: wordpress
+    show: true
+    # These kinds of files have a recognisable end.
+    command:
+      - php
+      - -d
+      - memory_limit=1G
+      - -r
+      - |
+        function cut($file) {
+          $size = filesize($file);
+          $head = file_get_contents($file, false, null, 0, 12);
+          $tail = file_get_contents($file, false, null, max(0, $size - 70000));
+          if (str_starts_with($head, "\x89PNG")) return !str_contains($tail, "IEND");
+          if (str_starts_with($head, "%PDF-")) return !str_contains($tail, "%%EOF");
+          if (str_starts_with($head, "PK\x03\x04")) return !str_contains($tail, "PK\x05\x06");
+          if (str_starts_with($head, "RIFF")) return unpack("V", $head, 4)[1] + 8 > $size;
+          if (str_starts_with($head, "\xff\xd8\xff") && $size < 200000000) {
+            // The end must come after the start of the last picture: the first can be a preview.
+            $all = file_get_contents($file);
+            $last = preg_match_all('/\xff\xda\x00[\x08\x0a\x0c\x0e][\x01-\x04]/', $all, $m, PREG_OFFSET_CAPTURE) ? end($m[0])[1] : 0;
+            return strpos($all, "\xff\xd9", $last) === false;
+          }
+          // Text and other known kinds are left alone: they were called that on the live server too.
+          // An office file with a password starts like an old one.
+          if (preg_match('/^(?:....ftyp|GIF8|BM|II\*|MM\x00|\xd0\xcf\x11\xe0|Rar!|7z|\x1f\x8b)/s', $head)) return false;
+          return preg_match('/[-.](pdf|png|jpe?g|webp|zip|docx|xlsx|pptx|odt|ods|odp|epub)$/i', $file)
+            && ($size == 0 || preg_match('/[\x00-\x08]/', $head . substr($tail, 0, 1000)));
+        }
+        $bad = [];
+        $root = "/var/www/html/wp-content/uploads";
+        if (is_dir($root)) {
+          foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator($root, FilesystemIterator::SKIP_DOTS)) as $file) {
+            if ($file->isFile() && cut((string) $file)) $bad[] = substr($file, strlen($root) + 1);
+          }
+        }
+        if (count($bad) > $argv[1]) { echo implode("\n", $bad), "\n"; exit(1); }
+      - "${max_cut_off}"
+  - type: exec
+    name: Visitors see the site and its newest page
+    service: wordpress
+    show: true
+    command:
+      - php
+      - -r
+      - |
+        $db = new mysqli("database", "root", "undisaster", "wordpress");
+        $home = $db->query("SELECT option_value FROM $argv[1]options WHERE option_name = 'home'")->fetch_column();
+        $post = $db->query("SELECT ID FROM $argv[1]posts WHERE post_type IN ('post', 'page') AND post_status = 'publish'
+          ORDER BY post_modified_gmt DESC, ID DESC LIMIT 1")->fetch_column();
+        $site = parse_url($home);
+        // Asks as if at the live address, so that WordPress does not send us there.
+        function get($url, $site) {
+          for ($i = 0; $i < 6; $i++) {
+            $u = parse_url($url);
+            $c = curl_init("http://127.0.0.1" . ($u["path"] ?? "/") . (isset($u["query"]) ? "?$u[query]" : ""));
+            curl_setopt_array($c, [CURLOPT_RETURNTRANSFER => true, CURLOPT_TIMEOUT => 120, CURLOPT_HTTPHEADER => [
+              "Host: $site[host]" . (isset($site["port"]) ? ":$site[port]" : ""), "X-Forwarded-Proto: $site[scheme]"]]);
+            $body = (string) curl_exec($c);
+            $status = curl_getinfo($c, CURLINFO_RESPONSE_CODE);
+            $next = curl_getinfo($c, CURLINFO_REDIRECT_URL);
+            if (!$next) break;
+            $url = $next;
+          }
+          if (str_contains($url, "/wp-admin/install.php") || str_contains($url, "/wp-admin/setup-config.php")) return "WordPress wants to be installed anew";
+          if ($status != 200) return "HTTP status $status";
+          return stripos($body, "</html>") === false ? "the page is empty or stops halfway" : "";
+        }
+        $bad = false;
+        foreach (["the front page" => "$home/", "the newest post or page" => $post ? "$home/?p=$post" : null] as $what => $url) {
+          if ($url && $why = get($url, $site)) { $bad = true; echo "$what: $why\n"; }
+        }
+        exit($bad ? 1 : 0);
+      - "${table_prefix}"

@@ -6,6 +6,8 @@ vars:
   min_bytes: {help: "fewest bytes you would expect, all files together", default: "1"}
   newest: {help: "the newest file should be at most this old when the backup ran", default: "3650d"}
   max_damaged: {help: "percent of photos, documents, archives and the like that may hold something else than their name says; many more point to ransomware or a failing disk", default: "5"}
+sample:
+  paths: ["${path}"]
 checks:
   - type: files
     name: The files are there and recent enough

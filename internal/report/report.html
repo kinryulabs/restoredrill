@@ -82,6 +82,9 @@ time { font-variant-numeric: tabular-nums; }
 {{- if not .Snapshot.Time.IsZero}}
 <dt>Backup tested</dt><dd><time datetime="{{iso .Snapshot.Time}}">{{call $.Stamp .Snapshot.Time}}</time></dd>
 {{- end}}{{end}}
+{{- with .Trend}}
+<dt>Over time</dt><dd>{{.}}</dd>
+{{- end}}
 </dl>
 {{- with .Last}}{{if .Checks}}
 <h3>Checks in the last drill</h3>

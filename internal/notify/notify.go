@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/kinryulabs/undisaster/internal/model"
 )
@@ -55,6 +56,7 @@ func Send(ctx context.Context, ns []model.Notify, r model.Result) error {
 			errs = append(errs, fmt.Errorf("notification %d: \"on\" must be failure or always", i+1))
 			continue
 		}
+		before := len(targets)
 		add := func(kind string, send func(context.Context) error) {
 			targets = append(targets, target{fmt.Sprintf("notification %d (%s)", i+1, kind), send})
 		}
@@ -64,13 +66,28 @@ func Send(ctx context.Context, ns []model.Notify, r model.Result) error {
 			})
 		}
 		if n.Ntfy != "" {
-			add("ntfy", func(ctx context.Context) error { return post(ctx, n.Ntfy, []byte(message(r)), ntfyHeaders(r)) })
+			add("ntfy", func(ctx context.Context) error { return ntfy(ctx, n, r) })
 		}
 		if len(n.Command) > 0 {
 			add("command", func(ctx context.Context) error { return run(ctx, n.Command, body) })
 		}
-		if n.Webhook == "" && n.Ntfy == "" && len(n.Command) == 0 {
-			errs = append(errs, fmt.Errorf("notification %d: no webhook, ntfy or command is set", i+1))
+		if n.Discord != "" {
+			add("discord", func(ctx context.Context) error { return discord(ctx, n, r) })
+		}
+		if n.Slack != "" {
+			add("slack", func(ctx context.Context) error { return slack(ctx, n, r) })
+		}
+		if n.Telegram != "" {
+			add("telegram", func(ctx context.Context) error { return telegram(ctx, n, r) })
+		}
+		if n.Gotify != "" {
+			add("gotify", func(ctx context.Context) error { return gotify(ctx, n, r) })
+		}
+		if n.Email != "" {
+			add("email", func(ctx context.Context) error { return email(ctx, n, r) })
+		}
+		if len(targets) == before {
+			errs = append(errs, fmt.Errorf("notification %d: no webhook, ntfy, command or other target is set", i+1))
 		}
 	}
 
@@ -180,17 +197,37 @@ func run(ctx context.Context, argv []string, stdin []byte) error {
 	return errors.New("could not be run")
 }
 
-func ntfyHeaders(r model.Result) map[string]string {
-	title, tag, priority := "Backup drill passed", "white_check_mark", "default"
+func ntfy(ctx context.Context, n model.Notify, r model.Result) error {
+	tag, priority := "white_check_mark", "default"
 	switch r.Status {
 	case model.Fail:
-		title, tag, priority = "Backup would not come back", "x", "high"
+		tag, priority = "x", "high"
 	case model.Error:
-		title, tag = "Backup drill could not be carried out", "warning"
+		tag = "warning"
 	}
-	// ntfy decodes RFC 2047, which header values need beyond ASCII.
-	title = mime.QEncoding.Encode("utf-8", oneLine(title+": "+r.Drill))
-	return map[string]string{"Title": title, "Tags": tag, "Priority": priority, "Content-Type": "text/plain; charset=utf-8"}
+	headers := map[string]string{
+		// ntfy decodes RFC 2047, which header values need beyond ASCII.
+		"Title": mime.QEncoding.Encode("utf-8", oneLine(title(r)+": "+r.Drill)),
+		"Tags":  tag, "Priority": priority, "Content-Type": "text/plain; charset=utf-8",
+	}
+	if n.TokenFile != "" {
+		token, err := readToken(n.TokenFile)
+		if err != nil {
+			return err
+		}
+		headers["Authorization"] = "Bearer " + token
+	}
+	return post(ctx, n.Ntfy, []byte(noLinks(message(r))), headers)
+}
+
+func title(r model.Result) string {
+	switch r.Status {
+	case model.Fail:
+		return "Backup would not come back"
+	case model.Error:
+		return "Backup drill could not be carried out"
+	}
+	return "Backup drill passed"
 }
 
 func message(r model.Result) string {
@@ -202,16 +239,29 @@ func message(r model.Result) string {
 		}
 	}
 	// ntfy turns messages over 4 KB into attachments.
-	s := b.String()
-	if len(s) > 3500 {
-		s = strings.ToValidUTF8(s[:3500], "") + "…"
+	return shorten(b.String(), 3500, utf8.RuneLen)
+}
+
+// shorten cuts s so that the sizes of its characters add up to no more than limit,
+// the mark that it was cut included.
+func shorten(s string, limit int, size func(rune) int) string {
+	total, cut := 0, 0
+	for i, r := range s {
+		if total+size('…') <= limit {
+			cut = i
+		}
+		if total += size(r); total > limit {
+			return s[:cut] + "…"
+		}
 	}
 	return s
 }
 
+// oneLine also drops the characters that make text read backwards, with which a file
+// name could pose as something else.
 func oneLine(s string) string {
 	return strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) {
+		if unicode.IsControl(r) || unicode.In(r, unicode.Bidi_Control, unicode.Zl, unicode.Zp) {
 			return ' '
 		}
 		return r

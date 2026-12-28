@@ -105,6 +105,9 @@ func fileTypes(ctx context.Context, env *model.Env, c model.Check) verdict {
 		if !d.Type().IsRegular() || !kind(d.Name()) {
 			return nil
 		}
+		if info, err := d.Info(); err == nil && env.OnlyListed(info) {
+			return nil
+		}
 		f, err := OpenFile(p)
 		if err != nil {
 			unreadable++

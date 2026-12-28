@@ -156,7 +156,7 @@ func TestTimeout(t *testing.T) {
 func TestLongMessage(t *testing.T) {
 	r := res(model.Fail)
 	r.Summary = strings.Repeat("é", 5000)
-	if m := message(r); len(m) > 3510 || !strings.HasSuffix(m, "é…") {
+	if m := message(r); len(m) > 3500 || !strings.HasSuffix(m, "é…") {
 		t.Errorf("%d bytes", len(m))
 	}
 }

@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"hash/fnv"
+	"io"
 	"os"
 	"os/exec"
 	"path"
@@ -63,9 +64,14 @@ func HelperImages() []string { return []string{helperImage} }
 type cli struct {
 	bin      string // podman | docker
 	rootless bool   // rootless podman
-	label    string // labelBase, except in tests, which must not see real runs
-	scope    string // Cleanup never goes beyond it
-	storage  string // where the engine keeps containers, "" when unknown
+	// mayGainPrivileges leaves out no-new-privileges for podman run by root with AppArmor.
+	// Together they stop programs in the container from sending signals to themselves, and
+	// those written in Go then hang, such as the one that starts PostgreSQL. AppArmor and
+	// the short list of capabilities remain.
+	mayGainPrivileges bool
+	label             string // labelBase, except in tests, which must not see real runs
+	scope             string // Cleanup never goes beyond it
+	storage           string // where the engine keeps containers, "" when unknown
 
 	mu      sync.Mutex        // guards network and container creation
 	helpers map[string]string // run ID -> probe container
@@ -110,18 +116,19 @@ func open(bin, scope string) (*cli, error) {
 	defer cancel()
 	c := &cli{bin: bin, label: labelBase, scope: scope, helpers: map[string]string{}}
 	if bin == "podman" {
-		out, err := c.run(ctx, nil, nil, "info", "--format", "{{.Host.Security.Rootless}} {{.Host.ServiceIsRemote}} {{.Store.GraphRoot}}")
+		out, err := c.run(ctx, nil, nil, "info", "--format", "{{.Host.Security.Rootless}} {{.Host.ServiceIsRemote}} {{.Host.Security.AppArmorEnabled}} {{.Store.GraphRoot}}")
 		if err != nil {
 			return nil, err
 		}
-		f := strings.SplitN(strings.TrimSpace(out), " ", 3)
-		if len(f) != 3 {
+		f := strings.SplitN(strings.TrimSpace(out), " ", 4)
+		if len(f) != 4 {
 			return nil, fmt.Errorf("podman info: unexpected output %q", tail(out, 100))
 		}
 		if f[1] == "true" {
 			return nil, errors.New("podman is a remote client here: undisaster needs podman on the same machine")
 		}
-		c.rootless, c.storage = f[0] == "true", f[2]
+		c.rootless, c.storage = f[0] == "true", f[3]
+		c.mayGainPrivileges = !c.rootless && f[2] == "true"
 		return c, nil
 	}
 	out, err := c.run(ctx, nil, nil, "--version")
@@ -232,7 +239,6 @@ func (c *cli) createArgs(runID, name, host string) []string {
 		// Nothing listens there, so outside names fail at once. On docker this
 		// also stops the built-in DNS from forwarding through the host.
 		"--dns=127.0.0.1",
-		"--security-opt=no-new-privileges",
 		// One SELinux level for the whole run: ":Z" then keeps other containers
 		// out while two services can still share a folder. No effect elsewhere.
 		"--security-opt=label=level:"+selinuxLevel(runID),
@@ -243,6 +249,9 @@ func (c *cli) createArgs(runID, name, host string) []string {
 		"--no-healthcheck",
 		"--log-opt=max-size=10m",
 	)
+	if !c.mayGainPrivileges {
+		a = append(a, "--security-opt=no-new-privileges")
+	}
 	a = append(a, ipv6Off()...)
 	if c.bin == "podman" {
 		// Podman's default log driver can be the system journal, where a restored
@@ -574,34 +583,45 @@ func (c *cli) OutOfMemory(ctx context.Context, id string) bool {
 // The error works with model.ExitCode only when the command ran and failed by
 // itself: not when the engine failed, nor when the whole container stopped.
 func (c *cli) Exec(ctx context.Context, id string, argv []string, stdin []byte) (string, error) {
+	out := &capped{max: maxStdout}
+	err := c.ExecTo(ctx, id, argv, stdin, out)
+	if err != nil && out.full != nil {
+		err = c.failure(ctx, "exec", "", out.full)
+	}
+	return out.b.String(), err
+}
+
+// ExecTo implements model.Engine. It does not promise that all output arrives: a client
+// that loses its connection may still end well. Where that matters, ask for an end mark.
+func (c *cli) ExecTo(ctx context.Context, id string, argv []string, stdin []byte, stdout io.Writer) error {
 	if !ctrRe.MatchString(id) {
-		return "", fmt.Errorf("bad container ID %q", id)
+		return fmt.Errorf("bad container ID %q", id)
 	}
 	if len(argv) == 0 {
-		return "", errors.New("exec: no command")
+		return errors.New("exec: no command")
 	}
-	out, errOut, err := c.runBoth(ctx, nil, stdin, execArgs(id, argv, stdin != nil)...)
+	errOut, err := c.runTo(ctx, nil, stdin, stdout, execArgs(id, argv, stdin != nil)...)
 	if err == nil {
-		return out, nil
+		return nil
 	}
 	failure := c.failure(ctx, "exec", errOut, err)
 	var exit *exec.ExitError
 	if ctx.Err() != nil || !errors.As(err, &exit) {
-		return out, failure
+		return failure
 	}
 	// 126 and 127 mean that the command could not run, or says so itself. ExitCode does
 	// not count them as an answer, but its callers can tell them apart.
 	if code := exit.ExitCode(); code != 126 && code != 127 && c.engineFailed(code, errOut) {
-		return out, failure
+		return failure
 	}
 	// Both engines can pass off "the container is not running" as an ordinary
 	// exit status, and a command killed along with its container proves nothing.
 	if up, rerr := c.Running(ctx, id); rerr != nil {
-		return out, fmt.Errorf("%w (and the container could not be checked: %w)", failure, rerr)
+		return fmt.Errorf("%w (and the container could not be checked: %w)", failure, rerr)
 	} else if !up {
-		return out, fmt.Errorf("the container is not running: %w", failure)
+		return fmt.Errorf("the container is not running: %w", failure)
 	}
-	return out, &commandError{failure, exit.ExitCode()}
+	return &commandError{failure, exit.ExitCode()}
 }
 
 // commandError is a command that ran inside a container and failed.

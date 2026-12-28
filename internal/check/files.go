@@ -7,6 +7,7 @@ import (
 	"io"
 	"io/fs"
 	"net/url"
+	"os"
 	"path/filepath"
 	"regexp"
 	"time"
@@ -30,6 +31,9 @@ func files(ctx context.Context, env *model.Env, c model.Check) verdict {
 		return missingPath(env.Root, c.Path, err)
 	}
 	if c.SHA256 != "" {
+		if info, err := os.Lstat(start); err == nil && env.OnlyListed(info) {
+			return unproven("%s was not in the sample, so its checksum is not known.", show(c.Path))
+		}
 		if v := sameSum(ctx, start, c); v.status != model.Pass {
 			return v
 		}

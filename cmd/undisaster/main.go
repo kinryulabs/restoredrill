@@ -35,6 +35,8 @@ const usage = `undisaster restores your backups and checks that the app comes ba
 
 Usage:
   undisaster init                  write a starter undisaster.yaml
+  undisaster init --repo REPO --password-file FILE [--env-file FILE]
+  undisaster init --dir FOLDER     write one that fits a restic or a plain backup
   undisaster recipes [name]        list the built-in recipes, or show one's settings
   undisaster validate              check the config file for mistakes
   undisaster check [drill ...]     and that every backup opens, without restoring
@@ -43,6 +45,7 @@ Usage:
   undisaster status                when each backup was last proven to restore
   undisaster clean                 remove leftovers of interrupted drills
   undisaster selftest              prove that undisaster notices broken backups
+  undisaster completion SHELL      print completion for bash, zsh or fish
   undisaster version
 
 Options:
@@ -51,6 +54,7 @@ Options:
   --verbose           show every step and app output (run); it may contain private data
   --due               run only drills that are due (run)
   --jobs N            drills at the same time; decided by memory and processors if left out (run)
+  --for 3h            start no more drills after this long; the rest go first next time (run)
   --accept-shrink     let the backup be much smaller than last time, once (run)
   --html FILE         also write a status page (run, status)
   --metrics FILE      also write metrics for Prometheus (run, status)
@@ -58,35 +62,13 @@ Options:
 Exit status: 0 all good, 1 a backup failed or is overdue, 2 could not be tested.
 `
 
-const starter = `# undisaster: https://github.com/kinryulabs/undisaster
-# Run "undisaster recipes" to see the apps it knows.
-# All settings: https://github.com/kinryulabs/undisaster/blob/main/docs/config.md
-
-drills:
-  - name: documents
-    every: 7d          # say so if this has not been proven for a week
-    max_age: 2d        # fail if the newest backup is older than this
-    source:
-      type: restic     # or "dir" for a plain copy, with only a path
-      repo: /path/to/restic-repo
-      password_file: /path/to/restic-password
-      # path: /home/me     # when the repository holds several backups; or host: NAME
-      # env_file: /path    # NAME=value lines, for cloud credentials
-      include: [/home/me/documents]   # restore only this
-    recipe: files
-    vars:
-      path: home/me/documents
-      min_files: "100"
-      newest: 14d
-
-# notify:
-#   - ntfy: https://ntfy.sh/your-long-random-topic
-`
-
 type options struct {
 	config, html, metrics      string
 	json, verbose, due, shrink bool
 	jobs                       int
+	max                        time.Duration
+	backup                     model.SourceSpec // init
+	dir                        string
 }
 
 func main() {
@@ -120,6 +102,19 @@ func dispatch(ctx context.Context, args []string, stdout, stderr io.Writer) (int
 	fs.BoolVar(&o.verbose, "verbose", false, "")
 	fs.BoolVar(&o.due, "due", false, "")
 	fs.IntVar(&o.jobs, "jobs", 0, "")
+	fs.Func("for", "", func(s string) error {
+		var d model.Duration
+		if err := d.UnmarshalText([]byte(s)); err != nil {
+			return err
+		}
+		o.max = d.D()
+		return nil
+	})
+	fs.StringVar(&o.backup.Repo, "repo", "", "")
+	fs.StringVar(&o.backup.PasswordFile, "password-file", "", "")
+	fs.StringVar(&o.backup.PasswordCommand, "password-command", "", "")
+	fs.StringVar(&o.backup.EnvFile, "env-file", "", "")
+	fs.StringVar(&o.dir, "dir", "", "")
 	// The flag package stops at the first name; allow options after names too.
 	var names []string
 	for rest := args[1:]; len(rest) > 0; {
@@ -149,9 +144,11 @@ func dispatch(ctx context.Context, args []string, stdout, stderr io.Writer) (int
 	case "selftest":
 		return selftest(ctx, stdout)
 	case "init":
-		return initConfig(o.config, stdout)
+		return initConfig(ctx, o, names, stdout, stderr)
 	case "recipes":
 		return listRecipes(names, stdout)
+	case "completion":
+		return completion(names, o.config, stdout)
 	}
 
 	if !slices.Contains([]string{"validate", "check", "notify-test", "run", "status", "clean"}, cmd) {
@@ -164,6 +161,11 @@ func dispatch(ctx context.Context, args []string, stdout, stderr io.Writer) (int
 	switch cmd {
 	case "validate":
 		fmt.Fprintf(stdout, "%s has no mistakes that show without opening a backup. For that, run: undisaster check\n", o.config)
+		for _, d := range cfg.Drills {
+			if err := unfilled(d); err != nil {
+				fmt.Fprintf(stdout, "%s is not ready: %v\n", d.Name, err)
+			}
+		}
 		return 0, nil
 	case "check":
 		return preflight(ctx, cfg, names, stdout)
@@ -183,22 +185,6 @@ func dispatch(ctx context.Context, args []string, stdout, stderr io.Writer) (int
 		return clean(ctx, cfg, stdout)
 	}
 	return status(cfg, o, stdout)
-}
-
-func initConfig(path string, out io.Writer) (int, error) {
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-	if errors.Is(err, os.ErrExist) {
-		return 2, fmt.Errorf("%s already exists; not changing it", path)
-	}
-	if err != nil {
-		return 2, err
-	}
-	defer f.Close()
-	if _, err := f.WriteString(starter); err != nil {
-		return 2, err
-	}
-	fmt.Fprintf(out, "Wrote %s. Edit it, then try: undisaster check -c %s\n", path, path)
-	return 0, nil
 }
 
 func listRecipes(names []string, out io.Writer) (int, error) {
@@ -277,6 +263,9 @@ func preflight(ctx context.Context, cfg *model.Config, names []string, out io.Wr
 	}
 	for _, d := range drills {
 		text, err := func() (string, error) {
+			if err := unfilled(d); err != nil {
+				return "", err
+			}
 			src, err := source.New(d.Source)
 			if err != nil {
 				return "", err
@@ -294,6 +283,9 @@ func preflight(ctx context.Context, cfg *model.Config, names []string, out io.Wr
 			}
 			if err := os.MkdirAll(cfg.WorkDir, 0o700); err != nil {
 				return "", err
+			}
+			if d.SampleBytes > 0 { // what else is restored is only known after listing everything
+				size = min(size, d.SampleBytes)
 			}
 			if err := disk.Room(cfg.WorkDir, size); err != nil {
 				return "", fmt.Errorf("the restore does not fit into work_dir: %w", err)
@@ -350,6 +342,9 @@ func run(ctx context.Context, cfg *model.Config, o options, names []string, stdo
 	if err != nil {
 		return 2, err
 	}
+	if len(drills) == 0 {
+		return 2, errors.New("the config has no drills to run")
+	}
 	for _, f := range []string{o.html, o.metrics} { // better now than after hours of drills
 		if f == "" {
 			continue
@@ -365,10 +360,22 @@ func run(ctx context.Context, cfg *model.Config, o options, names []string, stdo
 	stateOf := func(d model.Drill) report.State {
 		return states[slices.IndexFunc(states, func(s report.State) bool { return s.Drill.Name == d.Name })]
 	}
+	stale := map[string]bool{}
 	if o.due {
 		drills = slices.DeleteFunc(slices.Clone(drills), func(d model.Drill) bool {
-			return !isDue(stateOf(d), time.Now()) && !backupIsStale(ctx, d)
+			if isDue(stateOf(d), time.Now()) {
+				return false
+			}
+			stale[d.Name] = backupIsStale(ctx, d)
+			return !stale[d.Name]
 		})
+	}
+
+	// Those not tried for longest go first, so that none is always the one there is no
+	// time for. Sorting by the last pass would let one that never passes go first for ever.
+	if len(names) == 0 {
+		drills = slices.Clone(drills)
+		slices.SortStableFunc(drills, func(a, b model.Drill) int { return triedAt(stateOf(a)).Compare(triedAt(stateOf(b))) })
 	}
 
 	unlock, err := drill.Lock(cfg.WorkDir)
@@ -411,13 +418,14 @@ func run(ctx context.Context, cfg *model.Config, o options, names []string, stdo
 	}
 	code := 0
 	results := make([]*model.Result, len(drills))
-	budget := &drill.Budget{}
+	budget, shared := &drill.Budget{}, drill.NewShared(drills)
 	one := func(i int) model.Result {
 		d := drills[i]
-		if src, err := source.New(d.Source); err != nil {
+		src, err := source.New(d.Source)
+		if err := cmp.Or(unfilled(d), err); err != nil {
 			return model.Result{Drill: d.Name, Fingerprint: d.Fingerprint, Started: time.Now(), Status: model.Error, Summary: d.Name + " could not be tested: " + err.Error()}
 		} else {
-			r := &drill.Runner{WorkDir: cfg.WorkDir, Source: src, Steps: steps, Log: output, NoEngine: noEngine, Budget: budget}
+			r := &drill.Runner{WorkDir: cfg.WorkDir, Source: src, Steps: steps, Log: output, NoEngine: noEngine, Budget: budget, Shared: shared}
 			if !o.shrink {
 				r.Before = stateOf(d).LastPass
 			}
@@ -427,7 +435,12 @@ func run(ctx context.Context, cfg *model.Config, o options, names []string, stdo
 			return r.Run(ctx, d)
 		}
 	}
-	runAll(ctx, len(drills), jobs, one, func(i int, res model.Result) {
+	starts, enough := ctx, func() {}
+	if o.max > 0 {
+		starts, enough = context.WithTimeout(ctx, o.max)
+	}
+	defer enough()
+	runAll(starts, len(drills), jobs, one, func(i int, res model.Result) {
 		d := drills[i]
 		results[i] = &res
 		if err := report.Append(cfg.StateDir, res); err != nil {
@@ -446,8 +459,38 @@ func run(ctx context.Context, cfg *model.Config, o options, names []string, stdo
 		}
 		code = worstCode(code, res.Status)
 	})
-	if slices.Contains(results, nil) { // stopped before all had their turn
-		code = max(code, 2)
+	if err := shared.Close(ctx, cfg.WorkDir, eng); err != nil {
+		fmt.Fprintln(stderr, "undisaster: some restored data may be left behind. Run: undisaster clean.", engine.Clean(err.Error()))
+		code = worstCode(code, model.Error)
+	}
+	var waiting []string
+	for i, r := range results {
+		if r == nil {
+			waiting = append(waiting, drills[i].Name)
+		}
+	}
+	switch {
+	case len(waiting) == 0:
+	case ctx.Err() != nil: // stopped before all had their turn
+		code = worstCode(code, model.Error)
+	default:
+		fmt.Fprintf(stderr, "undisaster: no time left for: %s. They go first next time.\n", strings.Join(waiting, ", "))
+		for _, r := range waiting {
+			i := slices.IndexFunc(states, func(s report.State) bool { return s.Drill.Name == r })
+			s := states[i]
+			if s.Last != nil { // still the latest that is known
+				code = worstCode(code, s.Last.Status)
+			}
+			if _, looked := stale[r]; o.due && !looked {
+				stale[r] = backupIsStale(ctx, s.Drill)
+			}
+			if stale[r] {
+				fmt.Fprintf(stderr, "undisaster: %s: its newest backup is too old or cannot be looked up.\n", r)
+			}
+			if s.Overdue || stale[r] {
+				code = worstCode(code, model.Fail)
+			}
+		}
 	}
 	if o.json {
 		if err := writeJSON(stdout, slices.DeleteFunc(results, func(r *model.Result) bool { return r == nil })); err != nil {
@@ -455,12 +498,12 @@ func run(ctx context.Context, cfg *model.Config, o options, names []string, stdo
 		}
 	}
 	if o.html != "" || o.metrics != "" {
-		states, err := report.Status(cfg, time.Now())
-		if err != nil {
-			return 2, err
+		states, err := allStates(cfg, time.Now())
+		if err == nil {
+			err = writePages(o, states)
 		}
-		if err := writePages(o, states); err != nil {
-			return 2, err
+		if err != nil {
+			return worstCode(code, model.Error), err
 		}
 	}
 	return code, nil
@@ -476,6 +519,13 @@ func writePages(o options, states []report.State) error {
 		errs = append(errs, writeFile(o.metrics, 0o644, func(w io.Writer) error { return report.Metrics(w, states, time.Now()) }))
 	}
 	return errors.Join(errs...)
+}
+
+func triedAt(s report.State) time.Time {
+	if s.Last == nil {
+		return time.Time{}
+	}
+	return s.Last.Started
 }
 
 // isDue leaves a little slack, so a daily timer does not skip every other day.
@@ -498,9 +548,18 @@ func worstCode(code int, s model.Status) int {
 	return 0
 }
 
+// allStates is where this machine's drills stand, and those of other machines.
+func allStates(cfg *model.Config, now time.Time) ([]report.State, error) {
+	own, err := report.Status(cfg, now)
+	if err != nil {
+		return nil, err
+	}
+	return append(own, report.Others(cfg.Others, now)...), nil
+}
+
 func status(cfg *model.Config, o options, stdout io.Writer) (int, error) {
 	now := time.Now()
-	states, err := report.Status(cfg, now)
+	states, err := allStates(cfg, now)
 	if err != nil {
 		return 2, err
 	}
@@ -508,21 +567,7 @@ func status(cfg *model.Config, o options, stdout io.Writer) (int, error) {
 		return 2, err
 	}
 	if o.json {
-		type row struct {
-			Drill    string        `json:"drill"`
-			Overdue  bool          `json:"overdue"`
-			Last     *model.Result `json:"last"`
-			LastPass *time.Time    `json:"last_pass"`
-		}
-		rows := []row{}
-		for _, s := range states {
-			r := row{Drill: s.Drill.Name, Overdue: s.Overdue, Last: s.Last}
-			if s.LastPass != nil {
-				r.LastPass = &s.LastPass.Started
-			}
-			rows = append(rows, r)
-		}
-		if err := writeJSON(stdout, rows); err != nil {
+		if err := writeJSON(stdout, report.Rows(states)); err != nil {
 			return 2, err
 		}
 	} else {

@@ -21,16 +21,17 @@ import (
 type verdict struct {
 	status model.Status
 	detail string
+	again  bool // the check itself went wrong, in a way that may not happen twice
 }
 
 func pass(format string, a ...any) verdict {
-	return verdict{model.Pass, fmt.Sprintf(format, a...)}
+	return verdict{model.Pass, fmt.Sprintf(format, a...), false}
 }
 func fail(format string, a ...any) verdict {
-	return verdict{model.Fail, fmt.Sprintf(format, a...)}
+	return verdict{model.Fail, fmt.Sprintf(format, a...), false}
 }
 func unproven(format string, a ...any) verdict {
-	return verdict{model.Error, fmt.Sprintf(format, a...)}
+	return verdict{model.Error, fmt.Sprintf(format, a...), false}
 }
 
 // Run carries out one check. It never panics.
@@ -71,19 +72,30 @@ func Run(ctx context.Context, env *model.Env, c model.Check) (res model.CheckRes
 		case "sqlite":
 			v = sqliteCheck(ctx, env, c)
 		case "sql":
-			v = sqlCheck(ctx, env, c)
+			v = retry(ctx, env, c, sqlCheck)
 		case "http":
 			v = httpCheck(ctx, env, c)
 		case "exec":
 			v = execCheck(ctx, env, c)
 		case "files_match":
-			v = filesMatch(ctx, env, c)
+			v = retry(ctx, env, c, filesMatch)
 		default:
 			v = unproven("The recipe asks for an unknown kind of check, %q.", c.Type)
 		}
 	}
 	res.Status, res.Detail = v.status, v.detail
 	return res
+}
+
+const tries = 3
+
+// retry asks again when the answer to a query got lost. Queries only read.
+func retry(ctx context.Context, env *model.Env, c model.Check, f func(context.Context, *model.Env, model.Check) verdict) verdict {
+	v := f(ctx, env, c)
+	for n := 1; n < tries && v.again && ctx.Err() == nil; n++ {
+		v = f(ctx, env, c)
+	}
+	return v
 }
 
 func defaultName(c model.Check) string {

@@ -1,0 +1,192 @@
+name: bookstack
+description: BookStack in the linuxserver.io image, with MariaDB or MySQL. Proves that its pages, accounts, images and attachments come back, and that the app shows them.
+vars:
+  data: {help: "BookStack's folder inside the backup; the one mounted at /config, which holds www", required: true}
+  dump: {help: "the database dump inside the backup, made by mariadb-dump or mysqldump; with * the newest match is used", required: true}
+  version: {help: "BookStack version; must match the live server, never older", default: "26.12.1"}
+  image: {help: "database image to load into; the same product and major version as the live server, never older", default: "docker.io/library/mariadb:11.8.10"}
+  images: {help: "the folder with uploaded images, inside data; www/images if STORAGE_TYPE is local_secure or local_secure_restricted", default: www/uploads/images}
+  min_users: {help: "fewest accounts you would expect", default: "1"}
+  min_pages: {help: "fewest pages you would expect, without drafts and the recycle bin", default: "1"}
+  used_within: {help: "someone logged in or changed something at most this long before the backup; empty to skip", default: "30d"}
+  max_missing: {help: "images, and again attachments, that may be missing", default: "0"}
+  max_cut_off: {help: "images, PDF and office files that may be cut off or scrambled, if some are like that on the live server too", default: "0"}
+  max_damaged: {help: "percent of images, PDFs and the like that may hold something else than their name says; many more point to ransomware or a failing disk", default: "5"}
+  dump_age: {help: "the dump was written at most this long before the backup; empty to skip", default: "2d"}
+services:
+  - name: database
+    image: "${image}"
+    env: # MariaDB's image understands these names too
+      MYSQL_ROOT_PASSWORD: undisaster
+      MYSQL_DATABASE: bookstack
+    ready:
+      # Over TCP: the image's first-start server, which goes away again, has only a socket.
+      exec:
+        - sh
+        - -c
+        - c=mariadb-admin; command -v $c >/dev/null 2>&1 || c=mysqladmin; $c --host=127.0.0.1 --protocol=tcp ping
+      timeout: 5m
+    load:
+      engine: mysql
+      dump: "${dump}"
+      newest: "${dump_age}"
+      database: bookstack
+      user: root
+      password: undisaster
+  - name: bookstack
+    image: "docker.io/linuxserver/bookstack:${version}"
+    mounts:
+      - {from: "${data}", to: /config}
+    # These win over the restored .env, which names the live database and address. The
+    # image drops empty ones, so "false" stands for none.
+    env:
+      APP_URL: http://bookstack
+      APP_KEY: "base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+      DATABASE_URL: mysql://root:undisaster@database:3306/bookstack
+      DB_HOST: database
+      DB_PORT: "3306"
+      DB_SOCKET: "false"
+      DB_DATABASE: bookstack
+      DB_USERNAME: root
+      DB_PASSWORD: undisaster
+      MYSQL_ATTR_SSL_CA: "false"
+      CACHE_DRIVER: file
+      SESSION_DRIVER: file
+      QUEUE_CONNECTION: sync
+    ready:
+      # Any answer will do. The checks below judge it, and say what is wrong.
+      exec: [curl, --silent, --output, /dev/null, "http://127.0.0.1/status"]
+      timeout: 10m # a newer version first brings the database up to date
+checks:
+  - type: file_types
+    name: Images, PDFs and the like hold what their names say
+    path: "${data}/www"
+    max_damaged: "${max_damaged}"
+  - type: files
+    name: The dump was written shortly before the backup
+    path: "${dump}"
+    min_bytes: 1
+    newest: "${dump_age}"
+  - type: sql
+    name: The database has BookStack's tables in it
+    service: database
+    query: SELECT count(*) FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = 'users'
+    min: 1
+  - type: sql
+    name: The user accounts are there
+    service: database
+    query: SELECT count(*) FROM users WHERE coalesce(system_name, '') <> 'public' # the guest, whom BookStack adds itself
+    min: "${min_users}"
+  - type: sql
+    name: The pages are there, with text in them
+    service: database
+    query: >-
+      SELECT count(*) FROM entities e JOIN entity_page_data p ON p.page_id = e.id
+      WHERE e.type = 'page' AND e.deleted_at IS NULL AND p.draft = 0 AND p.html <> ''
+    min: "${min_pages}"
+  - type: sql
+    name: BookStack was in use shortly before the backup
+    service: database
+    query: >-
+      SELECT unix_timestamp(max(t)) FROM (SELECT max(created_at) AS t FROM activities
+      UNION ALL SELECT max(updated_at) FROM entities) AS uses
+    newest: "${used_within}"
+  - type: files_match
+    name: Every uploaded image is there
+    service: database
+    query: SELECT path FROM images
+    root: "${data}/${images}"
+    strip_prefix: /uploads/images/
+    min: 0 # a server without any is fine
+    max_missing: "${max_missing}"
+  - type: files_match
+    name: Every attachment is there
+    service: database
+    query: SELECT path FROM attachments WHERE external = 0 # the others are links
+    root: "${data}/www/files"
+    strip_prefix: uploads/files/
+    min: 0
+    max_missing: "${max_missing}"
+  - type: http
+    name: BookStack runs on the restored data
+    http: {url: "http://bookstack/status", contains: '"database":true'}
+  - type: exec
+    name: BookStack shows its pages to somebody who is logged in
+    service: bookstack
+    show: true
+    # Makes an access token in the throwaway database, for an administrator, who sees all.
+    command:
+      - php
+      - -r
+      - |
+        error_reporting(0);
+        function stop($code, $why) { echo $why, "\n"; exit($code); }
+        try {
+          require "/app/www/vendor/autoload.php";
+          $app = require "/app/www/bootstrap/app.php";
+          $app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
+          $db = $app->make("db");
+          $admin = $db->table("role_user")->join("roles", "roles.id", "=", "role_id")->where("system_name", "admin")->min("user_id");
+          if (!$admin) stop(126, "there is no administrator to ask as");
+          $id = bin2hex(random_bytes(16));
+          $secret = bin2hex(random_bytes(16));
+          $db->table("api_tokens")->insert(["name" => "undisaster", "token_id" => $id, "user_id" => $admin,
+            "secret" => password_hash($secret, PASSWORD_BCRYPT), "expires_at" => "2100-01-01"]);
+        } catch (Throwable $e) {
+          stop(126, "no access token could be made");
+        }
+        function ask($path) {
+          global $id, $secret;
+          $c = curl_init("http://127.0.0.1/api/" . $path);
+          curl_setopt_array($c, [CURLOPT_RETURNTRANSFER => true, CURLOPT_HTTPHEADER => ["Authorization: Token $id:$secret"]]);
+          $body = json_decode((string) curl_exec($c), true);
+          $status = curl_getinfo($c, CURLINFO_RESPONSE_CODE);
+          if ($status == 401 || $status == 403) stop(126, "BookStack did not accept the access token");
+          if ($status != 200) stop(1, "BookStack answered with HTTP status $status");
+          return $body;
+        }
+        $list = ask("pages?count=1&sort=-updated_at");
+        if ($list["total"] < $argv[1]) stop(1, "it shows $list[total] pages, and at least $argv[1] were expected");
+        if ($list["total"] > 0 && !isset(ask("pages/" . $list["data"][0]["id"])["html"])) stop(1, "the newest page does not open");
+      - "${min_pages}"
+  - type: exec
+    name: No image, PDF or office file is cut off or scrambled
+    service: bookstack
+    show: true
+    # BookStack does not store sizes. These kinds of files have a recognisable end.
+    command:
+      - php
+      - -d
+      - memory_limit=1G
+      - -r
+      - |
+        function cut($file) {
+          $size = filesize($file);
+          $head = file_get_contents($file, false, null, 0, 12);
+          $tail = file_get_contents($file, false, null, max(0, $size - 70000));
+          if (str_starts_with($head, "\x89PNG")) return !str_contains($tail, "IEND");
+          if (str_starts_with($head, "%PDF-")) return !str_contains($tail, "%%EOF");
+          if (str_starts_with($head, "PK\x03\x04")) return !str_contains($tail, "PK\x05\x06");
+          if (str_starts_with($head, "RIFF")) return unpack("V", $head, 4)[1] + 8 > $size;
+          if (str_starts_with($head, "\xff\xd8\xff") && $size < 200000000) {
+            // The end must come after the start of the last picture: the first can be a preview.
+            $all = file_get_contents($file);
+            $last = preg_match_all('/\xff\xda\x00[\x08\x0a\x0c\x0e][\x01-\x04]/', $all, $m, PREG_OFFSET_CAPTURE) ? end($m[0])[1] : 0;
+            return strpos($all, "\xff\xd9", $last) === false;
+          }
+          // Attachments are called something-pdf. Text and other known kinds are left alone: they were
+          // called that on the live server too. An office file with a password starts like an old one.
+          if (preg_match('/^(?:....ftyp|GIF8|BM|II\*|MM\x00|\xd0\xcf\x11\xe0|Rar!|7z|\x1f\x8b)/s', $head)) return false;
+          return preg_match('/[-.](pdf|png|jpe?g|webp|zip|docx|xlsx|pptx|odt|ods|odp|epub)$/i', $file)
+            && ($size == 0 || preg_match('/[\x00-\x08]/', $head . substr($tail, 0, 1000)));
+        }
+        $bad = [];
+        foreach (["files", "uploads", "images"] as $folder) {
+          if (!is_dir("/config/www/$folder")) continue;
+          foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator("/config/www/$folder", FilesystemIterator::SKIP_DOTS)) as $file) {
+            // Smaller copies of images are made again when needed.
+            if ($file->isFile() && !preg_match('~/(thumbs|scaled)-~', $file) && cut((string) $file)) $bad[] = substr($file, 12);
+          }
+        }
+        if (count($bad) > $argv[1]) { echo implode("\n", $bad), "\n"; exit(1); }
+      - "${max_cut_off}"

@@ -225,6 +225,8 @@ type drill struct {
 	repo string
 	// source replaces the restic source altogether.
 	source map[string]any
+	// sample restores only a part, which must not change the verdict.
+	sample string
 }
 
 var exitCodes = map[model.Status]int{model.Pass: 0, model.Fail: 1, model.Error: 2}
@@ -252,7 +254,7 @@ func (l *lab) drill(d drill) {
 		config, err := json.Marshal(map[string]any{
 			"work_dir": work, "state_dir": state, "engine": "podman",
 			"drills": []any{map[string]any{
-				"name": "e2e", "recipe": d.recipe, "vars": d.vars, "timeout": "20m", "max_age": "2d",
+				"name": "e2e", "recipe": d.recipe, "sample": d.sample, "vars": d.vars, "timeout": "20m", "max_age": "2d",
 				"source": d.source,
 			}},
 		})
@@ -270,6 +272,9 @@ func (l *lab) drill(d drill) {
 		res := lastResult(t, state)
 		if res.Status != d.want || code != exitCodes[d.want] {
 			t.Errorf("got %s and exit status %d, want %s and %d\n%s", res.Status, code, d.want, exitCodes[d.want], verbose)
+		}
+		if d.sample != "" && res.Status == model.Pass && res.UnopenedFiles == 0 {
+			t.Error("everything was opened, so the sample proves nothing")
 		}
 		if len(d.says) > 0 && !says(res, d) {
 			t.Errorf("no %s check says %q\n%s", d.want, d.says, verbose)

@@ -11,6 +11,10 @@ vars:
   used_within: {help: "someone used Immich or added a photo at most this long before the backup; empty to skip", default: "30d"}
   max_missing: {help: "originals that may be missing, for backups made while people were working", default: "0"}
   dump_age: {help: "the dump was written at most this long before the backup; empty to skip", default: "2d"}
+sample:
+  paths: ["${upload}/library", "${upload}/upload"]
+  listed: ["${upload}/thumbs", "${upload}/encoded-video"] # Immich can make these again
+  keep: [.immich] # Immich looks for these on start-up
 services:
   - name: database
     image: "ghcr.io/immich-app/postgres:${postgres}"
@@ -106,4 +110,6 @@ checks:
         SELECT encode(checksum, 'hex') || '  ' || "originalPath" FROM asset
         WHERE NOT "isExternal" AND NOT "isOffline" AND status <> 'deleted'
         END
-        [ ! -s /tmp/sums ] || sha1sum --check --quiet --ignore-missing /tmp/sums 2>/dev/null
+        # In a sample, files with the sticky bit were not restored but only looked up.
+        while IFS= read -r line; do [ -k "$${line:42}" ] || printf '%s\n' "$line"; done < /tmp/sums > /tmp/opened
+        [ ! -s /tmp/opened ] || sha1sum --check --quiet --ignore-missing /tmp/opened 2>/dev/null
