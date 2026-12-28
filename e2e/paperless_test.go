@@ -14,7 +14,11 @@ import (
 	"github.com/kinryulabs/undisaster/internal/model"
 )
 
-func TestPaperless(t *testing.T) {
+func TestPaperless(t *testing.T) { testPaperless(t, recipeDefault(t, "paperless", "version")) }
+
+func TestPaperlessOlder(t *testing.T) { testPaperless(t, older("2.7.2")) }
+
+func testPaperless(t *testing.T, version string) {
 	l := newLab(t)
 	l.asRoot("mkdir -p paperless/data paperless/media dumps")
 	// The live names and passwords must not matter to the drill.
@@ -30,9 +34,9 @@ func TestPaperless(t *testing.T) {
 		"--volume="+l.live+"/paperless/data:/usr/src/paperless/data", "--volume="+l.live+"/paperless/media:/usr/src/paperless/media",
 		"--env=PAPERLESS_DBENGINE=postgresql", "--env=PAPERLESS_DBHOST=127.0.0.1", "--env=PAPERLESS_DBNAME=livepaper",
 		"--env=PAPERLESS_DBUSER=liveuser", "--env=PAPERLESS_DBPASS="+fakePassword, "--env=PAPERLESS_REDIS=redis://127.0.0.1:6379",
-		"--env=PAPERLESS_SECRET_KEY="+fakePassword, "--env=PAPERLESS_FILENAME_FORMAT={{ created_year }}/{{ title }}",
+		"--env=PAPERLESS_SECRET_KEY="+fakePassword, "--env=PAPERLESS_FILENAME_FORMAT="+filenames(version),
 		"--env=PAPERLESS_ADMIN_USER=boss", "--env=PAPERLESS_ADMIN_PASSWORD="+fakePassword,
-		"ghcr.io/paperless-ngx/paperless-ngx:"+recipeDefault(t, "paperless", "version"))
+		"ghcr.io/paperless-ngx/paperless-ngx:"+version)
 	url := l.address(db, "8000")
 	l.wait("paperless starts", func() error { _, err := request("GET", url+"/accounts/login/", nil, nil); return err })
 	login := "Basic " + base64.StdEncoding.EncodeToString([]byte("boss:"+fakePassword))
@@ -109,7 +113,19 @@ func TestPaperless(t *testing.T) {
 	run := func(name, tag string, want model.Status, dump string, says ...string) {
 		l.Helper()
 		l.drill(drill{name: name, tag: tag, recipe: "paperless", want: want, says: says, vars: map[string]string{
-			"media": "paperless/media", "dump": "dumps/" + dump, "min_documents": "2"}})
+			"media": "paperless/media", "dump": "dumps/" + dump, "min_documents": "2", "version": version}})
+	}
+	if version != recipeDefault(t, "paperless", "version") {
+		run("healthy", "healthy", model.Pass, "good.sql", "No document is damaged")
+		run("one-document-damaged", "one-document-damaged", model.Fail, "good.sql", "No document is damaged", "document 1, ", "Letter to gran")
+		// Version 3 only takes over the data of version 2.20.15.
+		upgraded := drill{name: "upgraded", tag: "healthy", recipe: "paperless", want: model.Error, vars: map[string]string{
+			"media": "paperless/media", "dump": "dumps/good.sql", "min_documents": "2"}, says: []string{"login page", "set version"}}
+		if version == "2.20.15" {
+			upgraded.want, upgraded.says = model.Pass, nil
+		}
+		l.drill(upgraded)
+		return
 	}
 	run("healthy", "healthy", model.Pass, "good.sql", "All 4 files")
 	run("healthy-custom-format", "healthy", model.Pass, "good.custom", "All 4 files")

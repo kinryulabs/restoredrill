@@ -10,6 +10,8 @@ go test -tags e2e ./e2e -v -timeout 60m -run 'Vaultwarden/healthy$'
 
 `-run` takes `Vaultwarden`, `Postgres`, `MySQL`, `MariaDB`, `MongoDB`, `Nextcloud`, `Immich`, `Forgejo` (also `ForgejoPostgres`, `ForgejoMariaDB`, `ForgejoMySQL`), `Gitea`, `Paperless` (also `PaperlessSQLite`, `PaperlessVersion2`), `BookStack`, `WordPress`, `Jellyfin`, `HomeAssistant`, `PostgresData` (also `PostgresDataHoles` and others), `PgBackRest`, `WALG` or `App`.
 
+`NextcloudOlder`, `NextcloudMariaDBOlder`, `ForgejoOlder`, `ForgejoPostgresOlder`, `ForgejoMariaDBOlder`, `PaperlessOlder` and `PaperlessSQLiteOlder` run a few drills with an old version of the app, live and in the drill. To try another one: `E2E_OLDER=31.0.14 go test -tags e2e ./e2e -v -timeout 60m -run 'NextcloudOlder$'`.
+
 - Needs rootless podman and restic (on the PATH, or in `RESTIC_BINARY`), and downloads the apps' images.
 - Tests can run side by side, also in several terminals. The apps are prepared at the same time; the drills take turns, to keep the load down.
 - `PgBackRest` and `WALG` run the examples in [docs/sources.md](../docs/sources.md) as they are written there. They download the two programs into a container.

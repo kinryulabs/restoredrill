@@ -168,6 +168,7 @@ Checks that the dump loads, is recent and holds accounts and documents; that the
 
 - For PostgreSQL, the choice Paperless's installer suggests; for SQLite see below. Make the dump with `pg_dump`, in plain SQL or with `--format=custom`. For one by `pg_dumpall`, set `database` to the name of the live database.
 - A backup without the thumbnails fails, although Paperless can make them again.
+- Tested with Paperless-ngx 2.7 to 3.6. Version 3 only takes over the data of 2.20.15, so with an older server a drill with version 3 is an `ERROR`: set `version` to the live server's.
 - The checksums are read before Paperless starts, since version 3 replaces those of version 2 by new ones.
 - Files that a very old version encrypted (`.gpg`) are only checked for being there.
 - The `data` folder is not needed: with PostgreSQL it holds the search index, which Paperless builds again, and logs.
