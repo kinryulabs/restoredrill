@@ -57,6 +57,10 @@ func TestNextcloud(t *testing.T) {
 	upload("Letters/to%20gran%20%C3%A9.txt", "Dear gran")
 	upload("photo.jpg", strings.Repeat("not really a photo ", 5000))
 	web("php cron.php")
+	// Sends visitors from the login page to a server that a drill cannot reach.
+	web(`php occ app:install user_oidc
+		php occ user_oidc:provider sso --clientid=x --clientsecret=y --discoveryuri=https://sso.example.com/.well-known/openid-configuration
+		php occ config:app:set user_oidc allow_multiple_user_backends --value=0`)
 	l.sh("", "podman", "exec", db, "createdb", "--username=liveuser", "nothing")
 
 	// As the manual says: maintenance mode on, then dump, then copy the files.
@@ -73,6 +77,10 @@ func TestNextcloud(t *testing.T) {
 		l.Helper()
 		l.sh(text, "podman", "exec", "--interactive", db, "psql", "--quiet", "--set=ON_ERROR_STOP=1", "--username=liveuser", "--dbname=livecloud")
 	}
+	// What the LDAP app notes when the LDAP server names a user's folder.
+	sql("INSERT INTO oc_preferences (userid, appid, configkey, configvalue) VALUES ('someone', 'user_ldap', 'homePath', '/var/www/html/data/people/jdoe')")
+	dump("ldap.sql", "livecloud")
+	sql("DELETE FROM oc_preferences WHERE appid = 'user_ldap'")
 	sql("UPDATE oc_jobs SET last_run = last_run - 30 * 86400 WHERE last_run > 0")
 	dump("stale.sql", "livecloud")
 	sql("DELETE FROM oc_users")
@@ -96,6 +104,10 @@ func TestNextcloud(t *testing.T) {
 	with := func(more string) []string { return append(small[:len(small):len(small)], "--exclude="+more) }
 	l.backup("small", small...)
 	l.backup("files-left-out", with(l.live+"/nextcloud/html/data/someone/files")...)
+	l.backup("app-left-out", with("user_oidc")...)
+	l.asRoot("mkdir nextcloud/html/data/people; mv nextcloud/html/data/someone nextcloud/html/data/people/jdoe")
+	l.backup("ldap", small...)
+	l.asRoot("mv nextcloud/html/data/people/jdoe nextcloud/html/data/someone; rmdir nextcloud/html/data/people")
 	l.backup("config-left-out", with("config.php")...)
 	broken := func(tag, damage string) {
 		photo := `f=nextcloud/html/data/someone/files/photo.jpg; `
@@ -119,6 +131,9 @@ func TestNextcloud(t *testing.T) {
 	sample("one-file-lost", model.Fail, "missing", "someone/files/photo.jpg")
 	sample("one-file-cut-off", model.Fail, "wrong size", "someone/files/photo.jpg")
 	run("healthy-without-program-files", "small", model.Pass, "dump.sql")
+	run("healthy-ldap", "ldap", model.Pass, "ldap.sql")
+	run("ldap-folder-lost", "small", model.Fail, "ldap.sql", "Every file the users stored", "people/jdoe/files/")
+	run("app-left-out", "app-left-out", model.Fail, "dump.sql", "switched on is there", "user_oidc is missing")
 	run("files-left-out", "files-left-out", model.Fail, "dump.sql", "Every file the users stored", "missing")
 	run("one-file-lost", "one-file-lost", model.Fail, "dump.sql", "missing", "someone/files/photo.jpg")
 	run("one-file-cut-off", "one-file-cut-off", model.Fail, "dump.sql", "wrong size", "someone/files/photo.jpg")

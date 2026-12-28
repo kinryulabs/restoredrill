@@ -58,6 +58,12 @@ func testNextcloudMySQL(t *testing.T, image string, encrypted bool) {
 
 	if encrypted {
 		web("php occ app:enable encryption; php occ encryption:enable")
+	} else {
+		// Sends visitors from the login page to a server that a drill cannot reach.
+		web(`php occ app:install user_saml
+			php occ config:app:set user_saml type --value saml
+			php occ saml:config:create
+			php occ saml:config:set 1 --general-uid_mapping uid --idp-entityId https://idp.example.com --idp-singleSignOnService.url https://idp.example.com/sso --idp-x509cert MIIB`)
 	}
 	web("php occ user:add --password-from-env someone")
 	upload := func(method, path, body string) {
@@ -81,6 +87,9 @@ func testNextcloudMySQL(t *testing.T, image string, encrypted bool) {
 			file_put_contents("config/config.php", "<?php\n\$CONFIG = " . var_export($CONFIG, true) . ";\n");'`)
 	dump("dump.sql", "livecloud")
 	dump("empty-database.sql", "nothing")
+	l.must(sql("INSERT INTO oc_preferences (userid, appid, configkey, configvalue) VALUES ('someone', 'user_ldap', 'homePath', '/var/www/html/data/people/jdoe')"))
+	dump("ldap.sql", "livecloud")
+	l.must(sql("DELETE FROM oc_preferences WHERE appid = 'user_ldap'"))
 	l.must(sql("UPDATE oc_jobs SET last_run = last_run - 30 * 86400 WHERE last_run > 0"))
 	dump("stale.sql", "livecloud")
 	l.must(sql("DELETE FROM oc_users"))
@@ -101,6 +110,9 @@ func testNextcloudMySQL(t *testing.T, image string, encrypted bool) {
 	with := func(more string) []string { return append(small[:len(small):len(small)], "--exclude="+more) }
 	l.backup("healthy", small...)
 	l.backup("files-left-out", with(l.live+"/nextcloud/html/data/someone/files")...)
+	l.asRoot("mkdir nextcloud/html/data/people; mv nextcloud/html/data/someone nextcloud/html/data/people/jdoe")
+	l.backup("ldap", small...)
+	l.asRoot("mv nextcloud/html/data/people/jdoe nextcloud/html/data/someone; rmdir nextcloud/html/data/people")
 	l.backup("config-left-out", with("config.php")...)
 	broken := func(tag, file, damage string) {
 		file = "nextcloud/html/data/" + file
@@ -123,6 +135,7 @@ func testNextcloudMySQL(t *testing.T, image string, encrypted bool) {
 			"image": image, "html": "nextcloud/html", "data": "nextcloud/html/data", "dump": "nextcloud/" + dump, "min_users": "2", "min_files": "3"}})
 	}
 	run("healthy", "healthy", model.Pass, "dump.sql", "Every file the users stored")
+	run("healthy-ldap", "ldap", model.Pass, "ldap.sql")
 	run("one-file-lost", "one-file-lost", model.Fail, "dump.sql", "missing", notes)
 	run("one-file-cut-off", "one-file-cut-off", model.Fail, "dump.sql", "wrong size", notes)
 	run("one-file-zeroed", "one-file-zeroed", model.Fail, "dump.sql", "only zeros", notes)

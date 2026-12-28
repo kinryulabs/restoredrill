@@ -10,6 +10,7 @@ vars:
   min_users: {help: "fewest accounts you would expect; 0 if they all come from LDAP or a single sign-on", default: "1"}
   min_files: {help: "fewest files you would expect, all users together", default: "1"}
   max_missing: {help: "files that may be missing or have another size, for backups made while people were working", default: "0"}
+  max_apps_missing: {help: "apps that may be missing though they are switched on, if they are missing on the live server too", default: "0"}
   max_damaged: {help: "percent of photos, documents and the like that may hold something else than their name says; many more point to ransomware or a failing disk", default: "5"}
   dump_age: {help: "the dump was written, and holds data, from at most this long before the backup; empty to skip", default: "2d"}
 sample:
@@ -107,13 +108,18 @@ checks:
     service: database
     # A file that the server encrypts is larger on disk, and useless without its keys,
     # which are listed too. A long user name is hidden in a checksum.
+    # An LDAP server can name the users' folders; that is stored as a full path, and the
+    # storage "local::" is the live server's data folder.
     query: >-
-      SELECT coalesce(a.uid, substr(s.id, 7)) || '/' || f.path,
+      SELECT coalesce(substr(h.configvalue, (SELECT max(length(r.id)) - 6 FROM ${table_prefix}storages r
+        WHERE r.id LIKE 'local::%' AND left(h.configvalue, length(r.id) - 7) = substr(r.id, 8))), h.configvalue, a.uid, substr(s.id, 7)) || '/' || f.path,
         CASE WHEN f.size >= 0 THEN CASE WHEN f.encrypted = 0 THEN '' ELSE '>=' END || f.size END
       FROM ${table_prefix}filecache f
       JOIN ${table_prefix}storages s ON s.numeric_id = f.storage
       JOIN ${table_prefix}mimetypes m ON m.id = f.mimetype
       LEFT JOIN ${table_prefix}accounts a ON s.id = md5('home::' || a.uid)
+      LEFT JOIN ${table_prefix}preferences h ON h.userid = coalesce(a.uid, substr(s.id, 7))
+        AND h.appid = 'user_ldap' AND h.configkey = 'homePath' AND h.configvalue <> ''
       WHERE (s.id LIKE 'home::%' OR a.uid IS NOT NULL) AND (f.path LIKE 'files/%' OR f.path LIKE 'files_encryption/%')
         AND m.mimetype <> 'httpd/unix-directory'
     root: "${data}"
@@ -135,4 +141,33 @@ checks:
       contains: '"installed":true,"maintenance":false,"needsDbUpgrade":false'
   - type: http
     name: The login page opens
-    http: {url: "http://nextcloud/index.php/login"}
+    # Without these, a single sign-on sends visitors straight on to its own server.
+    http: {url: "http://nextcloud/index.php/login?direct=1&noredir=1"}
+  - type: exec
+    name: Every app that is switched on is there
+    service: nextcloud
+    show: true
+    command:
+      - runuser
+      - -u
+      - www-data
+      - --
+      - php
+      - -r
+      - |
+        $lost = [];
+        try {
+          require "/var/www/html/lib/base.php";
+          $apps = \OCP\Server::get(\OCP\App\IAppManager::class);
+          foreach (method_exists($apps, "getEnabledApps") ? $apps->getEnabledApps() : $apps->getInstalledApps() as $app) {
+            # config.php may name other folders for apps than there are here.
+            if (glob("/var/www/html/*/$app/appinfo/info.xml")) continue;
+            try { $apps->getAppPath($app); } catch (\OCP\App\AppPathNotFoundException $e) { $lost[] = $app; }
+          }
+        } catch (\Throwable $e) {
+          echo "Nextcloud's list of apps could not be read\n";
+          exit(126);
+        }
+        foreach ($lost as $app) echo "the app $app is missing\n";
+        exit(count($lost) > (int)$argv[1] ? 1 : 0);
+      - "${max_apps_missing}"
