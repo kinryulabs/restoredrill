@@ -90,8 +90,16 @@ if [ -p /tmp/undisaster.sql ]; then
 	{
 		echo 'SET sql_log_bin = 0; FLUSH PRIVILEGES;'
 		for at in localhost %; do
-			echo "DROP USER IF EXISTS root@'$at';" # it can be locked, or have another way to log in
-			printf '%s\n' "CREATE USER root@'$at' IDENTIFIED BY '$pw';"
+			# Not dropped and made anew: MySQL 8 refuses that when root has defined a view or trigger.
+			# Each server knows some of these, and the last that works counts.
+			printf '%s\n' "CREATE USER IF NOT EXISTS root@'$at' IDENTIFIED BY '$pw';" \
+				"ALTER USER root@'$at' IDENTIFIED WITH mysql_native_password BY '$pw';" \
+				"ALTER USER root@'$at' IDENTIFIED WITH caching_sha2_password BY '$pw';" \
+				"ALTER USER root@'$at' IDENTIFIED BY '$pw';" \
+				"ALTER USER root@'$at' REQUIRE NONE;" \
+				"ALTER USER root@'$at' WITH MAX_QUERIES_PER_HOUR 0 MAX_UPDATES_PER_HOUR 0 MAX_CONNECTIONS_PER_HOUR 0 MAX_USER_CONNECTIONS 0;" \
+				"ALTER USER root@'$at' PASSWORD EXPIRE NEVER;" \
+				"ALTER USER root@'$at' ACCOUNT UNLOCK;"
 			echo "GRANT ALL PRIVILEGES ON *.* TO root@'$at' WITH GRANT OPTION;"
 		done
 	} >&3 2>/dev/null
@@ -208,6 +216,8 @@ var (
 		`current user cannot be dropped`,
 		`database "[^"]*" (?:does not exist|already exists)`,
 		`cannot drop the currently open database`,
+		// CREATE DATABASE fails then, but not what follows, if the image made it already.
+		`tablespace "[^"]*" does not exist`,
 		// pg_dump --schema=public creates what every new database has.
 		`schema "public" already exists`,
 		`permission denied to grant privileges as role "[^"]*"`,

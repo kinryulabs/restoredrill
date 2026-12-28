@@ -6,8 +6,10 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -31,7 +33,7 @@ var typed = func() map[string]bool {
 var wrapped = map[string]bool{"gpg": true, "pgp": true, "asc": true, "age": true, "enc": true, "aes": true, "crypt": true, "crypt8": true, "crypt12": true, "crypt14": true, "crypt15": true, "p7m": true, "kdbx": true}
 
 // plain lists endings of files that say something about the one before the dot.
-var plain = map[string]bool{"html": true, "htm": true, "json": true, "xml": true, "xmp": true, "txt": true, "md": true, "yaml": true, "yml": true, "csv": true, "url": true, "webloc": true, "aae": true, "srt": true, "vtt": true}
+var plain = map[string]bool{"html": true, "htm": true, "json": true, "xml": true, "xmp": true, "txt": true, "md": true, "yaml": true, "yml": true, "csv": true, "url": true, "webloc": true, "aae": true, "srt": true, "vtt": true, "sig": true, "par2": true, "lnk": true, "torrent": true}
 
 type mark struct {
 	at   int
@@ -82,8 +84,30 @@ func isText(head []byte) bool {
 	return len(head) > 0 && utf8.Valid(head) && !bytes.ContainsRune(head, 0)
 }
 
-// piece matches the endings of parts of a split file. Only the first has a mark.
-var piece = regexp.MustCompile(`^(?:\d+|part.*|[a-z]{2})$`)
+// piece matches the endings of parts of a split file: photos.7z.002, home.tar.gz.partab.
+var piece = regexp.MustCompile(`^(.*\.(?:part[-_]?)?)(?:(\d+)|([a-z]{2,3}))$`)
+
+// laterPart tells whether p is a part of a split file, but not the first: only that one
+// starts with a mark. Without the first one beside it, it is some other file.
+func laterPart(p string) bool {
+	m := piece.FindStringSubmatch(p)
+	if m == nil {
+		return false
+	}
+	firsts := []string{strings.Repeat("a", len(m[3]))}
+	if n := len(m[2]); n > 0 {
+		firsts = []string{strings.Repeat("0", n), strings.Repeat("0", n-1) + "1", "1"}
+	}
+	for _, first := range firsts {
+		if m[1]+first == p {
+			return false
+		}
+	}
+	return slices.ContainsFunc(firsts, func(first string) bool {
+		_, err := os.Lstat(m[1] + first)
+		return err == nil
+	})
+}
 
 // kind returns whether the name promises a certain content. Ransomware often adds an
 // ending of its own, so for an unknown one the ending before it counts.
@@ -95,9 +119,6 @@ func kind(name string) bool {
 	}
 	if typed[parts[n-1]] {
 		return true
-	}
-	if piece.MatchString(parts[n-1]) {
-		return false
 	}
 	return n > 2 && !wrapped[parts[n-1]] && !plain[parts[n-1]] && typed[parts[n-2]]
 }
@@ -118,7 +139,7 @@ func fileTypes(ctx context.Context, env *model.Env, c model.Check) verdict {
 			unreadable++
 			return nil
 		}
-		if !d.Type().IsRegular() || !kind(d.Name()) {
+		if !d.Type().IsRegular() || !kind(d.Name()) || laterPart(p) {
 			return nil
 		}
 		if info, err := d.Info(); err == nil && env.OnlyListed(info) {
