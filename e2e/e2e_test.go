@@ -223,6 +223,8 @@ type drill struct {
 	says []string
 	// repo replaces the lab's repository.
 	repo string
+	// source replaces the restic source altogether.
+	source map[string]any
 }
 
 var exitCodes = map[model.Status]int{model.Pass: 0, model.Fail: 1, model.Error: 2}
@@ -242,13 +244,16 @@ func (l *lab) drill(d drill) {
 			t.Fatal(err)
 		}
 		work, state := filepath.Join(dir, "work"), filepath.Join(dir, "state")
+		if d.source == nil {
+			d.source = map[string]any{"type": "restic", "repo": d.repo, "tags": []string{d.tag},
+				"password_file": filepath.Join(l.dir, "password")}
+		}
 		// JSON is YAML too.
 		config, err := json.Marshal(map[string]any{
 			"work_dir": work, "state_dir": state, "engine": "podman",
 			"drills": []any{map[string]any{
 				"name": "e2e", "recipe": d.recipe, "vars": d.vars, "timeout": "20m", "max_age": "2d",
-				"source": map[string]any{"type": "restic", "repo": d.repo, "tags": []string{d.tag},
-					"password_file": filepath.Join(l.dir, "password")},
+				"source": d.source,
 			}},
 		})
 		if err != nil {

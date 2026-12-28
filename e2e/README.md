@@ -4,13 +4,14 @@ They start the real apps, fill them with data the way a user would, back them up
 
 ```
 go test -tags e2e ./e2e -v -timeout 60m                 # all
-go test -tags e2e ./e2e -v -timeout 60m -run Postgres   # one app
+go test -tags e2e ./e2e -v -timeout 60m -run 'TestPostgres$'   # one app
 go test -tags e2e ./e2e -v -timeout 60m -run 'Vaultwarden/healthy$'
 ```
 
-`-run` takes `Vaultwarden`, `Postgres`, `MySQL`, `MariaDB`, `MongoDB`, `Nextcloud`, `Immich`, `Forgejo`, `Paperless` or `App`.
+`-run` takes `Vaultwarden`, `Postgres`, `MySQL`, `MariaDB`, `MongoDB`, `Nextcloud`, `Immich`, `Forgejo` (also `ForgejoPostgres`, `ForgejoMariaDB`, `ForgejoMySQL`), `Paperless` (also `PaperlessSQLite`), `PostgresData`, `PgBackRest`, `WALG` or `App`.
 
 - Needs rootless podman and restic (on the PATH, or in `RESTIC_BINARY`), and downloads the apps' images.
 - Tests can run side by side, also in several terminals. The apps are prepared at the same time; the drills take turns, to keep the load down.
+- `PgBackRest` and `WALG` run the examples in [docs/sources.md](../docs/sources.md) as they are written there. They download the two programs into a container.
 - Nextcloud needs about 5 GB in the temporary folder. If yours is in memory, choose another: `TMPDIR=/var/tmp`.
 - Containers are called `rde2e-...`, publish ports on 127.0.0.1 only, and are removed at the end. If you kill the tests, remove those and the `rde2e-*` folders yourself; `podman unshare rm -r` can delete files that belong to container users.

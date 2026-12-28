@@ -66,3 +66,65 @@ source:
   time_command: [sh, -c, "kopia snapshot list /srv/app --json --max-results=1 | jq -r '.[] | .startTime + \" \" + .id'"]
   command: [sh, -c, 'kopia snapshot restore "$UNDISASTER_SNAPSHOT" .']
 ```
+
+**pgBackRest** (tested with 2.60; needs `jq`), for the recipe [`postgres-data`](recipes.md#postgres-data) with `data: data`. Replace `main` by the name of your stanza:
+
+```yaml
+source:
+  type: command
+  time_command:
+    - sh
+    - -c
+    - |
+      i=$(pgbackrest --stanza=main --allow-root info --output=json) || exit
+      echo "$i" | jq -r '.[0] | if .status.code == 2 then empty elif .status.code == 0
+        then .backup[-1] | "\(.timestamp.stop) \(.label)" else error(.status.message) end'
+  command:
+    - sh
+    - -c
+    - |
+      pgbackrest --stanza=main restore --set="$UNDISASTER_SNAPSHOT" --type=none \
+        --pg1-path="$PWD/data" --tablespace-map-all="$PWD/tablespaces" >&2 || exit
+      cd data || exit
+      for t in pg_tblspc/*; do # put each tablespace in the place of the link to it
+        [ ! -L "$t" ] || { d=$(readlink "$t"); rm "$t"; mv "$d" "$t"; }
+      done
+      wal=$(sed -n 's/^START WAL.*file \(.*\))/\1/p' backup_label)
+      while pgbackrest --stanza=main --allow-root --pg1-path="$PWD" --no-archive-async \
+        archive-get "$wal" "pg_wal/$wal"; code=$?; [ $code = 0 ]; do
+        n=$((0x$(echo "$wal" | cut -c 9-16) * 256 + 0x$(echo "$wal" | cut -c 17-24) + 1))
+        wal=$(echo "$wal" | cut -c 1-8)$(printf '%08X%08X' $((n / 256)) $((n % 256)))
+      done
+      [ $code = 1 ] # there is no such segment, so the one before was the last
+```
+
+**WAL-G** (tested with 3.0.10; needs `jq`), for the same recipe with `data: data` and `data_age: ""`, as WAL-G gives every file the time of the restore. `max_age` still looks at the age of the backup. `walg.env` holds `WALG_S3_PREFIX=` or the like, and the credentials:
+
+```yaml
+source:
+  type: command
+  env_file: /etc/undisaster/walg.env
+  time_command:
+    - sh
+    - -c
+    - |
+      i=$(wal-g backup-list --json) || exit
+      echo "$i" | jq -r 'max_by(.time) | select(.) | "\(.time) \(.backup_name)"'
+  command:
+    - sh
+    - -c
+    - |
+      wal-g backup-fetch data "$UNDISASTER_SNAPSHOT" || exit
+      cd data || exit
+      wal=$(sed -n 's/^START WAL.*file \(.*\))/\1/p' backup_label)
+      while wal-g wal-fetch "$wal" "pg_wal/$wal"; code=$?; [ $code = 0 ]; do
+        n=$((0x$(echo "$wal" | cut -c 9-16) * 256 + 0x$(echo "$wal" | cut -c 17-24) + 1))
+        wal=$(echo "$wal" | cut -c 1-8)$(printf '%08X%08X' $((n / 256)) $((n % 256)))
+      done
+      [ $code = 74 ] # there is no such segment, so the one before was the last
+```
+
+- WAL-G tries a damaged file again for about an hour. `WALG_DOWNLOAD_FILE_RETRIES=0` in `walg.env` makes that a few minutes, and `WALG_DOWNLOAD_CONCURRENCY=1` as well makes it none, but restores more slowly.
+- If the server has tablespaces, WAL-G also makes links to them in the server's original data directory, on the machine that runs the drill, unless they are there already. The files themselves go where they should.
+
+pgBackRest and WAL-G: both examples fetch the newest backup and all WAL archived since, so the drill sees the data as of the last archived segment. A gap in the WAL that comes after the backup ends the replay early without an error: let your query look for recent rows, and run `pgbackrest verify` or `wal-g wal-verify integrity` as well. The loops count in segments of 16 MB, which is PostgreSQL's default, and stay on the timeline of the backup. A file damaged in the repository makes the program stop, which is an `ERROR`; WAL that the backup needs and that is not there is a `FAIL`.

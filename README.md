@@ -79,9 +79,10 @@ notify:
 | `vaultwarden` | users and items are there, every attachment is there in full, the server runs on the data |
 | `nextcloud`, `nextcloud-mysql` | with PostgreSQL, or MariaDB and MySQL: the dump loads, every file users stored is there in full, Nextcloud starts |
 | `immich` | the dump loads, every original photo and video is there and matches its checksum, the server starts |
-| `forgejo` | with SQLite: every repository is there, undamaged and at the commit the database knows, attachments and packages are complete, the server runs |
-| `paperless` | with PostgreSQL: the dump loads, every document is there and matches its checksum, the server starts |
+| `forgejo`, `forgejo-postgres`, `forgejo-mysql` | with SQLite, PostgreSQL, or MariaDB and MySQL: every repository is there, undamaged and at the commit the database knows, attachments and packages are complete, the server runs |
+| `paperless`, `paperless-sqlite` | with PostgreSQL, or SQLite: the database is sound, every document is there and matches its checksum, the server starts |
 | `postgres`, `mysql`, `mongodb` | a dump loads into a real server, and your own query or collection holds enough data |
+| `postgres-data` | a real server recovers on a data directory from `pg_basebackup`, pgBackRest or WAL-G, no table is damaged, and your own query holds enough data |
 | `files` | a folder restores, with enough files, recent ones, and photos and documents that are not scrambled |
 
 For anything else, [write one](docs/recipes.md): it is one YAML file. Recipes for more apps are the most useful thing you can contribute.
