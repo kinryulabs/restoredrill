@@ -32,6 +32,27 @@ services:
     ready:
       exec: [valkey-cli, ping]
       timeout: 1m
+  # Notes the checksums before Paperless starts: version 3 replaces those of version 2 by
+  # new ones of whatever is on disk.
+  - name: checksums
+    image: "docker.io/library/postgres:${postgres}"
+    command: [sleep, infinity]
+    env:
+      PGPASSWORD: undisaster
+      PGCLIENTENCODING: UTF8
+    mounts:
+      - {from: "${media}", to: /media}
+    ready:
+      exec: ["true"]
+    setup:
+      - - sh
+        - -c
+        - |
+          psql -X -q -A -t -F '|' -v ON_ERROR_STOP=1 -h database -U postgres -d paperless > /tmp/list -c \
+            "SELECT id, checksum, 'originals/' || filename FROM documents_document WHERE filename NOT LIKE '%.gpg'
+             UNION ALL SELECT id, archive_checksum, 'archive/' || archive_filename FROM documents_document WHERE archive_filename NOT LIKE '%.gpg'
+             ORDER BY 1, 3 DESC" && mv /tmp/list /tmp/sums
+          true # without the list, the check says so
   - name: paperless
     image: "ghcr.io/paperless-ngx/paperless-ngx:${version}"
     mounts:
@@ -90,35 +111,33 @@ checks:
   - type: http
     name: The login page opens
     http: {url: "http://paperless:8000/accounts/login/"}
+  - type: files_match
+    name: Every document has its thumbnail
+    service: database
+    query: SELECT 'thumbnails/' || lpad(id::text, 7, '0') || '.webp' FROM documents_document WHERE coalesce(filename, '') NOT LIKE '%.gpg'
+    root: "${media}/documents"
+    min: 0
   - type: exec
-    name: No document is damaged, by Paperless's own checksums
-    service: paperless
+    name: No document is damaged, by the checksums Paperless stored
+    service: checksums
     show: true
-    # This is document_sanity_checker, which itself reports success whatever it finds.
+    # MD5 up to version 2, SHA-256 since version 3. Missing files are counted above.
     command:
-      - python3
-      - /usr/src/paperless/src/manage.py
-      - shell
-      - --no-imports
+      - bash
       - -c
       - |
-        import sys
-        try:
-            from documents.models import Document
-            from documents.sanity_checker import check_sanity
-            found = check_sanity()
-            for pk, messages in found.iter_messages():
-                bad = [m["message"].lower() for m in messages if m["level"] >= 40]  # 40 is an error
-                if not bad:
-                    continue
-                doc = Document.global_objects.filter(pk=pk).first()
-                name = "no name" if doc is None else str(doc.filename)
-                if doc and all("thumbnail" in m for m in bad):
-                    name = "thumbnail " + doc.thumbnail_path.name
-                elif doc and all("archive" in m for m in bad):
-                    name = "archive/" + str(doc.archive_filename)
-                print(f"document {pk}, {name}")
-        except Exception as e:
-            print("Paperless's own check could not run:", type(e).__name__)
-            sys.exit(126)  # nothing was tested
-        sys.exit(1 if found.has_error else 0)
+        [ -e /tmp/sums ] || { echo "the list of checksums could not be made"; exit 126; }
+        cd /media/documents 2>/dev/null || { echo "the folder documents is missing"; exit 1; }
+        bad=0 unsure=
+        while IFS='|' read -r id sum file; do
+          [ -f "$file" ] || continue
+          case $${#sum} in
+            32) is=$(md5sum < "$file" 2>/dev/null);;
+            64) is=$(sha256sum < "$file" 2>/dev/null);;
+            *) unsure="document $id has no checksum of a known kind"; continue;;
+          esac
+          [ $? -le 128 ] || { unsure="the checksums could not all be computed"; continue; }
+          [ "$${is%% *}" = "$sum" ] || { bad=1; echo "document $id, $${file#originals/}"; }
+        done < /tmp/sums
+        [ $bad = 0 ] || exit 1
+        [ -z "$unsure" ] || { echo "$unsure"; exit 126; }

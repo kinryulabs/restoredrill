@@ -14,55 +14,99 @@ import (
 	"github.com/kinryulabs/undisaster/internal/model"
 )
 
-func TestPaperlessSQLite(t *testing.T) {
-	l := newLab(t)
+// paper is a live Paperless-ngx with SQLite.
+type paper struct {
+	*lab
+	app, redis, url, login string
+}
+
+func (l *lab) paper(version string) *paper {
+	l.Helper()
 	l.asRoot("mkdir -p paperless/data paperless/media")
-	redis := l.start("paperless-redis", "--publish=127.0.0.1::8000", "docker.io/valkey/valkey:"+recipeDefault(t, "paperless-sqlite", "valkey"))
+	redis := l.start("paperless-redis", "--publish=127.0.0.1::8000", "docker.io/valkey/valkey:"+recipeDefault(l.T, "paperless-sqlite", "valkey"))
 	app := l.start("paperless", "--network=container:"+redis,
 		"--volume="+l.live+"/paperless/data:/usr/src/paperless/data", "--volume="+l.live+"/paperless/media:/usr/src/paperless/media",
 		"--env=PAPERLESS_REDIS=redis://127.0.0.1:6379", "--env=PAPERLESS_SECRET_KEY="+fakePassword,
 		"--env=PAPERLESS_ADMIN_USER=boss", "--env=PAPERLESS_ADMIN_PASSWORD="+fakePassword,
 		"--env=PAPERLESS_FILENAME_FORMAT={{ created_year }}/{{ title }}",
-		"ghcr.io/paperless-ngx/paperless-ngx:"+recipeDefault(t, "paperless-sqlite", "version"))
-	url := l.address(redis, "8000")
-	l.wait("paperless starts", func() error { _, err := request("GET", url+"/accounts/login/", nil, nil); return err })
-	login := "Basic " + base64.StdEncoding.EncodeToString([]byte("boss:"+fakePassword))
-	query := func(text string) string {
-		l.Helper()
-		return strings.TrimSpace(l.sh(text, "podman", "exec", "--interactive", "--user=paperless", app, "python3", "-c", `
+		"ghcr.io/paperless-ngx/paperless-ngx:"+version)
+	p := &paper{l, app, redis, l.address(redis, "8000"), "Basic " + base64.StdEncoding.EncodeToString([]byte("boss:"+fakePassword))}
+	l.wait("paperless starts", func() error { _, err := request("GET", p.url+"/accounts/login/", nil, nil); return err })
+	return p
+}
+
+func (p *paper) query(text string) string {
+	p.Helper()
+	return strings.TrimSpace(p.sh(text, "podman", "exec", "--interactive", "--user=paperless", p.app, "python3", "-c", `
 import sqlite3, sys
 db = sqlite3.connect("/usr/src/paperless/data/db.sqlite3", timeout=60)
 for row in db.execute(sys.stdin.read()): print(*row, sep="|")
 db.commit()`))
-	}
-	add := func(name string, data []byte) {
-		l.Helper()
-		var body bytes.Buffer
-		form := multipart.NewWriter(&body)
-		part, err := form.CreateFormFile("document", name)
-		l.must(err)
-		_, err = part.Write(data)
-		l.must(err)
-		l.must(form.Close())
-		l.request("POST", url+"/api/documents/post_document/", map[string]string{"Content-Type": form.FormDataContentType(), "Authorization": login}, &body)
-	}
+}
 
-	l.backup("no-documents")
-	add("Letter to gran é.txt", []byte(strings.Repeat("Dear gran\n", 500)))
-	add("Recipe.txt", []byte("Flour, water, salt"))
-	add("Old.txt", []byte("Not needed any more"))
-	add("Receipt.jpg", photo(l, 1)) // gets an archived PDF as well
-	l.wait("documents are read", func() error {
-		if got := query("SELECT count(*), count(archive_filename) FROM documents_document"); got != "4|1" {
+func (p *paper) add(name string, data []byte) {
+	p.Helper()
+	var body bytes.Buffer
+	form := multipart.NewWriter(&body)
+	part, err := form.CreateFormFile("document", name)
+	p.must(err)
+	_, err = part.Write(data)
+	p.must(err)
+	p.must(form.Close())
+	p.request("POST", p.url+"/api/documents/post_document/", map[string]string{"Content-Type": form.FormDataContentType(), "Authorization": p.login}, &body)
+}
+
+// read waits until Paperless has stored so many documents, one of them with an archived PDF.
+func (p *paper) read(documents int) {
+	p.Helper()
+	p.wait("documents are read", func() error {
+		if got := p.query("SELECT count(*), count(archive_filename) FROM documents_document"); got != fmt.Sprintf("%d|1", documents) {
 			return fmt.Errorf("documents and archived ones: %s", got)
 		}
 		return nil
 	})
+}
+
+// Version 3 replaces the checksums of version 2 by new ones of whatever is on disk, which
+// must not hide damage.
+func TestPaperlessVersion2(t *testing.T) {
+	l := newLab(t)
+	const version = "2.20.15"
+	p := l.paper(version)
+	p.add("Letter.txt", []byte(strings.Repeat("Dear gran\n", 500)))
+	p.add("Receipt.jpg", photo(l, 1))
+	p.read(2)
+	l.stop(p.app)
+	l.stop(p.redis)
+	l.backup("healthy")
+	l.asRoot(`f=$(find paperless/media/documents/originals -name 'Letter*'); printf X | dd of="$f" bs=1 seek=20 conv=notrunc 2>/dev/null
+		find paperless/media/documents/archive -type f -exec truncate -s 500 {} +`)
+	l.backup("damaged")
+	run := func(tag, version string, want model.Status, says ...string) {
+		l.Helper()
+		l.drill(drill{name: tag + "-" + version, tag: tag, recipe: "paperless-sqlite", want: want, says: says, vars: map[string]string{
+			"media": "paperless/media", "data": "paperless/data", "min_documents": "2", "version": version}})
+	}
+	for _, v := range []string{version, recipeDefault(t, "paperless-sqlite", "version")} {
+		run("healthy", v, model.Pass)
+		run("damaged", v, model.Fail, "No document is damaged", "Letter", "archive/")
+	}
+}
+
+func TestPaperlessSQLite(t *testing.T) {
+	l := newLab(t)
+	p := l.paper(recipeDefault(t, "paperless-sqlite", "version"))
+	l.backup("no-documents")
+	p.add("Letter to gran é.txt", []byte(strings.Repeat("Dear gran\n", 500)))
+	p.add("Recipe.txt", []byte("Flour, water, salt"))
+	p.add("Old.txt", []byte("Not needed any more"))
+	p.add("Receipt.jpg", photo(l, 1)) // gets an archived PDF as well
+	p.read(4)
 	// A document in the trash still has its files, and does not count.
-	l.request("DELETE", url+"/api/documents/"+query("SELECT id FROM documents_document WHERE title = 'Old'")+"/", map[string]string{"Authorization": login}, nil)
+	l.request("DELETE", p.url+"/api/documents/"+p.query("SELECT id FROM documents_document WHERE title = 'Old'")+"/", map[string]string{"Authorization": p.login}, nil)
 	l.backup("live")
-	l.stop(app)
-	l.stop(redis)
+	l.stop(p.app)
+	l.stop(p.redis)
 
 	l.backup("healthy")
 	l.backup("stale", "--time="+time.Now().AddDate(0, 0, 60).Format(time.DateTime))
@@ -94,7 +138,7 @@ db.commit()`))
 	run("no-documents", model.Fail, "knows enough documents", "returned 0")
 	run("stale", model.Fail, "Paperless was in use", "60 days")
 	run("documents-left-out", model.Fail, "Every document", "is not in the backup")
-	run("thumbnails-left-out", model.Fail, "No document is damaged", "thumbnail 000000")
+	run("thumbnails-left-out", model.Fail, "has its thumbnail", "thumbnails/000000")
 	run("one-document-lost", model.Fail, "1 of 5 files", "Letter to gran")
 	run("one-document-cut-off", model.Fail, "No document is damaged", "document 1, ", "Letter to gran")
 	run("one-document-damaged", model.Fail, "No document is damaged", "document 1, ", "Letter to gran")

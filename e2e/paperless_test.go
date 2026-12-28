@@ -4,6 +4,7 @@ package e2e
 
 import (
 	"bytes"
+	"crypto/md5"
 	"encoding/base64"
 	"fmt"
 	"mime/multipart"
@@ -69,6 +70,8 @@ func TestPaperless(t *testing.T) {
 	// In the trash, but still on disk.
 	l.request("DELETE", url+"/api/documents/"+query("SELECT id FROM documents_document WHERE title = 'Recipe'")+"/", map[string]string{"Authorization": login}, nil)
 	dump("good.sql", "livepaper")
+	query(fmt.Sprintf("UPDATE documents_document SET checksum = '%x' WHERE title LIKE 'Letter%%'", md5.Sum([]byte(strings.Repeat("Dear gran\n", 500)))))
+	dump("version-2.sql", "livepaper") // its checksums were MD5
 	dump("good.custom", "--format=custom livepaper")
 	l.sh("", "podman", "exec", db, "createdb", "--username=liveuser", "nothing")
 	dump("empty-database.sql", "nothing")
@@ -107,6 +110,8 @@ func TestPaperless(t *testing.T) {
 	}
 	run("healthy", "healthy", model.Pass, "good.sql", "All 4 files")
 	run("healthy-custom-format", "healthy", model.Pass, "good.custom", "All 4 files")
+	run("healthy-version-2", "healthy", model.Pass, "version-2.sql")
+	run("one-document-damaged-version-2", "one-document-damaged", model.Fail, "version-2.sql", "No document is damaged", "document 1, ", "Letter to gran")
 	run("documents-left-out", "documents-left-out", model.Fail, "good.sql", "Every document", "is not in the backup")
 	run("originals-left-out", "originals-left-out", model.Fail, "good.sql", "Every document", "3 of 4 files", "missing")
 	run("one-document-lost", "one-document-lost", model.Fail, "good.sql", "1 of 4 files", "Letter to gran")
@@ -114,7 +119,7 @@ func TestPaperless(t *testing.T) {
 	run("one-document-damaged", "one-document-damaged", model.Fail, "good.sql", "No document is damaged", "document 1, ", "Letter to gran")
 	run("archived-pdf-lost", "archived-pdf-lost", model.Fail, "good.sql", "1 of 4 files", "archive/")
 	run("archived-pdf-cut-off", "archived-pdf-cut-off", model.Fail, "good.sql", "No document is damaged", "archive/", "Receipt.pdf")
-	run("thumbnails-left-out", "thumbnails-left-out", model.Fail, "good.sql", "No document is damaged", "thumbnail 0000001.webp")
+	run("thumbnails-left-out", "thumbnails-left-out", model.Fail, "good.sql", "has its thumbnail", "thumbnails/000000")
 	run("dump-missing", "healthy", model.Fail, "gone.sql", "does not contain", "gone.sql")
 	run("dump-empty", "healthy", model.Fail, "empty.sql", "is empty")
 	run("dump-cut-off", "healthy", model.Fail, "cut.sql", "stops before its end")
