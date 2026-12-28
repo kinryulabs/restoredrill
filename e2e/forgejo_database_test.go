@@ -17,11 +17,16 @@ func TestForgejoPostgres(t *testing.T) {
 }
 
 func TestForgejoMariaDB(t *testing.T) {
-	testForgejoDatabase(t, "forgejo-mysql", recipeDefault(t, "forgejo-mysql", "image"),
+	testForgejoMySQL(t, recipeDefault(t, "forgejo-mysql", "image"))
+}
+
+func TestForgejoMySQL(t *testing.T) { testForgejoMySQL(t, recipeDefault(t, "mysql", "image")) }
+
+func testForgejoMySQL(t *testing.T, image string) {
+	const prepare = "export MYSQL_PWD=" + fakePassword + "; c=mariadb d=mariadb-dump; command -v $c >/dev/null || { c=mysql d=mysqldump; }; "
+	testForgejoDatabase(t, "forgejo-mysql", image,
 		[]string{"--env=MYSQL_DATABASE=liveforge", "--env=MYSQL_USER=liveuser", "--env=MYSQL_PASSWORD=" + fakePassword, "--env=MYSQL_ROOT_PASSWORD=" + fakePassword},
-		"mysql", "3306",
-		"MYSQL_PWD="+fakePassword+" mariadb --host=127.0.0.1 --user=root liveforge",
-		"MYSQL_PWD="+fakePassword+" mariadb-dump --single-transaction --user=root")
+		"mysql", "3306", prepare+"$c --host=127.0.0.1 --user=root liveforge", prepare+"$d --single-transaction --user=root")
 }
 
 func testForgejoDatabase(t *testing.T, recipe, image string, env []string, kind, port, client, dumper string) {
@@ -92,8 +97,11 @@ func testForgejoDatabase(t *testing.T, recipe, image string, env []string, kind,
 
 	run := func(name, tag string, want model.Status, dump string, says ...string) {
 		l.Helper()
-		l.drill(drill{name: name, tag: tag, recipe: recipe, want: want, says: says,
-			vars: map[string]string{"data": "forgejo", "dump": "dumps/" + dump, "min_users": "2", "min_repos": "2"}})
+		vars := map[string]string{"data": "forgejo", "dump": "dumps/" + dump, "min_users": "2", "min_repos": "2"}
+		if kind == "mysql" {
+			vars["image"] = image
+		}
+		l.drill(drill{name: name, tag: tag, recipe: recipe, want: want, says: says, vars: vars})
 	}
 	run("healthy", "healthy", model.Pass, "good.sql", "All 4 files")
 	run("dump-older-than-repositories", "healthy", model.Fail, "older.sql", "agree on the latest commit", "boss/letters branch main")
