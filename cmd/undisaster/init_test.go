@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -444,5 +445,15 @@ func TestInitJobWithChangingNames(t *testing.T) {
 		if !strings.Contains(out, part) {
 			t.Errorf("no %q in %s", part, out)
 		}
+	}
+}
+
+func TestNumberedFolders(t *testing.T) {
+	var jobs []source.Job
+	for i := range 4 {
+		jobs = append(jobs, source.Job{Host: "a", Paths: []string{fmt.Sprintf("/.snapshots/%d/snapshot", 98+i)}, Times: []time.Time{time.Now()}})
+	}
+	if !numbered(jobs, 0) || numbered(jobs[:3], 0) {
+		t.Error("four are enough, three are not")
 	}
 }

@@ -446,7 +446,7 @@ func TestResticSeveralJobs(t *testing.T) {
 		"none":        {nil, nil},
 		"one job":     {[]listed{snap("a", 1, "/x", "/y"), snap("a", 2, "/y", "/x")}, nil},
 		"two hosts":   {[]listed{snap("a", 1, "/x"), snap("a", 3, "/x"), snap("b", 2, "/x")}, []string{"host a with /x (newest 2021-01-03); host b with /x (newest 2021-01-02)", "Set host"}},
-		"other paths": {[]listed{snap("a", 1, "/x"), snap("a", 2, "/x", "/y")}, []string{"host a with /x, /y", "Set path", "changed over time", "restic tag --add", "tags: [NAME]"}},
+		"other paths": {[]listed{snap("a", 1, "/x"), snap("a", 2, "/x", "/y")}, []string{"host a with /x, /y", "Set path", "one_job: true"}},
 		"many":        {[]listed{snap("a", 1), snap("b", 1), snap("c", 1), snap("d", 1), snap("e", 1), snap("f", 1), snap("g", 1)}, []string{"2 more"}},
 	} {
 		t.Run(name, func(t *testing.T) {

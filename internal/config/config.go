@@ -215,6 +215,9 @@ func validateSource(p *problems, where string, s *model.SourceSpec, base string)
 	if s.Type != "command" && (len(s.Command) > 0 || len(s.TimeCommand) > 0) {
 		p.add("%s: command and time_command are only for type command. Remove them, or change the type", where)
 	}
+	if s.OneJob && s.Type != "restic" {
+		p.add("%s: one_job works with the type restic only. Remove it", where)
+	}
 	if s.OlderThan > 0 && s.Type != "restic" && s.Type != "archive" {
 		p.add("%s: older_than works with the types restic and archive, where older backups can be told apart. Remove it", where)
 	}

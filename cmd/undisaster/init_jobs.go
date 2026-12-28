@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -75,6 +76,23 @@ func takeTurns(jobs []source.Job, all []int) bool {
 	return true
 }
 
+var digits = regexp.MustCompile(`\d+`)
+
+// numbered tells whether jobs[i] looks like one run of a job that backs up a numbered
+// folder, such as a snapshot of the file system. It could also be one of several jobs.
+func numbered(jobs []source.Job, i int) bool {
+	like := func(j source.Job) string {
+		return j.Host + "\x00" + digits.ReplaceAllString(strings.Join(j.Paths, "\x00"), "0")
+	}
+	n := 0
+	for _, j := range jobs {
+		if len(j.Times) == 1 && like(j) == like(jobs[i]) {
+			n++
+		}
+	}
+	return n > 3 && len(jobs[i].Times) == 1
+}
+
 // pickUnit adds to spec what tells u from all other jobs in the repository.
 func pickUnit(spec model.SourceSpec, jobs []source.Job, u unit) (out model.SourceSpec, sourceNotes map[string]string, notes []string) {
 	if len(u.members) == 1 {
@@ -88,6 +106,9 @@ func pickUnit(spec model.SourceSpec, jobs []source.Job, u unit) (out model.Sourc
 		}
 		if dated.Strip(out.Path) != out.Path {
 			sourceNotes["path"] = discover.CheckThis + "it has a date in it. If the next backup has another, give the job a --tag, and name that here under tags"
+		}
+		if numbered(jobs, u.members[0]) {
+			sourceNotes["path"] = discover.CheckThis + "many snapshots have a folder like this with another number. If they are one job, put a tag or host here in place of path, add one_job: true, and keep one of these drills"
 		}
 		if _, madeUp := source.SteadyHost(u.Host); madeUp && out.Host != "" {
 			sourceNotes["host"] = discover.CheckThis + "looks made up for a container. If the next backup comes from another, give the job a fixed --host"

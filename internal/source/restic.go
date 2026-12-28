@@ -310,6 +310,9 @@ func (r *restic) Latest(ctx context.Context) (model.Snapshot, error) {
 			newest = s.Snapshot
 		}
 	}
+	if r.spec.OneJob {
+		return newest, nil // and none is ErrNoSnapshot below
+	}
 	if err := oneJob(all, len(r.spec.Tags) > 0); err != nil {
 		return model.Snapshot{}, err
 	}
@@ -341,7 +344,7 @@ func oneJob(all []listed, tagged bool) error {
 	hosts := map[string]bool{}
 	for _, s := range all {
 		sorted := slices.Sorted(slices.Values(s.Paths))
-		j := job{s.Host, strings.Join(sorted, ", "), s.Time, s.Time}
+		j := job{s.Host, strings.Join(sorted, pathSep), s.Time, s.Time}
 		hosts[s.Host] = true
 		i := slices.IndexFunc(jobs, func(k job) bool { return k.host == j.host && k.paths == j.paths })
 		if i < 0 {
@@ -361,15 +364,10 @@ func oneJob(all []listed, tagged bool) error {
 	slices.SortFunc(jobs, func(a, b job) int { return b.newest.Compare(a.newest) })
 	if tagged {
 		inTurn := true
-		kinds := map[string]bool{}
-		for _, j := range jobs { // two ordinary hosts are two jobs, of which one may have stopped
-			host, _ := SteadyHost(j.host)
-			kinds[host+" "+dated.Strip(j.paths)] = true
+		for i, older := range jobs[1:] {
+			inTurn = inTurn && older.newest.Before(jobs[i].oldest) && alike(older.host, older.paths, jobs[i].host, jobs[i].paths)
 		}
-		for i := range jobs[1:] {
-			inTurn = inTurn && jobs[i+1].newest.Before(jobs[i].oldest)
-		}
-		if inTurn && len(kinds) == 1 {
+		if inTurn {
 			return nil
 		}
 	}
@@ -389,10 +387,10 @@ func oneJob(all []listed, tagged bool) error {
 		advice = "Set host in the drill's source, and path if one machine has several backups"
 	}
 	if tagged {
-		return fmt.Errorf("snapshots of more than one job have the tag, so it is not clear which to test: %s. %s, or give each job its own tag", strings.Join(lines, "; "), advice)
+		return fmt.Errorf("snapshots of more than one job have the tag, so it is not clear which to test: %s. %s, or give each job its own tag. If they are one job whose host or folders changed, set one_job: true", strings.Join(lines, "; "), advice)
 	}
 	return fmt.Errorf("the repository holds more than one kind of backup, so it is not clear which to test: %s. %s. "+
-		"If they are one job whose folders changed over time, give its current snapshots a tag (restic tag --add NAME SNAPSHOT, and --tag NAME in the backup job) and set tags: [NAME]",
+		"If they are one job whose host or folders changed, set one_job: true",
 		strings.Join(lines, "; "), advice)
 }
 
@@ -483,4 +481,21 @@ func SteadyHost(host string) (string, bool) {
 		return host, false
 	}
 	return m[1] + m[2] + "-*", true
+}
+
+const pathSep = ", "
+
+// alike tells whether two jobs with the same tag, one after the other, are surely the same:
+// two ordinary hosts or folders can be two jobs, of which one has stopped.
+func alike(hostA, pathsA, hostB, pathsB string) bool {
+	hostA, _ = SteadyHost(hostA)
+	hostB, _ = SteadyHost(hostB)
+	if hostA != hostB {
+		return false
+	}
+	if dated.Strip(pathsA) == dated.Strip(pathsB) {
+		return true
+	}
+	b := strings.Split(pathsB, pathSep)
+	return slices.ContainsFunc(strings.Split(pathsA, pathSep), func(p string) bool { return slices.Contains(b, p) }) // a folder was added or left out
 }

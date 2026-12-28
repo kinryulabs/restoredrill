@@ -16,6 +16,8 @@ source:
   include: [/srv/app/data]          # restore only this
 ```
 
+Snapshots of more than one job are refused, because the newest could hide that another job has stopped. If yours are of one job whose host name or folders change, as with snapper or `mktemp`, pick them by `host` or `tags` and set `one_job: true`.
+
 Without `include` the whole snapshot is restored, however little the recipe looks at. Name every folder the recipe needs.
 
 The paths in a recipe's settings are those inside the backup. `restic ls latest` shows them. They can differ from what `restic snapshots` prints, namely when the backup was made with a relative path.

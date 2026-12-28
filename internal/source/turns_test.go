@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -16,6 +17,11 @@ func TestTaggedJobs(t *testing.T) {
 	at := func(host string, day int) listed {
 		return listed{Snapshot: model.Snapshot{ID: "x", Time: time.Date(2026, 12, day, 3, 0, 0, 0, time.UTC)}, Host: host, Paths: []string{"/srv"}}
 	}
+	with := func(paths string, day int) listed {
+		l := at("a", day)
+		l.Paths = strings.Fields(paths)
+		return l
+	}
 	for name, tc := range map[string]struct {
 		all []listed
 		ok  bool
@@ -23,6 +29,9 @@ func TestTaggedJobs(t *testing.T) {
 		"a new host every day":    {[]listed{at("0123456789ab", 1), at("1123456789ab", 2), at("2123456789ab", 3)}, true},
 		"a new host now and then": {[]listed{at("0123456789ab", 1), at("0123456789ab", 2), at("1123456789ab", 3), at("1123456789ab", 4)}, true},
 		"the other one stopped":   {[]listed{at("web1", 1), at("web2", 2), at("web2", 3)}, false},
+		"a folder was added":      {[]listed{with("/srv", 1), with("/srv", 2), with("/srv /etc", 3)}, true},
+		"a date in the folder":    {[]listed{with("/d/2026-12-01", 1), with("/d/2026-12-02", 2)}, true},
+		"another folder":          {[]listed{with("/srv", 1), with("/home", 2)}, false},
 		"two at once":             {[]listed{at("a", 1), at("b", 1), at("a", 2), at("b", 2)}, false},
 		"one of two stopped":      {[]listed{at("a", 1), at("b", 2), at("a", 3), at("b", 4), at("b", 5), at("b", 6)}, false},
 	} {
@@ -53,7 +62,7 @@ func TestArchiveDatedByName(t *testing.T) {
 		t.Fatal(err)
 	}
 	snap, err := src.Latest(context.Background())
-	if err != nil || snap.ID != "app-"+names[0]+".tar" || !snap.OldByName(30*24*time.Hour) || snap.OldByName(60*24*time.Hour) {
+	if err != nil || snap.ID != "app-"+names[0]+".tar" || !snap.OldByName(30*24*time.Hour) || snap.OldByName(60*24*time.Hour) || now.Sub(snap.Time) < 37*24*time.Hour {
 		t.Errorf("%+v, %v", snap, err)
 	}
 }

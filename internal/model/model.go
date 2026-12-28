@@ -7,8 +7,6 @@ import (
 	"io"
 	"io/fs"
 	"time"
-
-	"github.com/kinryulabs/undisaster/internal/dated"
 )
 
 // Status is the outcome of a check or a whole drill.
@@ -82,6 +80,9 @@ type SourceSpec struct {
 	// file of all counts, which is wrong when nothing changes for a while.
 	DatedBy string   `yaml:"dated_by"`
 	Include []string `yaml:"include"` // restore only these paths
+	// OneJob says that all snapshots which Host, Path and Tags leave are of one job, even if
+	// their hosts or folders differ.
+	OneJob bool `yaml:"one_job"`
 	// OlderThan, for restic and archive, passes over backups younger than this, to test
 	// one from longer ago.
 	OlderThan Duration `yaml:"older_than"`
@@ -231,13 +232,15 @@ type Check struct {
 type Snapshot struct {
 	ID   string    `json:"id"`
 	Time time.Time `json:"time"`
-	// Named is the date in the name, if that is where the time was not taken from.
-	Named time.Time `json:"-"`
+	// Named is the date in the name, if Time comes from it and not from the file, whose own
+	// time is then the later FileTime.
+	Named    time.Time `json:"-"`
+	FileTime time.Time `json:"-"`
 }
 
-// OldByName tells that a snapshot which looks recent has an old date in its name.
+// OldByName tells that only the name says that the snapshot is older than limit.
 func (s Snapshot) OldByName(limit time.Duration) bool {
-	return !s.Named.IsZero() && time.Since(dated.Latest(s.Named)) > limit
+	return !s.Named.IsZero() && time.Since(s.Time) > limit && time.Since(s.FileTime) <= limit
 }
 
 // Source reads backups. Implementations must never write to the backup.

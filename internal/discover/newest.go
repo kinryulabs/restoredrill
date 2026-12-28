@@ -34,7 +34,7 @@ func (l *latest) add(e source.Entry) {
 		if l.not[i] {
 			continue
 		}
-		at, _ := dated.Times([]string{e.Path, like})
+		at := dated.Times([]string{e.Path, like})
 		if at == nil {
 			l.not[i] = true
 			continue
@@ -51,9 +51,6 @@ func (l *latest) newest() (source.Entry, time.Time) {
 	either := !l.not[dayFirst] && !l.not[monthFirst] // 06-09-2026 can be in June or in September
 	for i := range written {
 		if !l.not[i] && !(either && (i == dayFirst || i == monthFirst)) {
-			if i == len(written)-1 { // seconds, or another number: not to be judged by
-				return l.byName[i], time.Time{}
-			}
 			return l.byName[i], l.named[i]
 		}
 	}

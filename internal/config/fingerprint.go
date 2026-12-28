@@ -24,6 +24,9 @@ func fingerprint(d *model.Drill) (string, error) {
 	if d.SampleBytes > 0 {
 		parts = append(parts, "sample")
 	}
+	if d.Source.OneJob {
+		parts = append(parts, "one_job")
+	}
 	if d.Source.OlderThan > 0 {
 		parts = append(parts, "older_than", d.Source.OlderThan)
 	}

@@ -280,7 +280,7 @@ const mariaDB, mySQL = "MariaDB", "MySQL"
 
 var (
 	serverMinor = regexp.MustCompile(`(?m)^server=(\d+)\.(\d+)`)
-	mysqlServer = regexp.MustCompile(`(?m)^-- Server version\s+(\d+\.\d+)`)
+	mysqlServer = regexp.MustCompile(`(?m)^-- Server version\s+(?:5\.5\.5-)?(\d+\.\d+)(.*)`)
 )
 
 func atoi(s string) int {
@@ -451,7 +451,10 @@ func unpack(ctx context.Context, src, dst string, limit int64) (d dump, err erro
 			d.version = mariaDB
 		}
 		if m := mysqlServer.FindSubmatch(ends.head); m != nil {
-			d.version += " " + string(m[1])
+			d.version = mySQL + " " + string(m[1]) // the client can be of the other product
+			if bytes.Contains(m[2], []byte("MariaDB")) {
+				d.version = mariaDB + " " + string(m[1])
+			}
 		}
 	}
 	if m := mysqlMade.FindSubmatch(ends.tail); m != nil {
