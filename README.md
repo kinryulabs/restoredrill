@@ -155,7 +155,7 @@ During a drill your data exists a second time, unencrypted, in `work_dir`. Put t
 - Young software. Every built-in recipe was tested against the real app, with good backups and with ones broken on purpose, on rootless podman. With Docker, and with podman run by root, a database and a web server are tested on every change, but not every recipe. Reports are welcome.
 - A pass proves what the recipe checks and nothing more.
 - Each container gets at most 2 GB of memory, unless the recipe says otherwise.
-- A plain folder has no backup date, so its newest file stands in for it. See [`dated_by`](docs/sources.md#dir).
+- A plain folder has no backup date, so its newest file stands in for it. See [`dated_by`](docs/sources.md#dir). If you copy it with `scp` or `sftp`, use their option `-p`: otherwise every file looks new. Dumps with a date in their name are judged by that as well.
 - Scrambled content is only noticed in files whose type is known by their name, and in databases.
 - The image version has to match your live app, and you have to keep it up to date in the config.
 

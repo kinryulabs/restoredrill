@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/kinryulabs/undisaster/internal/check"
+	"github.com/kinryulabs/undisaster/internal/dated"
 	"github.com/kinryulabs/undisaster/internal/disk"
 	"github.com/kinryulabs/undisaster/internal/model"
 )
@@ -101,6 +102,12 @@ func (r *Runner) load(ctx context.Context, svc model.Service, id string, p plan,
 		if age := snapshot.Sub(p.made) - 14*time.Hour; age > limit {
 			return failed("The dump is recent", "The dump says that it was made on %s, long before the backup; the limit is %s. Its file date is newer, so an old dump may be copied again and again.",
 				p.made.Format("2 Jan 2006"), human(limit))
+		}
+	}
+	if limit := l.Newest.D(); limit > 0 && !p.named.IsZero() {
+		if snapshot.Sub(dated.Latest(p.named)) > limit {
+			return failed("The dump is recent", "The newest dump has the date %s in its name, long before the backup; the limit is %s. Its file date is newer, so old dumps may be copied again and again.",
+				p.named.Format("2 Jan 2006"), human(limit))
 		}
 	}
 	if m := elsewhere.FindStringSubmatch(out); m != nil {
@@ -284,7 +291,7 @@ func newer(dumpVersion, out string) bool {
 
 // findDump unpacks the dump at pattern in the restored tree to dst.
 func findDump(ctx context.Context, root, pattern, dst string) (d dump, err error) {
-	path, err := check.Resolve(root, pattern)
+	path, named, err := check.ResolveDated(root, pattern)
 	if err != nil {
 		return dump{}, failed("The database dump is there", "The backup does not contain the database dump %s.%s", pattern, check.Nearby(root, pattern))
 	}
@@ -292,7 +299,9 @@ func findDump(ctx context.Context, root, pattern, dst string) (d dump, err error
 	if err != nil {
 		return dump{}, err
 	}
-	return unpack(ctx, path, dst, free-disk.Margin)
+	d, err = unpack(ctx, path, dst, free-disk.Margin)
+	d.named = named
+	return d, err
 }
 
 // ctxReader stops a long copy when the drill is stopped.
@@ -313,6 +322,7 @@ type dump struct {
 	custom  bool      // pg_dump's own archive format
 	version string    // major version of the PostgreSQL server it was made from, if it says so
 	made    time.Time // when, if it says so
+	named   time.Time // the date in its name
 	// unmarked: it has none of the known headers, so nothing tells whether its end is there.
 	unmarked bool
 }
@@ -381,6 +391,9 @@ func unpack(ctx context.Context, src, dst string, limit int64) (d dump, err erro
 	if errors.As(err, &pe) {
 		return dump{}, unproven(claim, "The dump could not be unpacked: %v", pe.Err)
 	}
+	if errors.Is(err, errKilled) {
+		return dump{}, unproven(claim, "The program that decompresses the dump was stopped, perhaps for lack of memory.")
+	}
 	if err != nil {
 		return dump{}, failed(claim, "The dump %s is damaged or cut off: %v", filepath.Base(src), err)
 	}
@@ -438,9 +451,15 @@ type unpacker struct {
 	end    error // io.EOF, or what went wrong, once the program has ended
 }
 
+var errKilled = errors.New("killed")
+
 func startUnpacker(ctx context.Context, tool string, in io.Reader) *unpacker {
 	ctx, cancel := context.WithCancel(ctx)
-	u := &unpacker{cmd: exec.CommandContext(ctx, tool, "--decompress", "--stdout", "--quiet"), cancel: cancel}
+	args := []string{"--decompress", "--stdout", "--quiet"}
+	if tool == "zstd" {
+		args = append(args, "--long=31") // or it refuses what was made with that
+	}
+	u := &unpacker{cmd: exec.CommandContext(ctx, tool, args...), cancel: cancel}
 	u.cmd.Stdin = in
 	u.cmd.WaitDelay = 5 * time.Second
 	var err error
@@ -464,6 +483,9 @@ func (u *unpacker) Read(p []byte) (int, error) {
 		u.end = io.EOF
 		if err := errors.Join(notEOF(err), u.cmd.Wait()); err != nil && !errors.Is(err, exec.ErrWaitDelay) {
 			u.end = errors.New(filepath.Base(u.cmd.Path) + " cannot decompress it")
+			if u.cmd.ProcessState != nil && !u.cmd.ProcessState.Exited() {
+				u.end = errKilled
+			}
 		}
 		return n, u.end
 	}

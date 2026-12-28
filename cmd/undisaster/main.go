@@ -449,12 +449,14 @@ func run(ctx context.Context, cfg *model.Config, o options, names []string, stdo
 		starts, enough = context.WithTimeout(ctx, o.max)
 	}
 	defer enough()
+	var unsaved []model.Result
 	runAll(starts, len(drills), jobs, one, func(i int, res model.Result) {
 		d := drills[i]
 		results[i] = &res
 		if err := report.Append(cfg.StateDir, res); err != nil {
 			fmt.Fprintln(stderr, "undisaster: could not save the result:", err)
-			code = 2
+			code = worstCode(code, model.Error)
+			unsaved = append(unsaved, res)
 		}
 		if err := notify.Send(context.WithoutCancel(ctx), cfg.Notify, res); err != nil {
 			fmt.Fprintln(stderr, "undisaster: could not send a notification:", err)
@@ -509,6 +511,12 @@ func run(ctx context.Context, cfg *model.Config, o options, names []string, stdo
 	}
 	if o.html != "" || o.metrics != "" {
 		states, err := allStates(cfg, time.Now())
+		for _, res := range unsaved { // or a page would show the result before
+			i := slices.IndexFunc(states, func(s report.State) bool { return s.Drill.Name == res.Drill })
+			if i >= 0 {
+				states[i].Add(res)
+			}
+		}
 		if err == nil {
 			err = writePages(o, states)
 		}

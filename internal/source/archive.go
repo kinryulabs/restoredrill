@@ -1,9 +1,11 @@
 package source
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -12,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kinryulabs/undisaster/internal/dated"
 	"github.com/kinryulabs/undisaster/internal/model"
 )
 
@@ -28,11 +31,31 @@ func (a *archive) Latest(context.Context) (model.Snapshot, error) {
 	if err != nil {
 		return model.Snapshot{}, fmt.Errorf("path %q is not a valid pattern", a.pattern)
 	}
+	// Dates in names count before file times, which a copy can change.
+	var dates []time.Time
+	if wild := strings.IndexAny(a.pattern, `*?[`); wild >= 0 && dated.Times([]string{a.pattern}) == nil {
+		names := make([]string, len(matches))
+		for i, m := range matches {
+			names[i] = m[min(wild, len(m)):]
+		}
+		dates = dated.Times(names)
+	}
 	a.file, a.info = "", nil
-	for _, m := range matches {
+	var at, date time.Time
+	for i, m := range matches {
 		info, err := os.Stat(m) // "latest" is often a link
-		if err == nil && info.Mode().IsRegular() && oldEnough(info.ModTime(), a.older) && (a.info == nil || info.ModTime().After(a.info.ModTime())) {
-			a.file, a.info = m, info
+		if err != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		made, named := info.ModTime(), time.Time{}
+		if dates != nil {
+			named = dates[i]
+			if last := dated.Latest(named); last.Before(made) {
+				made = last
+			}
+		}
+		if oldEnough(made, a.older) && (a.info == nil || cmp.Or(named.Compare(date), info.ModTime().Compare(a.info.ModTime())) > 0) {
+			a.file, a.info, at, date = m, info, made, named
 		}
 	}
 	if a.info == nil {
@@ -45,7 +68,7 @@ func (a *archive) Latest(context.Context) (model.Snapshot, error) {
 		}
 		return model.Snapshot{}, explain(ErrNoSnapshot, "there is no archive at %s", a.pattern)
 	}
-	return model.Snapshot{ID: filepath.Base(a.file), Time: a.info.ModTime()}, nil
+	return model.Snapshot{ID: filepath.Base(a.file), Time: at}, nil
 }
 
 // Size is that of the archive itself, which for a compressed one is less than needed.
@@ -76,7 +99,11 @@ func (a *archive) Restore(ctx context.Context, _ model.Snapshot, dest string) er
 	// and creates links that lead outside only at the end. --force-local: a colon in
 	// the name does not mean another machine.
 	env := append(os.Environ(), "LC_ALL=C", "TAR_OPTIONS=")
-	_, stderr, err := runTool(ctx, "", env, bin, "--extract", "--force-local", "--file="+file, "--directory="+dest)
+	args := []string{"--extract", "--force-local", "--file=" + file, "--directory=" + dest}
+	if isZstd(file) { // else tar's own call refuses what was made with --long
+		args = append(args, "--use-compress-program=zstd --long=31")
+	}
+	_, stderr, err := runTool(ctx, "", env, bin, args...)
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
@@ -103,4 +130,15 @@ func (a *archive) Restore(ctx context.Context, _ model.Snapshot, dest string) er
 		return explain(ErrDamaged, "the archive %s is damaged or cut off: %s", filepath.Base(a.file), short)
 	}
 	return fmt.Errorf("tar could not unpack the archive: %s", short)
+}
+
+func isZstd(file string) bool {
+	f, err := os.Open(file)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	head := make([]byte, 4)
+	_, err = io.ReadFull(f, head)
+	return err == nil && string(head) == "\x28\xb5\x2f\xfd"
 }

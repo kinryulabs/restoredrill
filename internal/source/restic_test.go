@@ -448,7 +448,7 @@ func TestResticSeveralJobs(t *testing.T) {
 		"many":        {[]listed{snap("a", 1), snap("b", 1), snap("c", 1), snap("d", 1), snap("e", 1), snap("f", 1), snap("g", 1)}, []string{"2 more"}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			err := oneJob(tc.all)
+			err := oneJob(tc.all, false)
 			if tc.want == nil {
 				must(t, err)
 				return

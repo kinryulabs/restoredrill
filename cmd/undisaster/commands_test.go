@@ -244,3 +244,24 @@ func TestUnreachableIsNotAFailure(t *testing.T) {
 	}
 	expect(t, 2, "cannot be looked up", "run", "--due", "--for", "1ns", "-c", cfg)
 }
+
+// When a result cannot be saved, the page must not go on showing the one before.
+func TestPageOfUnsavedResult(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root can write anywhere")
+	}
+	cfg, dir := folders(t, "", "one")
+	expect(t, 0, "", "run", "-c", cfg)
+	os.RemoveAll(filepath.Join(dir, "one", "a.jpg"))
+	files, _ := filepath.Glob(filepath.Join(dir, "state/history/*.jsonl"))
+	for _, f := range files {
+		if err := os.Chmod(f, 0o400); err != nil {
+			t.Fatal(err)
+		}
+	}
+	page := filepath.Join(dir, "page.html")
+	out := expect(t, 1, "could not save", "run", "-c", cfg, "--html", page)
+	if data, _ := os.ReadFile(page); !bytes.Contains(data, []byte("would not")) {
+		t.Errorf("%s", out)
+	}
+}

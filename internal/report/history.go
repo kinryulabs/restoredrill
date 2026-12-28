@@ -219,6 +219,15 @@ type State struct {
 	Changed bool
 }
 
+// Add puts a result that could not be saved after the others.
+func (s *State) Add(r model.Result) {
+	s.Last, s.Changed = &r, false
+	s.History = append(s.History, r)
+	if r.Status == model.Pass {
+		s.LastPass, s.Overdue = &r, false
+	}
+}
+
 // Status reads the history of every drill in cfg, in the order of the config.
 func Status(cfg *model.Config, now time.Time) ([]State, error) {
 	out := make([]State, 0, len(cfg.Drills))
