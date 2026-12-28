@@ -202,7 +202,7 @@ Checks that the dump loads, is recent and holds accounts and pages; that every i
 
 - For the linuxserver.io image and BookStack 25.11 or newer. Make the dump with `mariadb-dump` or `mysqldump`, with `--single-transaction`.
 - With `STORAGE_TYPE` set to `local_secure` or `local_secure_restricted`, set `images` to `www/images`. The logo and icons are always looked for in `www/uploads/images`. For files kept in S3 the check fails.
-- BookStack does not store file sizes. A cut-off file is noticed if it is a JPEG, PNG or WebP image, a PDF, or a zip or office file. Smaller copies of images may be missing, as BookStack makes them again.
+- BookStack does not store file sizes. A cut-off file is noticed if it is a JPEG, PNG or WebP image, a PDF, or a zip or office file. An empty file is noticed unless its name says that it is text, or says nothing, as BookStack takes empty files too. Smaller copies of images may be missing, as BookStack makes them again.
 - `used_within` looks at the last login or change. Raise it for a wiki that is rarely used. BookStack stores these times without their time zone, so a result close to the limit is an error.
 - Keep `APP_KEY` too. It is often only in your compose file, and the drill cannot check it. Without it, people who log in with a second factor have to set that up again.
 
@@ -222,7 +222,7 @@ Checks that the dump loads, is recent and holds accounts, an administrator and p
 
 - `html` can be the whole folder, or only `wp-config.php`, `.htaccess` and `wp-content`. Program files that are missing come from the image.
 - `wp-config.php` is not edited. The drill defines its own database in a file that PHP runs first. It also deletes `object-cache.php` and `advanced-cache.php` from the throwaway copy: they need a cache server, or answer with saved pages.
-- The site is asked for under its own address, with `https` if that has it. A password in `.htaccess` is lifted. It is an error, and not a failure, if the site needs an Apache module or a PHP extension that the image does not have, or more than 512 MB of memory.
+- The site is asked for under its own address, with `https` if that has it. A password in `.htaccess` is lifted. It is an error, and not a failure, if the site needs an Apache module or a PHP extension that the image does not have, or more than 512 MB of memory, or if it answers that it is under construction.
 - A site served by nginx has no `.htaccess`, so the drill uses WordPress's own when there is none, and does not report a lost one.
 - If the newest page only leads to another site, that counts as an answer.
 - The two examples of a new site, "Hello world!" and "Sample Page", only count as pages once somebody has edited them.

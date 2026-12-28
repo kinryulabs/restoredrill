@@ -105,6 +105,8 @@ func TestVaultwarden(t *testing.T) {
 	l.backup("live")
 	l.backup("log-left-out", "--exclude=db.sqlite3-wal", "--exclude=db.sqlite3-shm")
 	l.stop(app)
+	// What the admin panel saves wins over the settings of the container.
+	l.asRoot(`printf '{\n  "domain": "https://example.com/vault",\n  "signups_allowed": false\n}' > vaultwarden/data/config.json`)
 
 	l.backup("healthy")
 	l.backup("stale", "--time="+time.Now().AddDate(0, 0, 60).Format(time.DateTime))

@@ -170,10 +170,17 @@ checks:
       - memory_limit=1G
       - -r
       - |
-        set_exception_handler(function ($e) { echo "the check itself failed: ", get_class($e), "\n"; exit(126); });
-        register_shutdown_function(function () { if ((error_get_last()["type"] ?? 0) & E_ERROR) exit(126); });
+        register_shutdown_function(function () { # set_exception_handler does nothing under "php -r"
+          $e = error_get_last();
+          if (!$e || !($e["type"] & (E_ERROR | E_PARSE | E_COMPILE_ERROR))) return;
+          echo "the check itself failed: ", preg_match('/^Uncaught ([\w\\\\]+)/', $e["message"], $m) ? $m[1] : "a PHP error", "\n";
+          exit(126);
+        });
         function cut($file) {
           $size = filesize($file);
+          // BookStack takes empty files too, but only text is likely to have been empty from the start.
+          if ($size == 0) return preg_match('/[-.]([a-z0-9]+)$/i', ltrim(basename($file), "."), $m)
+            && !in_array(strtolower($m[1]), ["txt", "md", "csv", "log", "json", "xml", "yaml", "yml", "ini", "conf", "cfg", "env", "html", "css", "js", "sh", "py", "gitignore", "gitkeep", "htaccess"]);
           $head = file_get_contents($file, false, null, 0, 300);
           $tail = file_get_contents($file, false, null, max(0, $size - 70000));
           if (str_starts_with($head, "\x89PNG")) return !str_contains($tail, "IEND");
@@ -192,7 +199,7 @@ checks:
           if (preg_match('/^(?:....ftyp|GIF8|BM|II\*|MM\x00|\xd0\xcf\x11\xe0|Rar!|7z|\x1f\x8b)/s', $head)) return false;
           if (!preg_match('/[-.](pdf|png|jpe?g|webp|zip|docx|xlsx|pptx|odt|ods|odp|epub)$/i', $file)) return false;
           // An error page saved in place of the file, or scrambled data. Other text is left alone.
-          return $size == 0 || preg_match('/^\s*<(!doctype html|html)/i', $head) || preg_match('/[\x00-\x08]/', $head . substr($tail, 0, 1000));
+          return preg_match('/^\s*<(!doctype html|html)/i', $head) || preg_match('/[\x00-\x08]/', $head . substr($tail, 0, 1000));
         }
         $bad = [];
         foreach (["files", "uploads", "images"] as $folder) {
