@@ -96,3 +96,16 @@ func TestArchiveWithLongWindow(t *testing.T) {
 		t.Errorf("%q", data)
 	}
 }
+
+func TestFollow(t *testing.T) {
+	for _, tc := range [][3]string{
+		{"/.snapshots/*/snapshot/data", "/.snapshots/6/snapshot", "/.snapshots/6/snapshot/data"},
+		{"/.snapshots/*", "/.snapshots/6/snapshot", "/.snapshots/6"},
+		{"/a[1]/tmp.*/x", "/a[1]/tmp.Zx", "/a[1]/tmp.Zx/x"},
+		{"/srv/*/x", "/home/a", ""},
+	} {
+		if got, _ := follow(tc[0], tc[1]); got != tc[2] {
+			t.Errorf("%v: %s", tc, got)
+		}
+	}
+}

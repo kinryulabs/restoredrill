@@ -108,7 +108,7 @@ func pickUnit(spec model.SourceSpec, jobs []source.Job, u unit) (out model.Sourc
 			sourceNotes["path"] = discover.CheckThis + "it has a date in it. If the next backup has another, give the job a --tag, and name that here under tags"
 		}
 		if numbered(jobs, u.members[0]) {
-			sourceNotes["path"] = discover.CheckThis + "many snapshots have a folder like this with another number. If they are one job, put a tag or host here in place of path, add one_job: true, and keep one of these drills"
+			sourceNotes["path"] = discover.CheckThis + "many snapshots have a folder like this with another number. If they are one job, put a tag or host here in place of path, add one_job: true, write * for the number in include and vars, and keep one of these drills"
 		}
 		if _, madeUp := source.SteadyHost(u.Host); madeUp && out.Host != "" {
 			sourceNotes["host"] = discover.CheckThis + "looks made up for a container. If the next backup comes from another, give the job a fixed --host"

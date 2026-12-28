@@ -183,6 +183,8 @@ func execCheck(ctx context.Context, env *model.Env, c model.Check) verdict {
 		said = firstLines(out, 3)
 	}
 	switch {
+	case code == 137:
+		return unproven("The test command was killed, perhaps for lack of memory.")
 	case !ok && code == 126 && said != "":
 		return unproven("This could not be tested: %s.", said)
 	case !ok && (code == 126 || code == 127):

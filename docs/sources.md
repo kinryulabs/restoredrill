@@ -16,7 +16,7 @@ source:
   include: [/srv/app/data]          # restore only this
 ```
 
-Snapshots of more than one job are refused, because the newest could hide that another job has stopped. If yours are of one job whose host name or folders change, as with snapper or `mktemp`, pick them by `host` or `tags` and set `one_job: true`.
+Snapshots of more than one job are refused, because the newest could hide that another job has stopped. If yours are of one job whose host name or folders change, as with snapper or `mktemp`, pick them by `host` or `tags` and set `one_job: true`. In `include` and in the recipe's paths, write `*` for what changes: `/.snapshots/*/snapshot`.
 
 Without `include` the whole snapshot is restored, however little the recipe looks at. Name every folder the recipe needs.
 
