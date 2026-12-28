@@ -64,6 +64,12 @@ func sound(head []byte) bool {
 	return isText(head)
 }
 
+// isPage tells whether head is that of a web page, such as "502 Bad Gateway".
+func isPage(head []byte) bool {
+	head = bytes.ToLower(bytes.TrimSpace(bytes.TrimPrefix(head[:min(len(head), 100)], []byte("\ufeff"))))
+	return bytes.HasPrefix(head, []byte("<!doctype html")) || bytes.HasPrefix(head, []byte("<html"))
+}
+
 func isText(head []byte) bool {
 	// The last letter can be cut in two.
 	for i := 0; i < utf8.UTFMax && len(head) > 0 && !utf8.Valid(head); i++ {
@@ -91,8 +97,8 @@ func fileTypes(ctx context.Context, env *model.Env, c model.Check) verdict {
 	if err != nil {
 		return missingPath(env.Root, c.Path, err)
 	}
-	var known, damaged, unreadable int64
-	var examples []string
+	var known, damaged, pages, unreadable int64
+	var examples, pageExamples []string
 	head := make([]byte, headSize)
 	err = filepath.WalkDir(start, func(p string, d fs.DirEntry, err error) error {
 		if ctx.Err() != nil {
@@ -125,6 +131,11 @@ func fileTypes(ctx context.Context, env *model.Env, c model.Check) verdict {
 				rel, _ := filepath.Rel(env.Root, p)
 				examples = append(examples, show(rel))
 			}
+		} else if isPage(head[:n]) {
+			if pages++; len(pageExamples) < maxExamples {
+				rel, _ := filepath.Rel(env.Root, p)
+				pageExamples = append(pageExamples, show(rel))
+			}
 		}
 		return nil
 	})
@@ -140,6 +151,8 @@ func fileTypes(ctx context.Context, env *model.Env, c model.Check) verdict {
 	case damaged*100 > known*c.MaxDamaged:
 		return fail("%s of %s in %s %s not hold what the name says%s. They may be damaged, empty, or encrypted by ransomware.",
 			count(damaged), files, show(c.Path), verb(damaged, "does", "do"), such(damaged, examples))
+	case pages > 2 && pages*5 > known && pages*100 > known*c.MaxDamaged: // one or two were like that on the live system too
+		return fail("%s of %s in %s are web pages%s. The backup may hold a server's error messages instead of the files.", count(pages), files, show(c.Path), such(pages, pageExamples))
 	case unreadable > 0:
 		return unproven("%s in %s could not be read.", plural(unreadable, "file or folder", "files or folders"), show(c.Path))
 	case known < least:

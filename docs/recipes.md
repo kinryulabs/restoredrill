@@ -463,7 +463,7 @@ Every check has a `type` and a `name`. Write the name as a claim that somebody w
 | Type | Passes when | Settings |
 |---|---|---|
 | `files` | `path` exists and is not an empty folder | `min_files`, `min_bytes`; `newest`: the newest file was changed at most this long before the backup; `sha256`: the checksum of the one file at `path`, for a file that never changes |
-| `file_types` | files under `path` with an ending like `.jpg`, `.pdf` or `.zip` hold something of the kind, and not scrambled data as after ransomware | `max_damaged`: percent that may not, 0 if left out; `min`: fewest such files |
+| `file_types` | files under `path` with an ending like `.jpg`, `.pdf` or `.zip` hold something of the kind, and not scrambled data as after ransomware, nor many of them an error page | `max_damaged`: percent that may not, 0 if left out; `min`: fewest such files |
 | `sqlite` | the SQLite file at `path` is undamaged and has tables | `query`, `min`, `newest` |
 | `sql` | `query` finds something in the database of `service`, which needs a `load` section | `min`, `newest` |
 | `files_match` | every file the database lists is in the backup | see below |
