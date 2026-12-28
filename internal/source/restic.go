@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path"
@@ -24,12 +25,21 @@ type restic struct {
 
 var snapshotID = regexp.MustCompile(`^[0-9a-f]{8,64}$`)
 
-// run is the only place restic is started.
+// run returns what restic prints.
 func (r *restic) run(ctx context.Context, sub string, args ...string) ([]byte, error) {
+	var out bytes.Buffer
+	if err := r.stream(ctx, &out, sub, args...); err != nil {
+		return nil, err
+	}
+	return out.Bytes(), nil
+}
+
+// stream is the only place restic is started.
+func (r *restic) stream(ctx context.Context, stdout io.Writer, sub string, args ...string) error {
 	switch sub {
-	case "snapshots", "stats", "restore":
+	case "snapshots", "stats", "restore", "ls":
 	default:
-		return nil, fmt.Errorf("restic %s is not allowed: only snapshots, stats and restore are", sub)
+		return fmt.Errorf("restic %s is not allowed: only snapshots, stats, restore and ls are", sub)
 	}
 	bin := os.Getenv("RESTIC_BINARY")
 	if bin == "" {
@@ -37,21 +47,21 @@ func (r *restic) run(ctx context.Context, sub string, args ...string) ([]byte, e
 	}
 	bin, err := exec.LookPath(bin)
 	if err != nil {
-		return nil, errors.New("restic is not installed, or not where it can be found. Install it, or set RESTIC_BINARY to its full path")
+		return errors.New("restic is not installed, or not where it can be found. Install it, or set RESTIC_BINARY to its full path")
 	}
 	if r.spec.PasswordCommand != "" {
 		// restic runs it.
 	} else if pw, err := os.ReadFile(r.spec.PasswordFile); err != nil {
 		if errors.Is(err, os.ErrPermission) {
-			return nil, fmt.Errorf("cannot read password_file: %w. Run undisaster as a user who may read the password and the repository", err)
+			return fmt.Errorf("cannot read password_file: %w. Run undisaster as a user who may read the password and the repository", err)
 		}
-		return nil, fmt.Errorf("cannot read password_file: %w", err)
+		return fmt.Errorf("cannot read password_file: %w", err)
 	} else if len(bytes.TrimSpace(pw)) == 0 {
-		return nil, fmt.Errorf("password_file %s is empty", r.spec.PasswordFile)
+		return fmt.Errorf("password_file %s is empty", r.spec.PasswordFile)
 	}
 	env, err := r.environ()
 	if err != nil {
-		return nil, err
+		return err
 	}
 
 	// --no-cache: a local cache could hide that the repository itself has lost data.
@@ -63,14 +73,14 @@ func (r *restic) run(ctx context.Context, sub string, args ...string) ([]byte, e
 	}
 	argv = append(argv, args...)
 	before := r.indexFiles()
-	out, stderr, err := runTool(ctx, "", env, bin, argv...)
+	stderr, err := streamTool(ctx, "", env, stdout, bin, argv...)
 	if ctx.Err() != nil {
-		return nil, ctx.Err()
+		return ctx.Err()
 	}
 	if err != nil {
-		return nil, explainRestic(err, redact(stderr, env), before != "" && before == r.indexFiles())
+		return explainRestic(err, redact(stderr, env), before != "" && before == r.indexFiles())
 	}
-	return out, nil
+	return nil
 }
 
 // indexFiles names a local repository's index files. A prune replaces them before it
@@ -238,7 +248,7 @@ func (r *restic) Latest(ctx context.Context) (model.Snapshot, error) {
 	}
 	var newest model.Snapshot
 	for _, s := range all {
-		if s.ID != "" && (newest.ID == "" || s.Time.After(newest.Time)) {
+		if s.ID != "" && oldEnough(s.Time, r.spec.OlderThan.D()) && (newest.ID == "" || s.Time.After(newest.Time)) {
 			newest = s.Snapshot
 		}
 	}
@@ -248,6 +258,8 @@ func (r *restic) Latest(ctx context.Context) (model.Snapshot, error) {
 	switch {
 	case newest.ID != "":
 		return newest, nil
+	case r.spec.OlderThan > 0 && len(all) > 0:
+		return model.Snapshot{}, explain(ErrNoSnapshot, "the repository has no snapshot as old as older_than asks for")
 	case len(filters) > 0:
 		return model.Snapshot{}, explain(ErrNoSnapshot, "the repository opens, but no snapshot in it matches %s. Run \"restic snapshots\" to see what it holds", strings.Join(filters, ", "))
 	}
@@ -311,7 +323,7 @@ func (r *restic) Size(ctx context.Context, s model.Snapshot) (int64, error) {
 	if len(r.spec.Include) > 0 {
 		// stats cannot count part of a snapshot. A dry run can, from restic 0.17 on.
 		// Its target is never created.
-		args := append([]string{"--dry-run", "--json", "--target=" + filepath.Join(os.TempDir(), "undisaster-dry-run")}, r.includes()...)
+		args := append([]string{"--dry-run", "--json", "--target=" + filepath.Join(os.TempDir(), "undisaster-dry-run")}, includes(r.spec.Include)...)
 		out, err := r.run(ctx, "restore", append(args, s.ID)...)
 		if ctx.Err() != nil {
 			return 0, ctx.Err()
@@ -348,28 +360,32 @@ func dryRunBytes(out []byte) (int64, bool) {
 
 var literal = strings.NewReplacer(`\`, `\\`, `*`, `\*`, `?`, `\?`, `[`, `\[`)
 
-// includes turns Include into flags. restic takes patterns; Include holds plain paths.
-func (r *restic) includes() []string {
+// includes turns plain paths into flags. restic takes patterns.
+func includes(paths []string) []string {
 	var out []string
-	for _, inc := range r.spec.Include {
+	for _, inc := range paths {
 		out = append(out, "--include="+literal.Replace(path.Join("/", inc)))
 	}
 	return out
 }
 
 func (r *restic) Restore(ctx context.Context, s model.Snapshot, dest string) error {
+	return r.restore(ctx, s, dest, r.spec.Include)
+}
+
+func (r *restic) restore(ctx context.Context, s model.Snapshot, dest string, include []string) error {
 	if !snapshotID.MatchString(s.ID) {
 		return fmt.Errorf("%q is not a restic snapshot ID", s.ID)
 	}
 	if err := emptyDest(dest); err != nil {
 		return err
 	}
-	args := append([]string{"--quiet", "--target=" + dest}, r.includes()...)
+	args := append([]string{"--quiet", "--target=" + dest}, includes(include)...)
 	if _, err := r.run(ctx, "restore", append(args, s.ID)...); err != nil {
 		return err
 	}
 	// restic is content when an include matches nothing.
-	for _, inc := range r.spec.Include {
+	for _, inc := range include {
 		if _, err := os.Lstat(filepath.Join(dest, path.Join("/", inc))); errors.Is(err, os.ErrNotExist) {
 			return explain(ErrNotInBackup, "the snapshot has no %s, which include asks for", inc)
 		}

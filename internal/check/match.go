@@ -53,7 +53,7 @@ func filesMatch(ctx context.Context, env *model.Env, c model.Check) verdict {
 				if wrong++; len(wrongExamples) < maxExamples {
 					wrongExamples = append(wrongExamples, show(v.text))
 				}
-			} else if info.Mode().IsRegular() && info.Size() > 0 {
+			} else if info.Mode().IsRegular() && info.Size() > 0 && !env.OnlyListed(info) {
 				switch zeros, err := onlyZeros(ctx, host); {
 				case err != nil:
 					unreadable++

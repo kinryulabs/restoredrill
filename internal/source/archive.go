@@ -18,6 +18,7 @@ import (
 // archive reads the newest of the tar files that match a pattern.
 type archive struct {
 	pattern string
+	older   time.Duration
 	file    string
 	info    fs.FileInfo
 }
@@ -30,7 +31,7 @@ func (a *archive) Latest(context.Context) (model.Snapshot, error) {
 	a.file, a.info = "", nil
 	for _, m := range matches {
 		info, err := os.Stat(m) // "latest" is often a link
-		if err == nil && info.Mode().IsRegular() && (a.info == nil || info.ModTime().After(a.info.ModTime())) {
+		if err == nil && info.Mode().IsRegular() && oldEnough(info.ModTime(), a.older) && (a.info == nil || info.ModTime().After(a.info.ModTime())) {
 			a.file, a.info = m, info
 		}
 	}
@@ -38,6 +39,9 @@ func (a *archive) Latest(context.Context) (model.Snapshot, error) {
 		dir := filepath.Dir(a.pattern)
 		if _, err := os.Stat(dir); err != nil && !strings.ContainsAny(dir, `*?[`) {
 			return model.Snapshot{}, fmt.Errorf("the folder %s cannot be opened. If it is on another disk or a network share, check that it is mounted", dir)
+		}
+		if a.older > 0 {
+			return model.Snapshot{}, explain(ErrNoSnapshot, "there is no archive at %s as old as older_than asks for", a.pattern)
 		}
 		return model.Snapshot{}, explain(ErrNoSnapshot, "there is no archive at %s", a.pattern)
 	}

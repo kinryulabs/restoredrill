@@ -51,6 +51,7 @@ Options:
   --verbose           show every step and app output (run); it may contain private data
   --due               run only drills that are due (run)
   --jobs N            drills at the same time; decided by memory and processors if left out (run)
+  --for 3h            start no more drills after this long; the rest go first next time (run)
   --accept-shrink     let the backup be much smaller than last time, once (run)
   --html FILE         also write a status page (run, status)
   --metrics FILE      also write metrics for Prometheus (run, status)
@@ -87,6 +88,7 @@ type options struct {
 	config, html, metrics      string
 	json, verbose, due, shrink bool
 	jobs                       int
+	max                        time.Duration
 }
 
 func main() {
@@ -120,6 +122,7 @@ func dispatch(ctx context.Context, args []string, stdout, stderr io.Writer) (int
 	fs.BoolVar(&o.verbose, "verbose", false, "")
 	fs.BoolVar(&o.due, "due", false, "")
 	fs.IntVar(&o.jobs, "jobs", 0, "")
+	fs.DurationVar(&o.max, "for", 0, "")
 	// The flag package stops at the first name; allow options after names too.
 	var names []string
 	for rest := args[1:]; len(rest) > 0; {
@@ -371,6 +374,12 @@ func run(ctx context.Context, cfg *model.Config, o options, names []string, stdo
 		})
 	}
 
+	// The longest unproven go first, so that none is always the one there is no time for.
+	if len(names) == 0 {
+		drills = slices.Clone(drills)
+		slices.SortStableFunc(drills, func(a, b model.Drill) int { return provenAt(stateOf(a)).Compare(provenAt(stateOf(b))) })
+	}
+
 	unlock, err := drill.Lock(cfg.WorkDir)
 	if err != nil {
 		return 2, err
@@ -399,6 +408,9 @@ func run(ctx context.Context, cfg *model.Config, o options, names []string, stdo
 	if o.jobs < 0 || o.jobs > config.MaxJobs {
 		return 2, fmt.Errorf("--jobs must be from 1 to %d, or left out", config.MaxJobs)
 	}
+	if o.max < 0 {
+		return 2, errors.New("--for must be a time such as 3h")
+	}
 	jobs := cmp.Or(o.jobs, cfg.Jobs)
 	if jobs == 0 {
 		jobs = defaultJobs()
@@ -411,13 +423,13 @@ func run(ctx context.Context, cfg *model.Config, o options, names []string, stdo
 	}
 	code := 0
 	results := make([]*model.Result, len(drills))
-	budget := &drill.Budget{}
+	budget, shared := &drill.Budget{}, drill.NewShared(drills)
 	one := func(i int) model.Result {
 		d := drills[i]
 		if src, err := source.New(d.Source); err != nil {
 			return model.Result{Drill: d.Name, Fingerprint: d.Fingerprint, Started: time.Now(), Status: model.Error, Summary: d.Name + " could not be tested: " + err.Error()}
 		} else {
-			r := &drill.Runner{WorkDir: cfg.WorkDir, Source: src, Steps: steps, Log: output, NoEngine: noEngine, Budget: budget}
+			r := &drill.Runner{WorkDir: cfg.WorkDir, Source: src, Steps: steps, Log: output, NoEngine: noEngine, Budget: budget, Shared: shared}
 			if !o.shrink {
 				r.Before = stateOf(d).LastPass
 			}
@@ -427,7 +439,12 @@ func run(ctx context.Context, cfg *model.Config, o options, names []string, stdo
 			return r.Run(ctx, d)
 		}
 	}
-	runAll(ctx, len(drills), jobs, one, func(i int, res model.Result) {
+	starts, enough := ctx, func() {}
+	if o.max > 0 {
+		starts, enough = context.WithTimeout(ctx, o.max)
+	}
+	defer enough()
+	runAll(starts, len(drills), jobs, one, func(i int, res model.Result) {
 		d := drills[i]
 		results[i] = &res
 		if err := report.Append(cfg.StateDir, res); err != nil {
@@ -446,8 +463,24 @@ func run(ctx context.Context, cfg *model.Config, o options, names []string, stdo
 		}
 		code = worstCode(code, res.Status)
 	})
-	if slices.Contains(results, nil) { // stopped before all had their turn
-		code = max(code, 2)
+	var waiting []string
+	for i, r := range results {
+		if r == nil {
+			waiting = append(waiting, drills[i].Name)
+		}
+	}
+	switch {
+	case len(waiting) == 0:
+	case ctx.Err() != nil: // stopped before all had their turn
+		code = worstCode(code, model.Error)
+	default:
+		fmt.Fprintf(stderr, "undisaster: no time left for: %s. They go first next time.\n", strings.Join(waiting, ", "))
+		for _, r := range waiting {
+			i := slices.IndexFunc(states, func(s report.State) bool { return s.Drill.Name == r })
+			if states[i].Overdue {
+				code = worstCode(code, model.Fail)
+			}
+		}
 	}
 	if o.json {
 		if err := writeJSON(stdout, slices.DeleteFunc(results, func(r *model.Result) bool { return r == nil })); err != nil {
@@ -455,7 +488,7 @@ func run(ctx context.Context, cfg *model.Config, o options, names []string, stdo
 		}
 	}
 	if o.html != "" || o.metrics != "" {
-		states, err := report.Status(cfg, time.Now())
+		states, err := allStates(cfg, time.Now())
 		if err != nil {
 			return 2, err
 		}
@@ -478,6 +511,13 @@ func writePages(o options, states []report.State) error {
 	return errors.Join(errs...)
 }
 
+func provenAt(s report.State) time.Time {
+	if s.LastPass == nil {
+		return time.Time{}
+	}
+	return s.LastPass.Started
+}
+
 // isDue leaves a little slack, so a daily timer does not skip every other day.
 func isDue(s report.State, now time.Time) bool {
 	if s.LastPass == nil || s.Last == nil || s.Last.Status != model.Pass {
@@ -498,9 +538,19 @@ func worstCode(code int, s model.Status) int {
 	return 0
 }
 
+// allStates is where this machine's drills stand, and those of other machines.
+func allStates(cfg *model.Config, now time.Time) ([]report.State, error) {
+	own, err := report.Status(cfg, now)
+	if err != nil {
+		return nil, err
+	}
+	others, err := report.Others(cfg.Others, now)
+	return append(own, others...), err
+}
+
 func status(cfg *model.Config, o options, stdout io.Writer) (int, error) {
 	now := time.Now()
-	states, err := report.Status(cfg, now)
+	states, err := allStates(cfg, now)
 	if err != nil {
 		return 2, err
 	}
@@ -508,21 +558,7 @@ func status(cfg *model.Config, o options, stdout io.Writer) (int, error) {
 		return 2, err
 	}
 	if o.json {
-		type row struct {
-			Drill    string        `json:"drill"`
-			Overdue  bool          `json:"overdue"`
-			Last     *model.Result `json:"last"`
-			LastPass *time.Time    `json:"last_pass"`
-		}
-		rows := []row{}
-		for _, s := range states {
-			r := row{Drill: s.Drill.Name, Overdue: s.Overdue, Last: s.Last}
-			if s.LastPass != nil {
-				r.LastPass = &s.LastPass.Started
-			}
-			rows = append(rows, r)
-		}
-		if err := writeJSON(stdout, rows); err != nil {
+		if err := writeJSON(stdout, report.Rows(states)); err != nil {
 			return 2, err
 		}
 	} else {

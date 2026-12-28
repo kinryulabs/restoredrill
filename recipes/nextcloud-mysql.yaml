@@ -12,6 +12,9 @@ vars:
   max_missing: {help: "files that may be missing or have another size, for backups made while people were working", default: "0"}
   max_damaged: {help: "percent of photos, documents and the like that may hold something else than their name says; many more point to ransomware or a failing disk", default: "5"}
   dump_age: {help: "the dump was written, and holds data, from at most this long before the backup; empty to skip", default: "2d"}
+sample:
+  paths: ["${data}"]
+  keep: [.ocdata, .ncdata, files_encryption] # Nextcloud needs these to start and to decrypt
 services:
   - name: database
     image: "${image}"

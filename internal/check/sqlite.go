@@ -42,6 +42,9 @@ func openSQLite(ctx context.Context, env *model.Env, pattern string) (db *sql.DB
 	if err != nil {
 		return nil, nil, &verdictError{missingPath(env.Root, pattern, err)}
 	}
+	if info, err := os.Lstat(tree(env.Root).host(rel)); err == nil && env.OnlyListed(info) {
+		return nil, nil, &verdictError{unproven("The database %s was not in the sample. Leave out sample.", show(pattern))}
+	}
 	dir, err := os.MkdirTemp(filepath.Dir(filepath.Clean(env.Root)), "sqlite-")
 	if err != nil {
 		return nil, nil, &verdictError{unproven("There was nowhere to put a working copy of the database.")}

@@ -250,6 +250,23 @@ func validateRecipe(p *problems, r *model.Recipe) {
 		validateService(p, where, s, services)
 	}
 
+	if r.Sample != nil {
+		if len(r.Sample.Paths) == 0 {
+			p.add("sample: it needs paths, the folders of which a part is enough")
+		}
+		for _, f := range slices.Concat(r.Sample.Paths, r.Sample.Listed) {
+			inTree(p, "sample: path", f)
+			if strings.ContainsAny(f, `*?[\`) {
+				p.add("sample: %q must be a plain path, without *, ?, [ or a backslash", f)
+			}
+		}
+		for _, k := range r.Sample.Keep {
+			if k == "" || k == "." || k == ".." || strings.Contains(k, "/") {
+				p.add("sample: keep holds names, not paths, got %q", k)
+			}
+		}
+	}
+
 	if len(r.Checks) == 0 {
 		p.add("the recipe has no checks, so it would prove nothing. Add at least one under checks")
 	}

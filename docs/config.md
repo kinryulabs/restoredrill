@@ -9,6 +9,7 @@
 | `state_dir` | history of results; `~/.local/state/undisaster` if left out. Needed when there is no `HOME`, as in a systemd system service |
 | `work_dir` | where backups are restored to for the time of a drill; `work` in `state_dir` if left out. Needs room for the largest restore |
 | `jobs` | how many drills may run at the same time. Left out: up to 4, by free memory and processors. `run --jobs N` overrides it |
+| `others` | list of files with the results of other machines, see [below](#several-machines) |
 | `engine` | `podman` or `docker`; whichever is there if left out |
 
 ## drills
@@ -23,6 +24,30 @@
 | `every` | how often it should be proven; `7d` if left out. `run --due` follows it, and `status` calls a drill overdue by it |
 | `timeout` | for the whole drill, image downloads and restore included; `1h` if left out |
 | `max_shrink` | how many percent smaller than the last good one the backup may be; `50` if left out, `100` for no limit |
+
+| `sample` | how much to restore of very large folders, such as `20g`: see [below](#large-backups) |
+
+## Large backups
+
+With `sample: 20g`, a drill restores everything except the folders with the bulk of the files. From those it picks up to 1,000 files at random, 20 GB at most, and opens them. The others are looked up in the backup's own list: a file that is missing or has the wrong size is still found, however many there are.
+
+What a sample can miss is damage inside files that were not picked. If 1 file in 300 is damaged, a drill notices 96 times in 100, and every drill picks anew. The result says how many files were not opened. `restic check --read-data-subset` reads the rest of a repository bit by bit.
+
+It works with restic and `dir`, and the recipes `files`, `nextcloud`, `nextcloud-mysql` and `immich`. Your own recipe can [allow it](recipes.md#sample).
+
+To keep a night's work within bounds, `run --for 3h` starts no more drills after three hours. The drills that were proven longest ago always go first.
+
+Drills with the same `source`, down to `include`, restore it once if they run together and no app gets the restored files, as with several databases in one folder of dumps.
+
+## Several machines
+
+Let each machine write `undisaster status --json > NAME.json` after its drills, and bring the files to one place in whatever way you already copy files. There, a config with
+
+```yaml
+others: [/srv/undisaster/*.json]
+```
+
+makes `status`, `--html` and `--metrics` show them all, each drill with the name of its machine. A machine that stops sending turns overdue. No drills are needed in that config.
 
 ## notify
 

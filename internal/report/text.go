@@ -57,6 +57,9 @@ func Text(w io.Writer, r model.Result, color bool) {
 	if r.RestoredBytes > 0 {
 		facts = append(facts, bytesText(r.RestoredBytes))
 	}
+	if r.UnopenedFiles > 0 {
+		facts = append(facts, fmt.Sprintf("%d more files (%s) only looked up", r.UnopenedFiles, bytesText(r.UnopenedBytes)))
+	}
 	if len(facts) > 0 {
 		fmt.Fprintf(b, "       %s\n", strings.Join(facts, ", "))
 	}
@@ -81,7 +84,10 @@ func StatusText(w io.Writer, states []State, now time.Time) {
 		if s.LastPass != nil && s.LastPass.RestoreSeconds > 0 {
 			fmt.Fprintf(b, "  Restore took: %s\n", seconds(s.LastPass.RestoreSeconds))
 		}
-		if s.Changed {
+		if t := s.Trend(); t != "" {
+			fmt.Fprintf(b, "  Over time: %s\n", t)
+		}
+		if s.Changed && len(s.History) > 0 {
 			r := s.History[len(s.History)-1]
 			fmt.Fprintf(b, "  Last drill: %s, %s (%s), with earlier settings\n", r.Status, stamp(r.Started, now.Location()), ago(r.Started, now))
 		} else if s.Last != nil && s.Last != s.LastPass {

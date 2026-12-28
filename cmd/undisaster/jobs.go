@@ -46,7 +46,7 @@ func runAll(ctx context.Context, n, jobs int, run func(int) model.Result, finish
 	}
 	done := make(chan ended)
 	active, shared := map[int]bool{}, map[int]bool{}
-	var again []int
+	var again []ended
 	for next := 0; ; {
 		for next < n && ctx.Err() == nil && len(active) < jobs && (len(active) == 0 || freeMemory() >= perDrill) {
 			i := next
@@ -65,16 +65,16 @@ func runAll(ctx context.Context, n, jobs int, run func(int) model.Result, finish
 		e := <-done
 		delete(active, e.i)
 		if e.res.Status == model.Error && shared[e.i] && ctx.Err() == nil {
-			again = append(again, e.i)
+			again = append(again, e)
 			continue
 		}
 		finish(e.i, e.res)
 	}
-	for _, i := range again {
-		if ctx.Err() != nil {
-			return
+	for _, e := range again {
+		if ctx.Err() == nil {
+			e.res = run(e.i)
 		}
-		finish(i, run(i))
+		finish(e.i, e.res)
 	}
 }
 

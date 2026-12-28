@@ -22,6 +22,19 @@ type dir struct {
 	path    string
 	include []string // clean, relative
 	datedBy string
+	want    map[string]bool // include, or what RestoreOnly was asked for
+	leads   map[string]bool // the folders above those
+}
+
+// only sets what walk visits. It must stay fast for many paths and many files.
+func (d *dir) only(paths []string) {
+	d.include, d.want, d.leads = paths, map[string]bool{}, map[string]bool{}
+	for _, p := range paths {
+		d.want[p] = true
+		for up := filepath.Dir(p); up != "."; up = filepath.Dir(up) {
+			d.leads[up] = true
+		}
+	}
 }
 
 func newDir(spec model.SourceSpec) (*dir, error) {
@@ -35,6 +48,7 @@ func newDir(spec model.SourceSpec) (*dir, error) {
 		}
 		d.include = append(d.include, filepath.Clean(inc))
 	}
+	d.only(d.include)
 	return d, nil
 }
 
@@ -99,16 +113,18 @@ func (d *dir) wanted(rel string, found map[string]bool) bool {
 		found["."] = true
 		return true
 	}
-	ok := false
-	for _, inc := range d.include {
-		if rel == inc {
-			found[inc] = true
-		}
-		if inc == "." || rel == inc || strings.HasPrefix(rel, inc+"/") || strings.HasPrefix(inc, rel+"/") {
-			ok = true
+	if d.want[rel] {
+		found[rel] = true
+	}
+	if d.want["."] || d.leads[rel] {
+		return true
+	}
+	for up := rel; up != "."; up = filepath.Dir(up) {
+		if d.want[up] {
+			return true
 		}
 	}
-	return ok
+	return false
 }
 
 func (d *dir) Latest(ctx context.Context) (model.Snapshot, error) {

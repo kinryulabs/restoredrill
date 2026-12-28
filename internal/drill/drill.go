@@ -48,6 +48,7 @@ type Runner struct {
 	NoEngine string
 	// Budget is shared by drills that run at the same time.
 	Budget  *Budget
+	Shared  *Shared
 	Helpers []string  // images the engine needs for itself
 	Steps   io.Writer // what is going on, one line per step
 	// Before is the last result that passed, which the size of this one is compared with.
@@ -186,9 +187,7 @@ func sourceError(claim, prefix string, err error) error {
 
 // Run carries out the drill. It always returns a Result and always cleans up.
 func (r *Runner) Run(parent context.Context, d model.Drill) (res model.Result) {
-	id := make([]byte, 6)
-	_, _ = rand.Read(id)
-	res = model.Result{Drill: d.Name, Fingerprint: d.Fingerprint, RunID: hex.EncodeToString(id), Started: time.Now(), Status: model.Pass}
+	res = model.Result{Drill: d.Name, Fingerprint: d.Fingerprint, RunID: newID(), Started: time.Now(), Status: model.Pass}
 
 	ctx, cancel := context.WithTimeout(parent, d.Timeout.Or(time.Hour))
 	defer cancel()
@@ -204,7 +203,12 @@ func (r *Runner) Run(parent context.Context, d model.Drill) (res model.Result) {
 		}
 		cctx, done := context.WithTimeout(context.WithoutCancel(parent), cleanupTimeout)
 		defer done()
-		if err := r.cleanup(cctx, res.RunID, runDir); err != nil {
+		err := r.cleanup(cctx, res.RunID, runDir)
+		if id := r.Shared.done(d); id != "" {
+			err = errors.Join(err, removeTree(cctx, r.Engine, filepath.Join(r.WorkDir, id)))
+			r.Budget.free(id)
+		}
+		if err != nil {
 			add(&res, model.CheckResult{Name: "Everything was cleaned up", Type: "cleanup", Status: model.Error,
 				Detail: "Some restored data may be left behind. Run `undisaster clean`. " + err.Error()})
 		}
@@ -300,6 +304,9 @@ func add(res *model.Result, c model.CheckResult) {
 func summary(res model.Result) string {
 	switch res.Status {
 	case model.Pass:
+		if res.UnopenedFiles > 0 {
+			return fmt.Sprintf("%s came back, judging by a sample: %d of its %d files were not opened.", res.Drill, res.UnopenedFiles, res.UnopenedFiles+res.RestoredFiles)
+		}
 		return fmt.Sprintf("%s came back: restored and checked in %s.", res.Drill, time.Duration(res.Seconds*float64(time.Second)).Round(time.Second))
 	case model.Fail:
 		// That the backup shrank says less than what is missing from it.
@@ -339,6 +346,10 @@ func (r *Runner) run(ctx context.Context, d model.Drill, runDir string, res *mod
 		return unproven("The app started", "This recipe starts containers: %s", r.NoEngine)
 	}
 
+	newest := "newest"
+	if d.Source.OlderThan > 0 {
+		newest = "tested"
+	}
 	r.stepf("%s: looking for the newest snapshot", d.Name)
 	snap, err := r.Source.Latest(ctx)
 	if err != nil {
@@ -348,7 +359,7 @@ func (r *Runner) run(ctx context.Context, d model.Drill, runDir string, res *mod
 	if limit := d.MaxAge.D(); limit > 0 {
 		age := time.Since(snap.Time)
 		c := model.CheckResult{Name: "The newest backup is recent", Type: "age", Status: model.Pass,
-			Detail: fmt.Sprintf("The newest backup is %s old; the limit is %s.", human(age), human(limit))}
+			Detail: fmt.Sprintf("The %s backup is %s old; the limit is %s.", newest, human(age), human(limit))}
 		if d.Source.Type == "dir" && d.Source.DatedBy == "" {
 			c.Detail = fmt.Sprintf("The newest file in the backup is %s old; the limit is %s. If files can stay unchanged for longer, use dated_by.", human(age), human(limit))
 		}
@@ -362,20 +373,9 @@ func (r *Runner) run(ctx context.Context, d model.Drill, runDir string, res *mod
 		add(res, c)
 	}
 
-	if err := os.MkdirAll(runDir, 0o700); err != nil {
+	if err := newRunDir(runDir); err != nil {
 		return err
 	}
-	if err := os.WriteFile(filepath.Join(runDir, marker), nil, 0o600); err != nil {
-		return err
-	}
-	size, err := r.Source.Size(ctx, snap)
-	if err != nil {
-		return sourceError("There is room to restore", "Could not work out how large the restore is: ", err)
-	}
-	if err := r.Budget.claim(res.RunID, runDir, size); err != nil {
-		return unproven("There is room to restore", "The restore does not fit: %v. Set work_dir to a larger disk, or list just the folders the recipe needs under include in the source.", err)
-	}
-
 	if len(rec.Services) > 0 {
 		images := append([]string{}, r.Helpers...)
 		for _, s := range rec.Services {
@@ -389,34 +389,45 @@ func (r *Runner) run(ctx context.Context, d model.Drill, runDir string, res *mod
 		}
 	}
 
-	root := filepath.Join(runDir, "data")
-	if err := os.Mkdir(root, 0o755); err != nil {
+	t, again, err := r.restored(ctx, d, snap, runDir, res.RunID)
+	if err != nil {
 		return err
 	}
-	r.stepf("%s: restoring %s", d.Name, disk.Text(size))
-	began := time.Now()
-	stop := r.watch(d.Name, root, size)
-	err = r.Source.Restore(ctx, snap, root)
-	stop()
-	if err != nil {
-		return sourceError("The backup restores", "The restore did not finish: ", err)
+	root := t.root
+	res.RestoreSeconds, res.RestoredFiles, res.RestoredBytes = t.took.Seconds(), t.files, t.bytes
+	c := model.CheckResult{Name: "The backup restores", Type: "restore", Status: model.Pass, Seconds: res.RestoreSeconds,
+		Detail: fmt.Sprintf("Restored %s in %s.", disk.Text(t.bytes), t.took.Round(100*time.Millisecond))}
+	if again {
+		c.Detail += " Another drill on the same backup had already done it."
 	}
-	res.RestoreSeconds = time.Since(began).Seconds()
-	res.RestoredFiles, res.RestoredBytes = treeSize(root)
-	add(res, model.CheckResult{Name: "The backup restores", Type: "restore", Status: model.Pass, Seconds: res.RestoreSeconds,
-		Detail: fmt.Sprintf("Restored %s in %s.", disk.Text(res.RestoredBytes), time.Since(began).Round(100*time.Millisecond))})
+	env := &model.Env{RunID: res.RunID, Root: root, Snapshot: snap, Engine: r.Engine,
+		Services: map[string]model.Service{}, Containers: map[string]string{}}
+	if t.part != nil {
+		env.Unopened = t.left.has
+		res.UnopenedFiles, res.UnopenedBytes = t.left.files, t.left.bytes
+		c.Detail += fmt.Sprintf(" Of the %d files in the sampled folders, %d were picked at random; the others were only looked up in the backup's own list.", t.part.rest.files, len(t.part.picked))
+	}
+	add(res, c)
 
 	if c, ok := shrunk(d, r.Before, res); ok {
 		add(res, c)
 	}
 
-	env := &model.Env{RunID: res.RunID, Root: root, Snapshot: snap, Engine: r.Engine,
-		Services: map[string]model.Service{}, Containers: map[string]string{}}
 	// Each check runs as early as it can. An app writes on start-up, which could make a
 	// stale backup look fresh, and may take over the restored files. And when an app
 	// does not start, the earlier answers say why.
 	if err := r.checks(ctx, d, env, res, afterRestore); err != nil {
 		return err
+	}
+	for _, s := range rec.Services {
+		if s.Load == nil {
+			continue
+		}
+		if p, err := check.Resolve(root, s.Load.Dump); err == nil {
+			if info, err := os.Lstat(p); err == nil && env.OnlyListed(info) {
+				return unproven("The database dump is there", "The dump %s is in a folder that the recipe allows to sample, and was not picked. Leave out sample.", s.Load.Dump)
+			}
+		}
 	}
 	plans, err := prepare(ctx, runDir, root, rec.Services)
 	if err != nil {
@@ -435,6 +446,81 @@ func (r *Runner) run(ctx context.Context, d model.Drill, runDir string, res *mod
 		return err
 	}
 	return r.stillUp(ctx, rec.Services, env, started)
+}
+
+// tree is a restored backup.
+type tree struct {
+	root         string
+	took         time.Duration
+	files, bytes int64
+	part         *sampling // nil when all of it was restored
+	left         *unopened
+}
+
+// restored returns the backup restored for this drill, or for several of them.
+func (r *Runner) restored(ctx context.Context, d model.Drill, snap model.Snapshot, runDir, runID string) (t *tree, again bool, err error) {
+	if k := r.Shared.find(d); k != nil {
+		t, again, err = k.get(ctx, snap, func() (*tree, string, error) {
+			id := newID()
+			dir := filepath.Join(r.WorkDir, id)
+			t, err := (*tree)(nil), newRunDir(dir)
+			if err == nil {
+				t, err = r.restore(ctx, d, snap, dir, id)
+			}
+			if err != nil {
+				cctx, done := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
+				defer done()
+				err = errors.Join(err, removeTree(cctx, r.Engine, dir))
+				r.Budget.free(id)
+			}
+			return t, id, err
+		})
+		if t != nil || err != nil {
+			return t, again, err
+		}
+	}
+	t, err = r.restore(ctx, d, snap, runDir, runID)
+	return t, false, err
+}
+
+func (r *Runner) restore(ctx context.Context, d model.Drill, snap model.Snapshot, dir, runID string) (*tree, error) {
+	part, size, err := r.plan(ctx, d, snap, filepath.Join(dir, "list"))
+	if err != nil {
+		return nil, err
+	}
+	if err := r.Budget.claim(runID, dir, size); err != nil {
+		return nil, unproven("There is room to restore", "The restore does not fit: %v. Set work_dir to a larger disk, or list just the folders the recipe needs under include in the source.", err)
+	}
+	t := &tree{root: filepath.Join(dir, "data"), part: part}
+	if err := os.Mkdir(t.root, 0o755); err != nil {
+		return nil, err
+	}
+	r.stepf("%s: restoring %s", d.Name, disk.Text(size))
+	began := time.Now()
+	stop := r.watch(d.Name, t.root, size)
+	if part == nil {
+		err = r.Source.Restore(ctx, snap, t.root)
+	} else {
+		err = r.Source.(source.Picker).RestoreOnly(ctx, snap, t.root, part.paths())
+	}
+	stop()
+	if err != nil {
+		return nil, sourceError("The backup restores", "The restore did not finish: ", err)
+	}
+	t.took = time.Since(began)
+	t.files, t.bytes = treeSize(t.root)
+	if part != nil {
+		if t.left, err = part.standIns(ctx, t.root); err != nil {
+			return nil, unproven(sampleClaim, "The files that are not in the sample could not be noted: %v", err)
+		}
+	}
+	return t, nil
+}
+
+func newID() string {
+	id := make([]byte, 6)
+	_, _ = rand.Read(id)
+	return hex.EncodeToString(id)
 }
 
 // When a check runs: after the restore, once the named database has its data, or after
@@ -632,7 +718,9 @@ func shrunk(d model.Drill, before *model.Result, now *model.Result) (model.Check
 	less := func(was, is, floor int64) bool {
 		return was >= floor && float64(was-is)*100 > float64(was)*float64(limit)
 	}
-	if less(before.RestoredBytes, now.RestoredBytes, 1<<20) || less(before.RestoredFiles, now.RestoredFiles, 20) {
+	wasFiles, wasBytes := held(before)
+	files, bytes := held(now)
+	if less(wasBytes, bytes, 1<<20) || less(wasFiles, files, 20) {
 		c.Status = model.Fail
 		c.Detail = fmt.Sprintf("It holds %s, and held %s when it last passed. If that much was deleted on purpose, run this drill once with --accept-shrink.",
 			holds(now), holds(before))
@@ -640,11 +728,44 @@ func shrunk(d model.Drill, before *model.Result, now *model.Result) (model.Check
 	return c, true
 }
 
+// held is the size of the backup, whether or not all of it was restored.
+func held(r *model.Result) (files, bytes int64) {
+	return r.RestoredFiles + r.UnopenedFiles, r.RestoredBytes + r.UnopenedBytes
+}
+
 func holds(r *model.Result) string {
-	if r.RestoredFiles == 1 {
-		return disk.Text(r.RestoredBytes) + " in 1 file"
+	files, bytes := held(r)
+	if files == 1 {
+		return disk.Text(bytes) + " in 1 file"
 	}
-	return fmt.Sprintf("%s in %d files", disk.Text(r.RestoredBytes), r.RestoredFiles)
+	return fmt.Sprintf("%s in %d files", disk.Text(bytes), files)
+}
+
+// plan finds out how large the restore is and, if the drill asks for a sample, picks it.
+func (r *Runner) plan(ctx context.Context, d model.Drill, snap model.Snapshot, list string) (*sampling, int64, error) {
+	if d.SampleBytes > 0 {
+		src, ok := r.Source.(source.Picker)
+		if !ok || d.Loaded.Sample == nil {
+			return nil, 0, unproven(sampleClaim, "This source or this recipe does not work with sample. Leave it out.")
+		}
+		r.stepf("%s: choosing a sample", d.Name)
+		s, err := sample(ctx, src, snap, d.Loaded.Sample, d.SampleBytes, list)
+		var o *outcome
+		switch {
+		case errors.As(err, &o):
+			return nil, 0, err
+		case err != nil:
+			return nil, 0, sourceError(sampleClaim, "The backup's files could not be listed: ", err)
+		case s != nil:
+			// Every file that is only noted still takes a little room.
+			return s, s.size + s.rest.files*512, nil
+		}
+	}
+	size, err := r.Source.Size(ctx, snap)
+	if err != nil {
+		return nil, 0, sourceError("There is room to restore", "Could not work out how large the restore is: ", err)
+	}
+	return nil, size, nil
 }
 
 // watch says now and then how far a long restore has come.

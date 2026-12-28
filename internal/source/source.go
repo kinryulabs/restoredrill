@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"time"
 
 	"github.com/kinryulabs/undisaster/internal/model"
 )
@@ -53,12 +54,15 @@ func New(spec model.SourceSpec) (model.Source, error) {
 		if spec.Path == "" {
 			return nil, errors.New("an archive source needs path")
 		}
-		return &archive{pattern: spec.Path}, nil
+		return &archive{pattern: spec.Path, older: spec.OlderThan.D()}, nil
 	case "command":
 		return newCommand(spec)
 	}
 	return nil, fmt.Errorf("unknown source type %q: use restic, dir, archive or command", spec.Type)
 }
+
+// oldEnough tells whether a backup from t is old enough. A limit of 0 allows all.
+func oldEnough(t time.Time, limit time.Duration) bool { return limit <= 0 || time.Since(t) >= limit }
 
 // emptyDest makes sure dest is an empty folder, so that a restore can neither
 // overwrite anything nor be led elsewhere by a link that is already there.

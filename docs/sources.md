@@ -20,6 +20,17 @@ Without `include` the whole snapshot is restored, however little the recipe look
 
 The paths in a recipe's settings are those inside the backup. `restic ls latest` shows them. They can differ from what `restic snapshots` prints, namely when the backup was made with a relative path.
 
+**An older backup now and then.** Damage is often noticed late, when only old backups can help. `older_than` passes over younger ones. Use it in a second drill:
+
+```yaml
+  - name: photos-from-last-month
+    every: 30d
+    max_age: 45d            # longer than older_than
+    source: {type: restic, repo: /mnt/backup/restic, password_file: /etc/restic/password, older_than: 30d}
+```
+
+`archive` has it too. If the app was updated since, set the version from back then.
+
 ## dir
 
 A plain copy, such as one made by rsync. A folder has no backup date, so its newest file stands in for it. If nothing in it changes for days, name a file your backup job always writes:

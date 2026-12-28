@@ -261,8 +261,21 @@ Unknown settings are refused, so a typing error cannot switch off a check. Times
 | `vars` | settings by name, each with `help`, and `default` or `required: true` |
 | `services` | containers, started in order. Leave out to check files only |
 | `checks` | at least one |
+| `sample` | what a drill may restore in part, see below |
 
 `${name}` works in every text and number outside `vars`. Write `$${` for a literal `${`. A drill can only set vars that the recipe declares.
+
+### sample
+
+Lets a drill with [`sample`](config.md#large-backups) restore only some of the files:
+
+| Setting | Meaning |
+|---|---|
+| `paths` | folders from which files are picked at random |
+| `keep` | names of files and folders in them that are always restored, such as keys |
+| `listed` | folders from which none is picked, such as previews |
+
+A file that was not picked is still there, with the right name, size and date, but holds only zeros. `files`, `file_types` and `files_match` know that. A command in an `exec` check has to leave such files out: they have the sticky bit (`[ -k FILE ]`). Never list a folder with a database or a dump.
 
 ### services
 
