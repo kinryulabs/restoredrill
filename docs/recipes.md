@@ -49,7 +49,7 @@ Checks that the dump loads, is recent and holds accounts; that every file the da
 - For PostgreSQL only. Make the dump with `pg_dump`, in plain SQL or with `--format=custom`. For one by `pg_dumpall`, set `database` to the name of the live database.
 - Best made the way Nextcloud's manual says: maintenance mode on, dump, copy the files, maintenance mode off. For a backup made while people work, raise `max_missing` a little.
 - `html` can be the whole folder, or only `config`, `custom_apps` and `themes`. Program files that are missing come from the image.
-- `config.php` still names your live database, Redis and domain. The drill does not edit it. It adds `config/zz-undisaster.config.php` to the throwaway copy, which Nextcloud reads last. That file points at the drill's own database, turns caches off, and turns maintenance mode off.
+- `config.php` still names your live database, Redis and domain. The drill does not edit it. It adds `config/zz-undisaster.config.php` to the throwaway copy, which Nextcloud reads last. That file points at the drill's own database, looks for apps in the folders of `html`, turns caches off, and turns maintenance mode off.
 - The drill gives the restored copy to the web server's user, because restored files belong to whoever ran the restore.
 - `dump_age` is used twice: for the time the dump was written, and for the last background job recorded in it. That second one finds a fresh dump of an old database. If your background jobs only run when somebody opens a page (the AJAX setting), raise it.
 - With LDAP, folders named by a "home folder naming rule" are found if they are inside the data folder.
@@ -338,6 +338,7 @@ Checks that the files match the list `pg_basebackup` made, if there is one; that
 - For tablespaces, put each folder in the place of the link to it in `pg_tblspc`.
 - Without checksums (`SHOW data_checksums`), a changed letter inside a row goes unnoticed. PostgreSQL 18 uses them unless told not to.
 - If a table was cut short in a copy of a running server, and has no B-tree index, the drill may only be able to say that rows may be missing: an `ERROR`.
+- Empty pages inside a table, as after a power cut or a read error, are a `FAIL` if a B-tree index points to them. In a table without one they go unnoticed, even with checksums: a crash can leave such pages in a healthy table too.
 - Indexes other than B-trees are only covered by the checksums. A table without a B-tree index that lost its end is noticed up to PostgreSQL 17, and only if it was vacuumed or analysed since it grew.
 - The server runs with settings of its own. If the query needs a library loaded at the start, name it in `preload`.
 - Everything is read several times. For a large database, raise `timeout` in the drill.

@@ -64,6 +64,11 @@ services:
           'memcache.distributed' => '',
           'memcache.locking' => '',
         ];
+        # The live server may name its folders for apps by another path. Entry by entry these
+        # replace its list, so an empty folder stands in for any that the live one has more.
+        foreach (glob('/var/www/html/*', GLOB_ONLYDIR) as $dir)
+          if (glob("$dir/*/appinfo/info.xml")) $CONFIG['apps_paths'][] = ['path' => $dir, 'url' => '/' . basename($dir), 'writable' => false];
+        $CONFIG['apps_paths'] = array_pad($CONFIG['apps_paths'] ?? [], 20, ['path' => '/mnt', 'url' => '/none', 'writable' => false]);
         END
         # Restored files belong to whoever ran the restore, not to the web server.
         chown -R www-data:www-data /var/www/html
@@ -158,6 +163,11 @@ checks:
       - -r
       - |
         $lost = [];
+        # Nextcloud ends the script itself, without an error code, if it cannot start.
+        $listed = false;
+        register_shutdown_function(function () use (&$listed) {
+          if (!$listed) { echo "\nNextcloud's list of apps could not be read\n"; exit(126); }
+        });
         try {
           require "/var/www/html/lib/base.php";
           $apps = \OCP\Server::get(\OCP\App\IAppManager::class);
@@ -167,9 +177,9 @@ checks:
             try { $apps->getAppPath($app); } catch (\OCP\App\AppPathNotFoundException $e) { $lost[] = $app; }
           }
         } catch (\Throwable $e) {
-          echo "Nextcloud's list of apps could not be read\n";
-          exit(126);
+          exit;
         }
+        $listed = true;
         foreach ($lost as $app) echo "the app $app is missing\n";
         exit(count($lost) > (int)$argv[1] ? 1 : 0);
       - "${max_apps_missing}"

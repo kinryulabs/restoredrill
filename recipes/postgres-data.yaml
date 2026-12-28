@@ -234,7 +234,13 @@ checks:
           WHERE relkind IN ('r', 'm', 't') AND (page_header(get_raw_page(oid::regclass::text, block))).upper = 0;
         CREATE TEMP TABLE pair AS SELECT DISTINCT ON (t.oid) t.name, t.oid AS tab, i.oid AS idx
           FROM there t JOIN pg_index x ON x.indrelid = t.oid JOIN there i ON i.oid = x.indexrelid JOIN pg_class c ON c.oid = i.oid JOIN pg_am a ON a.oid = c.relam
-          WHERE a.amname = 'btree' AND x.indisvalid AND x.indpred IS NULL AND t.size IS NOT NULL AND i.size IS NOT NULL ORDER BY t.oid, i.size;
+          WHERE a.amname = 'btree' AND x.indisvalid AND x.indpred IS NULL AND t.size IS NOT NULL AND i.size IS NOT NULL
+          AND (SELECT relam FROM pg_class WHERE oid = t.oid) = (SELECT oid FROM pg_am WHERE amname = 'heap') ORDER BY t.oid, i.size;
+        -- Empty pages that the copy brought along, as after a power cut. They are normal where a crash kept a
+        -- table from using them; only an index entry that points to one proves that it held rows.
+        SELECT format($$INSERT INTO hole SELECT %s, block FROM (SELECT generate_series(0, %s::bigint - 1) AS block) s
+          WHERE (page_header(get_raw_page(%L, block))).upper = 0$$, p.tab, CASE WHEN g.oid IS NULL THEN t.size ELSE coalesce(g.had, 0) END / current_setting('block_size')::int, p.tab::regclass)
+          FROM pair p JOIN there t ON t.oid = p.tab LEFT JOIN grown g ON g.oid = p.tab \gexec
         -- Only leaf pages point to rows, and the first entry of one is a mere border, unless it is the last page.
         SELECT format($$SELECT %L || ' has lost rows at its end' WHERE (SELECT max((coalesce(tids[cardinality(tids)], htid)::text::point)[0])
           FROM generate_series(1, pg_relation_size(%s::oid) / current_setting('block_size')::int - 1) p, bt_page_stats(%L, p) s, bt_page_items(%L, p) i
