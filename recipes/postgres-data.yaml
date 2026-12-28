@@ -245,9 +245,11 @@ checks:
           unnest(coalesce(i.tids, ARRAY[i.htid])) t JOIN hole h ON h.tab = %s AND h.block = (t::text::point)[0]
           WHERE s.btpo_level = 0 AND s.type IN ('l', 'r') AND (i.itemoffset > 1 OR s.btpo_next = 0))$$, name, idx, idx::regclass, idx::regclass, tab)
           FROM pair WHERE tab IN (SELECT tab FROM hole) \gexec
-        -- Without an index nothing tells whether such pages held rows. At the very end they did not.
+        -- Without an index nothing tells whether such pages held rows. At the very end they did not. In a
+        -- file cut short the first one after the cut is empty; elsewhere, empty pages come from sessions adding rows at once.
         SELECT DISTINCT '?' || name || ' has empty pages in it, so rows may be missing: it was cut short in the backup, or grew just then' FROM grown g JOIN hole h ON h.tab = g.oid
           WHERE g.had IS NOT NULL AND g.oid NOT IN (SELECT tab FROM pair)
+          AND EXISTS (SELECT 1 FROM hole f WHERE f.tab = g.oid AND f.block = g.had / current_setting('block_size')::int)
           AND h.block < (SELECT max(b) FROM generate_series(g.had / current_setting('block_size')::int, g.size / current_setting('block_size')::int - 1) b WHERE b NOT IN (SELECT block FROM hole WHERE tab = g.oid));
         -- Without an index there are only the statistics. Since PostgreSQL 18 these can come from another server.
         -- Recovery empties unlogged tables, which no backup holds.
