@@ -32,6 +32,17 @@ type Stopped struct {
 	Complaint string
 }
 
+var retrying = regexp.MustCompile(`returned error, retrying after [^:]*: (.*)`)
+
+// complaint is why restic kept trying. What it says last is only that it was stopped.
+func complaint(stderr string) string {
+	found := retrying.FindAllStringSubmatch(stderr, -1)
+	if len(found) == 0 {
+		return ""
+	}
+	return shorten(found[len(found)-1][1])
+}
+
 func (s *Stopped) Unwrap() error { return s.error }
 
 func (s *Stopped) said() string {
@@ -93,7 +104,7 @@ func (r *restic) stream(ctx context.Context, stdout io.Writer, sub string, args 
 	before := r.indexFiles()
 	stderr, err := streamTool(ctx, "", env, stdout, bin, argv...)
 	if ctx.Err() != nil {
-		return &Stopped{ctx.Err(), shorten(redact(stderr, env))}
+		return &Stopped{ctx.Err(), complaint(redact(stderr, env))}
 	}
 	if err != nil {
 		return explainRestic(err, redact(stderr, env), before != "" && before == r.indexFiles())

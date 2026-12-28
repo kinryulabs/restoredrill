@@ -464,7 +464,7 @@ func TestResticSeveralJobs(t *testing.T) {
 // A storage that never lets restic in must not use up the whole drill in silence.
 func TestResticNoAnswer(t *testing.T) {
 	bin := filepath.Join(t.TempDir(), "restic")
-	must(t, os.WriteFile(bin, []byte("#!/bin/sh\necho 'Load(<config/0>) failed: Access Denied.' >&2\nexec sleep 60\n"), 0o700))
+	must(t, os.WriteFile(bin, []byte("#!/bin/sh\necho 'Stat(<config/>) returned error, retrying after 1.5s: Access Denied.' >&2; echo 'Fatal: unable to open config file: context canceled' >&2\nexec sleep 60\n"), 0o700))
 	t.Setenv("RESTIC_BINARY", bin)
 	pw := filepath.Join(t.TempDir(), "pw")
 	must(t, os.WriteFile(pw, []byte("x"), 0o600))
@@ -472,7 +472,7 @@ func TestResticNoAnswer(t *testing.T) {
 	answerWithin = time.Second
 	defer func() { answerWithin = was }()
 	_, err := newSource(t, model.SourceSpec{Type: "restic", Repo: "s3:http://127.0.0.1:1/x", PasswordFile: pw}).Latest(context.Background())
-	if err == nil || BackupAtFault(err) || !strings.Contains(err.Error(), "no answer within 1s. restic said: ") || !strings.Contains(err.Error(), "Access Denied") {
+	if err == nil || BackupAtFault(err) || !strings.Contains(err.Error(), "no answer within 1s. restic said: Access") || !strings.HasSuffix(err.Error(), "Access Denied.") {
 		t.Error(err)
 	}
 }
