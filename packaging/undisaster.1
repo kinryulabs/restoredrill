@@ -1,0 +1,137 @@
+.TH UNDISASTER 1 "" "undisaster" "User Commands"
+.SH NAME
+undisaster \- prove that backups restore, by restoring them
+.SH SYNOPSIS
+.B undisaster
+.I command
+.RI [ option " ...] [" drill " ...]"
+.SH DESCRIPTION
+.B undisaster
+restores your newest backup to a throwaway folder, starts the app and its database on it
+in containers without a network, checks the data, and deletes everything.
+Backups are only read, and the live app is never touched.
+.PP
+It reads
+.BR restic (1)
+repositories, plain folders, tar files, and anything else through commands of yours.
+Recipes that start an app need
+.BR podman (1)
+or
+.BR docker (1).
+.SH COMMANDS
+.TP
+.B init
+Write a starter config file.
+.TP
+.BR recipes " [\fIname\fR]"
+List the built-in recipes, or show the settings of one.
+.TP
+.B validate
+Check the config file for mistakes.
+.TP
+.BR check " [\fIdrill\fR ...]"
+And that every backup opens, without restoring.
+.TP
+.B notify-test
+Send every notification a made-up failure.
+.TP
+.BR run " [\fIdrill\fR ...]"
+Run all drills, or the ones named.
+.TP
+.B status
+Show when each backup was last proven to restore.
+.TP
+.B clean
+Remove leftovers of interrupted drills.
+.TP
+.B selftest
+Break a made-up backup in several ways and show that each is noticed.
+.TP
+.BR completion " \fIshell\fR"
+Print the completion script for
+.BR bash ", " zsh " or " fish .
+.TP
+.B version
+Print the version.
+.TP
+.B help
+Print a summary of commands and options.
+.SH OPTIONS
+.TP
+.BR \-c ", " \-\-config " \fIfile\fR"
+The config file;
+.I undisaster.yaml
+in the current folder if left out.
+.TP
+.B \-\-due
+.RB ( run )
+Run only drills that did not pass within the time set by
+.BR every .
+The age of the newest backup is still looked at for the others.
+.TP
+.BR \-\-jobs " \fIn\fR"
+.RB ( run )
+How many drills may run at the same time. Decided by memory and processors if left out.
+.TP
+.B \-\-accept\-shrink
+.RB ( run )
+Let the backup be much smaller than last time, once.
+.TP
+.B \-\-verbose
+.RB ( run )
+Show every step and the output of the apps, which may contain private data.
+.TP
+.B \-\-json
+.RB ( run ", " status )
+Print JSON.
+.TP
+.BR \-\-html " \fIfile\fR"
+.RB ( run ", " status )
+Also write a status page.
+.TP
+.BR \-\-metrics " \fIfile\fR"
+.RB ( run ", " status )
+Also write metrics for Prometheus.
+.SH EXIT STATUS
+.TP
+.B 0
+All is well.
+.TP
+.B 1
+A backup failed, or is overdue.
+.TP
+.B 2
+Something could not be tested, so nothing is proven either way.
+.SH ENVIRONMENT
+.TP
+.B RESTIC_BINARY
+The path of restic, if it is not found by itself.
+.SH FILES
+.TP
+.I undisaster.yaml
+The config file. Its settings are described in
+.I docs/config.md
+of the source, which packages install in
+.IR /usr/share/doc/undisaster .
+.TP
+.I ~/.local/state/undisaster
+The history of results, and the restored copy during a drill, unless
+.B state_dir
+and
+.B work_dir
+say otherwise.
+.SH EXAMPLES
+Every night, only what is due, with a status page:
+.PP
+.RS
+.EX
+undisaster run \-\-due \-c ~/undisaster.yaml \-\-html ~/status.html
+.EE
+.RE
+.SH SEE ALSO
+.BR restic (1),
+.BR podman (1),
+.BR systemd.timer (5)
+.PP
+.UR https://github.com/kinryulabs/undisaster
+.UE

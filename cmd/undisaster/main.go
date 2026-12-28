@@ -43,6 +43,7 @@ Usage:
   undisaster status                when each backup was last proven to restore
   undisaster clean                 remove leftovers of interrupted drills
   undisaster selftest              prove that undisaster notices broken backups
+  undisaster completion SHELL      print completion for bash, zsh or fish
   undisaster version
 
 Options:
@@ -155,6 +156,8 @@ func dispatch(ctx context.Context, args []string, stdout, stderr io.Writer) (int
 		return initConfig(o.config, stdout)
 	case "recipes":
 		return listRecipes(names, stdout)
+	case "completion":
+		return completion(names, o.config, stdout)
 	}
 
 	if !slices.Contains([]string{"validate", "check", "notify-test", "run", "status", "clean"}, cmd) {

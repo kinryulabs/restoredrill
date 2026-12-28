@@ -55,10 +55,40 @@ Each entry has one of these:
 
 | Setting | Meaning |
 |---|---|
-| `ntfy` | address of an [ntfy](https://ntfy.sh) topic |
+| `ntfy` | address of an [ntfy](https://ntfy.sh) topic. `token_file` if it needs an access token |
+| `discord` | address of a webhook (channel settings, Integrations) |
+| `slack` | address of an [incoming webhook](https://docs.slack.dev/messaging/sending-messages-using-incoming-webhooks) |
+| `telegram` | number of a chat, or the `@name` of a channel. `token_file` holds the token of your bot. Write to the bot first, or it may not write to you |
+| `gotify` | address of the server. `token_file` holds the token of an application |
+| `email` | who gets the mail, with commas between several; see below |
 | `webhook` | address that gets the result as JSON, by POST |
 | `command` | list; the program gets the result as JSON on its standard input |
 | `ping` | address called after every `run` that names no drills: as it is when all is well, with `/fail` behind it when not. For Uptime Kuma push addresses, `status` is set instead |
+
+```yaml
+notify:
+  - telegram: 123456789
+    token_file: telegram-token
+  - gotify: https://gotify.example.org
+    token_file: gotify-token
+  - discord: https://discord.com/api/webhooks/1234/your-token
+  - slack: https://hooks.slack.com/services/T000/B000
+    token_file: slack-token     # the part after the last /
+  - email: me@example.org
+    smtp: mail.example.org:587
+    user: backup@example.org
+    password_file: mail-password
+```
+
+The address of a Discord or Slack webhook is a secret. To keep it out of the config, leave off its last part and put that into `token_file`.
+
+For `email`:
+
+| Setting | Meaning |
+|---|---|
+| `smtp` | mail server and port. On port 465 the connection is encrypted from the start, on others with STARTTLS |
+| `user`, `password_file` | login, if the server wants one. The password is only sent over an encrypted connection to a server with a valid certificate |
+| `from` | the sender; `user` if left out |
 
 `on: always` also reports drills that passed; without it only the others are. Try it with `undisaster notify-test`.
 
