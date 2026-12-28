@@ -377,11 +377,20 @@ checks:
           if ($status == 401) return "the site asks for a password";
           if ($status == 403 && strpos($log, "client denied by server configuration")) return ".htaccess only lets some addresses in";
           if (preg_match("/\.htaccess: Invalid command '([^']*)'/", $log, $m)) return ".htaccess uses $m[1], which the web server of this image does not know";
-          if (strpos($log, "Allowed memory size of")) return "PHP ran out of memory";
-          // Only names that belong to PHP itself. Any other may be in a file that got lost.
-          if (preg_match('/Class ["\'](Soap(?:Client|Server|Fault|Header|Param|Var)|XSLTProcessor|tidy|Redis|RedisCluster|Memcached?|Gmagick)["\'] not found/i', $log, $m)
-            || preg_match('/undefined function (?:\w+\\\\)*((?:imap|ldap|tidy|pg|gmp|ftp|ssh2|mysql|mcrypt|xmlrpc|apcu|pspell|enchant)_\w+|n?gettext|each|create_function|get_magic_quotes_\w+)\(/', $log, $m)
-            || preg_match('/(could not find driver)/', $log, $m))
+          // The first is the cause. Warnings about something missing are common, and harmless.
+          $fatal = preg_match("/PHP Fatal error:.*/", $log, $m) ? $m[0] : "";
+          if (strpos($fatal, "Allowed memory size of")) return "PHP ran out of memory";
+          // Only names that belong to PHP itself, and mostly those that a script uses first.
+          // Any other may be in a file that got lost.
+          if (preg_match('/Class ["\'](Soap(?:Client|Server|Fault|Header|Param|Var)|XSLTProcessor|tidy|Redis|RedisCluster|Memcached?|Gmagick)["\'] not found/i', $fatal, $m)
+            || preg_match('/undefined function (?:\w+\\\\)*(' . implode("|", [
+              "n?gettext", "bindtextdomain", "each", "create_function", "money_format", "get_magic_quotes_(?:gpc|runtime)", "eregi?(?:_replace)?", "spliti?",
+              "mysql_(?:p?connect|query|(?:real_)?escape_string|error|select_db|get_(?:client|server)_info)", "mcrypt_(?:encrypt|decrypt|module_open|create_iv|get_(?:iv|key)_size)",
+              "imap_(?:open|utf8|timeout|8bit|base64|qprint|mime_header_decode|rfc822_parse_adrlist)", "ldap_(?:connect|escape|set_option)", "ftp_(?:ssl_)?connect", "ssh2_connect",
+              "pg_p?connect", "gmp_(?:init|add|sub|mul|pow|powm|cmp|mod|import|strval)", "tidy_(?:parse|repair)_(?:string|file)", "xmlrpc_(?:encode|decode|encode_request|server_create)",
+              "apcu_(?:fetch|store|add|exists|delete|enabled|cache_info)", "pspell_(?:new|config_create)", "enchant_broker_init", "cal_days_in_month", "jdtogregorian", "gregoriantojd", "easter_da(?:te|ys)",
+            ]) . ')\(/', $fatal, $m)
+            || preg_match('/(could not find driver)/', $fatal, $m))
             return "PHP in this image lacks something the site uses ($m[1]): another PHP version may have it, see version";
           return "";
         }

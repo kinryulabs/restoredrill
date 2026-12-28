@@ -47,9 +47,9 @@ func TestWordPress(t *testing.T) {
 		cat > themes/mine/index.php <<'END'
 <!DOCTYPE html><html><head><?php wp_head(); ?></head><body><?php while (have_posts()) { the_post(); the_title(); the_content(); } wp_footer(); ?></body></html>
 END
-		printf '<?php\nclass Kettle { function boil() { return str_repeat("hot ", 40 << 20); } }\n' > plugins/teapot/kettle.php
+		printf '<?php\nfunction gmp_boil() { return str_repeat("hot ", 40 << 20); }\n' > plugins/teapot/kettle.php
 		# Needs more memory than the image allows.
-		printf '<?php\n/* Plugin Name: Teapot */\n@include __DIR__ . "/kettle.php";\nadd_action("wp_footer", function () { echo strlen((new Kettle)->boil()); });\n' > plugins/teapot/teapot.php
+		printf '<?php\n/* Plugin Name: Teapot */\n@include __DIR__ . "/kettle.php";\nerror_log("Class \"Redis\" not found, going on without");\nadd_action("wp_footer", function () { echo strlen(gmp_boil()); });\n' > plugins/teapot/teapot.php
 		printf '<?php\n/* Plugin Name: Bell */\n' > plugins/bell/bell.php
 		printf '<?php\n/* Plugin Name: Soap */\nadd_action("init", function () { new SoapClient(null, ["location" => "http://x/", "uri" => "x"]); });\n' > plugins/soap/soap.php
 		printf '<?php\n/* Plugin Name: Links */\nadd_action("template_redirect", function () { if (is_singular()) { wp_redirect("https://shop.example.net/things/"); exit; } });\n' > plugins/links/links.php
