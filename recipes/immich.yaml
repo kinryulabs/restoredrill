@@ -4,7 +4,8 @@ vars:
   upload: {help: "UPLOAD_LOCATION inside the backup; the folder that holds upload and library", required: true}
   dump: {help: "the database dump inside the backup; for the ones Immich makes itself, UPLOAD_LOCATION plus /backups/immich-db-backup-*.sql.gz", required: true}
   version: {help: "Immich version, as in IMMICH_VERSION; must match the live server, never older", default: v4.0.1}
-  postgres: {help: "tag of ghcr.io/immich-app/postgres; copy it from your compose file, never lower", default: 19-vectorchord1.5.0}
+  postgres: {help: "tag of ghcr.io/immich-app/postgres; copy it from your compose file: Immich refuses to start with one that is too old or too new", default: 19-vectorchord1.5.0}
+  database: {help: "name of the database on the live server, DB_DATABASE_NAME; matters for a dump made by pg_dumpall", default: immich}
   valkey: {help: "Valkey version; it starts empty, so it hardly matters", default: "9.2.2"}
   min_users: {help: "fewest accounts you would expect", default: "1"}
   min_files: {help: "fewest photos and videos you would expect, all users together, without external libraries", default: "1"}
@@ -22,7 +23,9 @@ services:
     env:
       POSTGRES_PASSWORD: undisaster
       POSTGRES_INITDB_ARGS: "-N" # do not wait for the disk: this copy is deleted soon
-      POSTGRES_DB: immich
+      POSTGRES_DB: "${database}"
+      # A dump made by pg_dumpall sets the live password. Only this drill can reach the database.
+      POSTGRES_HOST_AUTH_METHOD: trust
     ready:
       # Over TCP: the image's first-start server, which goes away again, has only a socket.
       exec: [pg_isready, --host=127.0.0.1, --username=postgres]
@@ -31,7 +34,7 @@ services:
       engine: postgres
       dump: "${dump}"
       newest: "${dump_age}"
-      database: immich
+      database: "${database}"
       user: postgres
   - name: redis
     image: "docker.io/valkey/valkey:${valkey}"
@@ -41,17 +44,31 @@ services:
   - name: immich
     image: "ghcr.io/immich-app/immich-server:${version}"
     mounts:
-      - {from: "${upload}", to: /data} # paths of older installs are moved here on start-up
+      - {from: "${upload}", to: /data}
     env:
       DB_HOSTNAME: database
       DB_USERNAME: postgres
       DB_PASSWORD: undisaster
-      DB_DATABASE_NAME: immich
+      DB_DATABASE_NAME: "${database}"
       REDIS_HOSTNAME: redis
       # The other worker runs the background jobs, which could change the restored copy.
       IMMICH_WORKERS_INCLUDE: api
       # Thumbnails and converted videos may be left out of a backup: Immich can make them again.
       IMMICH_IGNORE_MOUNT_CHECK_ERRORS: "true"
+    # The database holds full paths. Older installs, for one, keep their files under
+    # /usr/src/app/upload. If that path leads to them here too, Immich need not change any,
+    # which it refuses to do when it comes upon a file of an external library first.
+    command:
+      - |
+        live=$(psql --host=database --username=postgres --dbname="$DB_DATABASE_NAME" -XAtc \
+          "SELECT value->>'location' FROM system_metadata WHERE key = 'MediaLocation'" 2>/dev/null) || live=
+        case $live in
+          /data|/data/) ;;
+          /*)
+            at=$${live%/}
+            mkdir -p "$(dirname "$at")" && ln -sT /data "$at" && export IMMICH_MEDIA_LOCATION="$live";;
+        esac
+        exec start.sh
     ready:
       http: {url: "http://immich:2283/api/server/ping"}
       timeout: 10m # a newer version first brings the database up to date
@@ -80,8 +97,9 @@ checks:
     name: Every original photo and video is there in full
     service: database
     # Files in the trash are still on disk. Those with status deleted are being removed.
-    # External libraries are somewhere else. The database holds full paths, which start
-    # with the folder the live server used.
+    # External libraries are somewhere else. The videos in the motion photos of Android
+    # phones are taken out of the photos, and can be again. The database holds full paths,
+    # which start with the folder the live server used.
     query: >-
       SELECT CASE WHEN starts_with(a."originalPath", m.folder) THEN substr(a."originalPath", length(m.folder) + 1)
       ELSE a."originalPath" END, e."fileSizeInByte"
@@ -90,6 +108,7 @@ checks:
       CROSS JOIN (SELECT coalesce((SELECT rtrim(value->>'location', '/') FROM system_metadata
       WHERE key = 'MediaLocation'), '/data') || '/' AS folder) m
       WHERE NOT a."isExternal" AND NOT a."isOffline" AND a.status <> 'deleted'
+      AND a."originalPath" NOT LIKE '%/encoded-video/%-MP.mp4'
     root: "${upload}"
     min: "${min_files}"
     max_missing: "${max_missing}"
@@ -105,10 +124,10 @@ checks:
       - bash
       - -c
       - |
-        export PGHOST=database PGUSER=postgres PGPASSWORD=undisaster PGDATABASE=immich
+        export PGHOST=database PGUSER=postgres PGDATABASE="$DB_DATABASE_NAME"
         psql -XAtq --set=ON_ERROR_STOP=1 > /tmp/sums <<'END' || exit 126 # nothing was tested
         SELECT encode(checksum, 'hex') || '  ' || "originalPath" FROM asset
-        WHERE NOT "isExternal" AND NOT "isOffline" AND status <> 'deleted'
+        WHERE NOT "isExternal" AND NOT "isOffline" AND status <> 'deleted' AND "originalPath" NOT LIKE '%/encoded-video/%-MP.mp4'
         END
         # In a sample, files with the sticky bit were not restored but only looked up.
         while IFS= read -r line; do [ -k "$${line:42}" ] || printf '%s\n' "$line"; done < /tmp/sums > /tmp/opened

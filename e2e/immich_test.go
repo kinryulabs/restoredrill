@@ -58,14 +58,19 @@ func (p *photos) logIn(email string) (user string) {
 
 func (p *photos) upload(seed int64) (id string) {
 	p.Helper()
+	return p.send(fmt.Sprintf("holiday é %d.jpg", seed), photo(p.lab, seed))
+}
+
+func (p *photos) send(name string, data []byte) (id string) {
+	p.Helper()
 	var body bytes.Buffer
 	form := multipart.NewWriter(&body)
 	now := time.Now().UTC().Format(time.RFC3339)
 	p.must(form.WriteField("fileCreatedAt", now))
 	p.must(form.WriteField("fileModifiedAt", now))
-	part, err := form.CreateFormFile("assetData", fmt.Sprintf("holiday é %d.jpg", seed))
+	part, err := form.CreateFormFile("assetData", name)
 	p.must(err)
-	_, err = part.Write(photo(p.lab, seed))
+	_, err = part.Write(data)
 	p.must(err)
 	p.must(form.Close())
 	var asset struct{ ID string }
@@ -140,6 +145,15 @@ func TestImmich(t *testing.T) {
 	p.logIn("someone@example.com")
 	p.upload(3)
 	p.upload(4)
+	// A phone's motion photo: a video behind the picture. Immich takes it out into encoded-video.
+	p.send("motion.jpg", []byte(l.sh("", "podman", "exec", app, "bash", "-ec", `cd /tmp
+		ffmpeg=/usr/lib/jellyfin-ffmpeg/ffmpeg
+		$ffmpeg -loglevel error -f lavfi -i testsrc=s=320x240 -frames:v 1 motion.jpg
+		$ffmpeg -loglevel error -f lavfi -i testsrc=s=320x240:d=1:r=10 -pix_fmt yuv420p -c:v libx264 motion.mp4
+		$(find /usr/src/app/server/node_modules -path '*/bin/exiftool' | head -n 1) -q -overwrite_original \
+			-XMP-GCamera:MicroVideo=1 -XMP-GCamera:MicroVideoVersion=1 -XMP-GCamera:MicroVideoOffset=$(stat -c %s motion.mp4) motion.jpg
+		cat motion.jpg motion.mp4`)))
+	until("the video in a motion photo is found", `SELECT count(*) FROM asset WHERE "originalPath" LIKE '/data/encoded-video/%-MP.mp4'`, "1")
 	p.logIn("admin@example.com")
 	p.call("DELETE", "/assets", map[string]any{"ids": []string{trashed}}, nil)
 	// Files in an external library are not in Immich's folder, and one of them is gone.
@@ -151,16 +165,24 @@ func TestImmich(t *testing.T) {
 	p.call("POST", "/libraries/"+library.ID+"/scan", nil, nil)
 	until("a file is noticed to be gone", `SELECT count(*) FROM asset WHERE "isOffline"`, "1")
 	until("a photo is in the trash", `SELECT count(*) FROM asset WHERE status = 'trashed' AND NOT "isExternal"`, "1")
-	until("thumbnails are made", `SELECT count(DISTINCT "assetId") >= 5 FROM asset_file WHERE type = 'thumbnail'`, "t")
+	until("thumbnails are made", `SELECT count(DISTINCT "assetId") >= 6 FROM asset_file WHERE type = 'thumbnail'`, "t")
 
 	dump("")
 	l.sh("", "sh", "-ec", `mkdir -p dumps; podman exec "$1" pg_dump --username=liveuser livephotos > dumps/plain.sql`, "sh", db)
+	// All databases, with the live passwords. The user of the drill's database may be among them.
+	query("CREATE ROLE postgres SUPERUSER LOGIN PASSWORD 'live-made-up'")
+	l.sh("", "sh", "-ec", `podman exec "$1" pg_dumpall --clean --if-exists --username=liveuser > dumps/all.sql`, "sh", db)
 	l.sh("", "sh", "-ec", `podman exec "$1" sh -c 'createdb --username=liveuser nothing; pg_dump --username=liveuser nothing' > dumps/empty-database.sql`, "sh", db)
 	l.stop(app)
 	l.stop(redis)
 	// Installs from before version 1.137 kept their photos under another path, and may still do.
-	query(`UPDATE asset SET "originalPath" = replace("originalPath", '/data/', '/usr/src/app/upload/');
-		UPDATE asset_file SET path = replace(path, '/data/', '/usr/src/app/upload/');
+	// The first file it lists is one of an external library.
+	query(`CREATE TEMP TABLE files AS SELECT "assetId", type, path FROM asset_file;
+		DELETE FROM asset_file;
+		INSERT INTO asset_file ("assetId", type, path) SELECT id, 'sidecar', '/outside/kept.jpg.xmp' FROM asset WHERE "isExternal" LIMIT 1;
+		INSERT INTO asset_file ("assetId", type, path) SELECT * FROM files;
+		UPDATE asset SET "originalPath" = replace("originalPath", '/data/', '/usr/src/app/upload/');
+		UPDATE asset_file SET path = replace(path, '/data/', '/usr/src/app/upload/') WHERE type <> 'sidecar';
 		UPDATE system_metadata SET value = '{"location": "/usr/src/app/upload"}' WHERE key = 'MediaLocation'`)
 	l.sh("", "sh", "-ec", `podman exec "$1" pg_dump --username=liveuser livephotos > dumps/older-install.sql`, "sh", db)
 	query(`UPDATE session SET "updatedAt" = now() - interval '60 days'; UPDATE asset SET "createdAt" = now() - interval '60 days'`)
@@ -197,23 +219,25 @@ func TestImmich(t *testing.T) {
 	const own = "immich/library/backups/immich-db-backup-*.sql.gz"
 	run := func(name, tag string, want model.Status, dump string, says ...string) {
 		l.drill(drill{name: name, tag: tag, recipe: "immich", want: want, says: says, vars: map[string]string{
-			"upload": "immich/library", "dump": dump, "min_users": "2", "min_files": "4"}})
+			"upload": "immich/library", "dump": dump, "min_users": "2", "min_files": "5"}})
 	}
-	run("healthy", "healthy", model.Pass, own, "All 4 files")
+	run("healthy", "healthy", model.Pass, own, "All 5 files")
 	sample := func(tag string, want model.Status, says ...string) {
 		l.drill(drill{name: "sample-" + tag, tag: tag, recipe: "immich", want: want, says: says, sample: "1m", vars: map[string]string{
-			"upload": "immich/library", "dump": own, "min_users": "2", "min_files": "4"}})
+			"upload": "immich/library", "dump": own, "min_users": "2", "min_files": "5"}})
 	}
-	sample("healthy", model.Pass, "All 4 files")
-	sample("one-photo-lost", model.Fail, "1 of 4 files", "missing")
-	sample("one-photo-cut-off", model.Fail, "1 of 4 files", "wrong size")
-	run("healthy-pg_dump", "healthy", model.Pass, "dumps/plain.sql", "All 4 files")
-	run("healthy-only-originals", "only-originals", model.Pass, own, "All 4 files")
-	run("healthy-older-install", "healthy", model.Pass, "dumps/older-install.sql", "All 4 files")
+	sample("healthy", model.Pass, "All 5 files")
+	sample("one-photo-lost", model.Fail, "1 of 5 files", "missing")
+	sample("one-photo-cut-off", model.Fail, "1 of 5 files", "wrong size")
+	run("healthy-pg_dump", "healthy", model.Pass, "dumps/plain.sql", "All 5 files")
+	l.drill(drill{name: "healthy-pg_dumpall", tag: "healthy", recipe: "immich", want: model.Pass, says: []string{"All 5 files"}, vars: map[string]string{
+		"upload": "immich/library", "dump": "dumps/all.sql", "database": "livephotos", "min_users": "2", "min_files": "5"}})
+	run("healthy-only-originals", "only-originals", model.Pass, own, "All 5 files")
+	run("healthy-older-install", "healthy", model.Pass, "dumps/older-install.sql", "All 5 files")
 	run("damaged-older-install", "one-photo-damaged", model.Fail, "dumps/older-install.sql", "No original photo or video is damaged")
-	run("uploads-left-out", "uploads-left-out", model.Fail, own, "2 of 4 files", "missing")
-	run("one-photo-lost", "one-photo-lost", model.Fail, own, "1 of 4 files", "missing")
-	run("one-photo-cut-off", "one-photo-cut-off", model.Fail, own, "1 of 4 files", "wrong size")
+	run("uploads-left-out", "uploads-left-out", model.Fail, own, "3 of 5 files", "missing")
+	run("one-photo-lost", "one-photo-lost", model.Fail, own, "1 of 5 files", "missing")
+	run("one-photo-cut-off", "one-photo-cut-off", model.Fail, own, "1 of 5 files", "wrong size")
 	run("one-photo-damaged", "one-photo-damaged", model.Fail, own, "No original photo or video is damaged")
 	run("dumps-left-out", "dumps-left-out", model.Fail, own, "does not contain")
 	run("newest-dump-empty", "newest-dump-empty", model.Fail, own, "is empty")
