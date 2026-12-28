@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/kinryulabs/undisaster/internal/config"
+	"github.com/kinryulabs/undisaster/internal/discover"
 	"github.com/kinryulabs/undisaster/internal/model"
 	"github.com/kinryulabs/undisaster/internal/source"
 	"github.com/kinryulabs/undisaster/recipes"
@@ -367,5 +368,81 @@ func TestPickJob(t *testing.T) {
 	}
 	if spec, _, _ := pickJob(model.SourceSpec{}, jobs[:1], 0); spec.Host != "" || spec.Path != "" {
 		t.Errorf("only one job: %+v", spec)
+	}
+}
+
+func TestUnits(t *testing.T) {
+	start := time.Now()
+	job := func(host, path string, tags []string, ages ...int) source.Job {
+		j := source.Job{Host: host, Paths: []string{path}, Tags: tags, AnyTags: tags}
+		for _, a := range ages {
+			j.Times = append(j.Times, start.Add(-time.Duration(a)*time.Hour))
+		}
+		j.Newest.Time = j.Times[0]
+		return j
+	}
+	long := func(from int) (out []int) {
+		for i := range 10 {
+			out = append(out, from+24*i)
+		}
+		return out
+	}
+	const a, b, c = "3f2a9c81d0e4", "0123456789ab", "ffeeddccbbaa"
+	for name, tc := range map[string]struct {
+		jobs []source.Job
+		want string // host, path and tags of each
+	}{
+		"containers":             {[]source.Job{job(a, "/data", nil, 1), job(b, "/data", nil, 25), job(c, "/data", nil, 49)}, "[FILL-IN]"},
+		"with a tag":             {[]source.Job{job(a, "/data", []string{"x", "t"}, 1), job(b, "/data", []string{"t"}, 25), job("nas", "/", []string{"x"}, 30)}, "[t] nas[]"},
+		"cron jobs":              {[]source.Job{job("nightly-29384930-x7k2p", "/data", nil, 1), job("nightly-29383490-9kq4z", "/data", nil, 25)}, "[FILL-IN]"},
+		"recreated now and then": {[]source.Job{job(a, "/data", nil, long(1)...), job(b, "/data", nil, long(300)...)}, "[FILL-IN]"},
+		"side by side":           {[]source.Job{job(a, "/data", nil, long(1)...), job(b, "/data", nil, long(2)...)}, a + "[] " + b + "[]"},
+		"other folders":          {[]source.Job{job(a, "/data", nil, 1), job(b, "/db", nil, 2)}, a + "[] " + b + "[]"},
+		"real names":             {[]source.Job{job("web1", "/data", nil, 1), job("web2", "/data", nil, 2)}, "web1[] web2[]"},
+		"dates":                  {[]source.Job{job("web", "/shop-2026-12-28.sql", nil, 1), job("web", "/wiki-2026-12-28.sql", nil, 2), job("web", "/shop-2026-12-27.sql", nil, 25), job("web", "/srv", nil, long(3)...)}, "[FILL-IN] /wiki-2026-12-28.sql[] /srv[]"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var got []string
+			for _, u := range units(tc.jobs) {
+				spec, _, _ := pickUnit(model.SourceSpec{}, tc.jobs, u)
+				got = append(got, spec.Host+spec.Path+"["+strings.Join(spec.Tags, ",")+"]")
+			}
+			if strings.Join(got, " ") != tc.want {
+				t.Errorf("%q, want %s", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestInitJobWithChangingNames(t *testing.T) {
+	s := newSandbox(t)
+	for i := range 3 {
+		age := time.Duration(i)*day + time.Hour
+		name := "shop-" + time.Now().Add(-age).Format(time.DateOnly) + ".sql"
+		s.write("in/"+name, smallDump)
+		s.backup(age, "--host", "web", "in/"+name)
+		s.write("data/a", "x")
+		s.backup(age, "--host", []string{"3f2a9c81d0e4", "0123456789ab", "ffeeddccbbaa"}[i], "data")
+	}
+	code, out := s.init()
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, out)
+	}
+	got := s.load()
+	if len(got) != 2 {
+		t.Fatalf("%d drills: %s", len(got), out)
+	}
+	for _, name := range []string{"shop", "data"} {
+		if d := got[name]; !slices.Equal(d.Source.Tags, []string{discover.FillIn}) || d.Source.Host+d.Source.Path != "" || d.MaxAge.D() != 2*day {
+			t.Errorf("%s: %+v", name, d)
+		}
+	}
+	if d := got["shop"].Vars["dump"]; d != "in/shop-*.sql" {
+		t.Error(d)
+	}
+	for _, part := range []string{"whose host is another in every run", "whose path has another date in every run", "a fixed --host or a --tag"} {
+		if !strings.Contains(out, part) {
+			t.Errorf("no %q in %s", part, out)
+		}
 	}
 }

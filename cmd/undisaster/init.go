@@ -229,12 +229,9 @@ func (l *looker) repository() ([]discover.Backup, error) {
 	var out []discover.Backup
 	var retired []string
 	skipped := 0
-	for i, j := range jobs {
-		title := "host " + j.Host + ", " + strings.Join(j.Paths[:min(len(j.Paths), 5)], ", ")
-		if n := len(j.Paths) - 5; n > 0 {
-			title += fmt.Sprintf(" and %d more", n)
-		}
-		if i > 0 && isRetired(j, l.now) {
+	for i, j := range units(jobs) {
+		title := j.title()
+		if i > 0 && isRetired(j.Job, l.now) {
 			retired = append(retired, title+" (newest from "+j.Newest.Time.Local().Format("2 Jan 2006")+")")
 			continue
 		}
@@ -242,19 +239,22 @@ func (l *looker) repository() ([]discover.Backup, error) {
 			skipped++
 			continue
 		}
-		spec, notes, tellable := pickJob(l.spec, jobs, i)
-		b := discover.Backup{Title: "Backup of " + title + ". Newest: " + moment(j.Newest.Time) + ".", Source: spec, SourceNotes: notes, Label: j.Host}
-		if !slices.ContainsFunc(jobs, func(k source.Job) bool { return k.Host != j.Host }) && len(j.Paths) > 0 {
-			b.Label = filepath.Base(j.Paths[0])
-		}
-		if !tellable {
-			b.Notes = append(b.Notes, "Other backups in this repository cannot be told from this one by host or path. "+
-				"Give its snapshots a tag (restic tag --add NAME SNAPSHOT, and --tag NAME in the backup job), and write that tag below.")
+		spec, sourceNotes, notes := pickUnit(l.spec, jobs, j)
+		b := discover.Backup{Title: "Backup of " + title + ". Newest: " + moment(j.Newest.Time) + ".", Source: spec, SourceNotes: sourceNotes, Notes: notes, Label: j.Host}
+		if (j.newHost || !slices.ContainsFunc(jobs, func(k source.Job) bool { return k.Host != j.Host })) && len(j.Paths) > 0 {
+			b.Label = filepath.Base(discover.Undated(j.Paths[0]))
 		}
 		b.MaxAge, b.MaxAgeNote = discover.MaxAge(j.Times)
 		l.late(&b, j.Newest.Time)
 		if err := l.look(&b, src, j.Newest, j.Paths); err != nil {
 			return nil, err
+		}
+		if j.newPaths {
+			for i, d := range b.Drills {
+				if slices.ContainsFunc(d.Include, func(p string) bool { return discover.Undated(p) != p }) {
+					b.Drills[i].Notes = append(d.Notes, discover.CheckThis+"there is a date in what this drill looks at, and the next backup will have another. Have the job back up a path that stays.")
+				}
+			}
 		}
 		out = append(out, b)
 	}
