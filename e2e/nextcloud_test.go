@@ -110,7 +110,9 @@ func TestNextcloud(t *testing.T) {
 	l.backup("small", small...)
 	l.backup("files-left-out", with(l.live+"/nextcloud/html/data/someone/files")...)
 	l.backup("app-left-out", with("user_oidc")...)
-	l.asRoot("mkdir nextcloud/html/data/people; mv nextcloud/html/data/someone nextcloud/html/data/people/jdoe")
+	l.asRoot("mv nextcloud/html/custom_apps nextcloud/html/apps-extra")
+	l.backup("apps-in-another-folder", small...)
+	l.asRoot("mv nextcloud/html/apps-extra nextcloud/html/custom_apps; mkdir nextcloud/html/data/people; mv nextcloud/html/data/someone nextcloud/html/data/people/jdoe")
 	l.backup("ldap", small...)
 	l.asRoot("mv nextcloud/html/data/people/jdoe nextcloud/html/data/someone; rmdir nextcloud/html/data/people")
 	l.backup("config-left-out", with("config.php")...)
@@ -138,6 +140,7 @@ func TestNextcloud(t *testing.T) {
 	run("healthy-without-program-files", "small", model.Pass, "dump.sql")
 	l.drill(drill{name: "healthy-all-databases", tag: "small", recipe: "nextcloud", want: model.Pass, vars: map[string]string{
 		"html": "nextcloud/html", "data": "nextcloud/html/data", "dump": "nextcloud/all.sql", "database": "livecloud", "min_users": "2", "min_files": "3"}})
+	run("healthy-apps-in-another-folder", "apps-in-another-folder", model.Pass, "dump.sql")
 	run("healthy-ldap", "ldap", model.Pass, "ldap.sql")
 	run("ldap-folder-lost", "small", model.Fail, "ldap.sql", "Every file the users stored", "people/jdoe/files/")
 	run("app-left-out", "app-left-out", model.Fail, "dump.sql", "switched on is there", "user_oidc is missing")
@@ -150,7 +153,9 @@ func TestNextcloud(t *testing.T) {
 	run("dump-job-stopped", "small", model.Fail, "old.sql", "shortly before the backup", "30 days")
 	run("old-data-in-a-new-dump", "small", model.Fail, "stale.sql", "database was in use", "30 days")
 	run("no-users", "small", model.Fail, "no-users.sql", "user accounts", "returned 0")
-	run("empty-database", "small", model.Fail, "empty-database.sql", "has Nextcloud's tables in it", "returned 0")
+	run("empty-database", "small", model.Fail, "empty-database.sql", "has Nextcloud's tables in it", "oc_users is missing")
+	l.drill(drill{name: "another-table-prefix", tag: "small", recipe: "nextcloud", want: model.Error, says: []string{"has Nextcloud's tables in it", "begin with oc_"}, vars: map[string]string{
+		"html": "nextcloud/html", "data": "nextcloud/html/data", "dump": "nextcloud/dump.sql", "table_prefix": "nc_", "min_users": "2", "min_files": "3"}})
 	l.drill(drill{name: "unreachable-repository", recipe: "nextcloud", want: model.Error, repo: l.dir + "/not-mounted",
 		says: []string{"no restic repository"}, vars: map[string]string{"html": "x", "data": "x/data", "dump": "y"}})
 }
