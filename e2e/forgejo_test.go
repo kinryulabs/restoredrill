@@ -65,6 +65,7 @@ func (f *forge) fill(git func(script string)) {
 	f.addRepo("Letters")
 	f.post("/user/repos", map[string]any{"name": "empty"})
 	f.post("/repos/Boss/Letters/branches", map[string]any{"new_branch_name": "feature/draft"})
+	f.post("/repos/Boss/Letters/branches", map[string]any{"new_branch_name": "größe"})
 	f.post("/repos/Boss/Letters/wiki/new", map[string]any{"title": "Home", "content_base64": base64.StdEncoding.EncodeToString([]byte("Welcome"))})
 	f.post("/repos/Boss/Letters/issues", map[string]any{"title": "Write more"})
 	f.attach("Letters", 5000)
@@ -80,6 +81,9 @@ func (f *forge) fill(git func(script string)) {
 		git update-ref refs/heads/old $commit
 		! git fsck 2>/dev/null`)
 }
+
+// searchServers makes the live server use search engines that a drill cannot reach.
+const searchServers = `printf '\n[indexer]\nISSUE_INDEXER_TYPE = elasticsearch\nISSUE_INDEXER_CONN_STR = http://live-search.example:9200\nREPO_INDEXER_ENABLED = true\nREPO_INDEXER_TYPE = elasticsearch\nREPO_INDEXER_CONN_STR = http://live-search.example:9200\n' >> forgejo/gitea/conf/app.ini`
 
 func TestForgejo(t *testing.T) {
 	l := newLab(t)
@@ -118,6 +122,7 @@ func TestForgejo(t *testing.T) {
 		printf '\n[cache]\nADAPTER = redis\nHOST = redis://live-redis.example:6379/0\n[queue]\nTYPE = redis\nCONN_STR = redis://live-redis.example:6379/0\n' >> forgejo/gitea/conf/app.ini`)
 
 	healthy := func(tag string, extra ...string) { l.Helper(); l.backup(tag, append(extra, "--exclude=git-before")...) }
+	l.asRoot("grep -q '^SECRET_KEY' forgejo/gitea/conf/app.ini; " + searchServers)
 	healthy("healthy")
 	healthy("stale", "--time="+time.Now().AddDate(0, 0, 60).Format(time.DateTime))
 	healthy("repositories-left-out", "--exclude="+l.live+"/forgejo/git")
@@ -129,6 +134,8 @@ func TestForgejo(t *testing.T) {
 		healthy(tag, append(extra, "--exclude="+l.live+"/good")...)
 		l.asRoot("rm -r forgejo; mv good forgejo")
 	}
+	broken("secret-key-lost", "sed -i '/^SECRET_KEY/d' gitea/conf/app.ini")
+	broken("secret-key-in-a-file", "sed -i 's|^SECRET_KEY .*|SECRET_KEY_URI = file:/run/secrets/key|' gitea/conf/app.ini; grep -q secrets/key gitea/conf/app.ini")
 	const letters = "cd git/repositories/boss/letters.git; "
 	largest := letters + `f=$(find objects -type f -exec ls -S {} + | head -n 1); `
 	broken("one-repository-lost", "rm -r git/repositories/boss/letters.git")
@@ -164,6 +171,10 @@ func TestForgejo(t *testing.T) {
 	run("attachments-left-out", model.Fail, "Every attachment", "2 of 4 files", "missing")
 	run("database-left-out", model.Fail, "does not contain", "gitea.db")
 	run("settings-left-out", model.Fail, "does not contain", "app.ini")
+	run("secret-key-lost", model.Fail, "encrypts secrets with", "app.ini has no SECRET_KEY")
+	run("secret-key-in-a-file", model.Fail, "encrypts secrets with", "not in the data folder")
+	l.drill(drill{name: "secret-key-elsewhere", tag: "secret-key-in-a-file", recipe: "forgejo", want: model.Pass,
+		vars: map[string]string{"data": "forgejo", "secret_key_elsewhere": "yes"}})
 	run("one-repository-lost", model.Fail, "Every repository", "boss/letters.git", "missing")
 	run("one-object-lost", model.Fail, "No repository or wiki is damaged")
 	run("one-object-cut-off", model.Fail, "No repository or wiki is damaged")

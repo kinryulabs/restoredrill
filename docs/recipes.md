@@ -102,11 +102,12 @@ vars:
   version: 17.0.5
 ```
 
-Checks that the database is undamaged, has users and was in use shortly before the backup; that every repository is there, undamaged by `git fsck`, and at the commits the database knows; that the database knows every repository on disk; that attachments, LFS files and packages are there with the right size; and that Forgejo runs on the data.
+Checks that the database is undamaged, has users and was in use shortly before the backup; that the key for stored secrets is there; that every repository is there, undamaged by `git fsck`, and at the commits the database knows; that the database knows every repository on disk; that attachments, LFS files and packages are there with the right size; and that Forgejo runs on the data.
 
 - For the default SQLite database; for others see below. And for the normal image only, not the rootless one, whose folders are laid out differently.
 - Stopping Forgejo during the backup is safest. If you copy the folder while it runs, include `gitea.db-wal`: the newest changes are in there. For a backup made while people push, raise `max_branches_off` a little.
 - If the drill reports branches that disagree although nobody pushed, Forgejo's own list may be out of date. Under *Site administration*, run "Sync missed branches from Git data to database". If it reports a repository that is not in the database, look for it there under "Unadopted repositories", and adopt or delete it.
+- `SECRET_KEY` must be in `app.ini`, or in the data folder if `SECRET_KEY_URI` names a file: without it, two-factor logins and stored passwords are lost. If you keep it elsewhere, make sure you have a copy and set `secret_key_elsewhere: "yes"`. An empty one is accepted: then the live server uses its built-in key too.
 - `git fsck` reads every object. With many large repositories, raise `timeout` in the drill.
 - Commits that `git fsck` finds oddly written are accepted, as old projects have them.
 - Not checked: avatars, the files of Actions, and storage moved elsewhere in `app.ini`, such as S3. For attachments, LFS files or packages kept elsewhere the check fails.
