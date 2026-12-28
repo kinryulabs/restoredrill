@@ -4,6 +4,7 @@ package e2e
 
 import (
 	"fmt"
+	"maps"
 	"strings"
 	"testing"
 
@@ -35,6 +36,7 @@ func TestWordPress(t *testing.T) {
 		wp_install("Blog", "boss", "boss@example.com", true, "", "`+fakePassword+`");`,
 		"podman", "exec", "--interactive", "--user=www-data", app, "php")
 
+	dump("dumps/new-site.sql", "livedb")
 	// Empty files are normal in there; plugins leave them.
 	l.asRoot("mkdir -p wordpress/wp-content/uploads; : > wordpress/wp-content/uploads/index.html; chown -R --reference=wordpress/wp-content wordpress/wp-content/uploads")
 	// A theme and a plugin of the owner's, an add-on for a cache server that is not
@@ -68,11 +70,31 @@ END
 	dump("dumps/good.sql", "livedb")
 	sql("CREATE DATABASE nothing")
 	dump("dumps/empty-database.sql", "nothing")
+	// variant dumps the live database with a change made to it.
+	variant := func(file, change string) {
+		l.Helper()
+		sql("DROP DATABASE IF EXISTS variant; CREATE DATABASE variant")
+		l.sh("", "sh", "-ec", `podman exec --interactive --env=MYSQL_PWD="$1" "$2" mariadb --user=root variant < dumps/good.sql`, "sh", fakePassword, db)
+		sql("USE variant; " + change)
+		dump("dumps/"+file, "variant")
+	}
+	const address = " WHERE option_name IN ('home', 'siteurl')"
+	const noNotes = `DELETE FROM blog_options WHERE option_name LIKE '\_site\_transient\_%'; `
+	const longAgo = `UPDATE blog_posts SET post_modified_gmt = post_modified_gmt - INTERVAL 60 DAY;
+		UPDATE blog_comments SET comment_date_gmt = comment_date_gmt - INTERVAL 60 DAY; `
+	const oldPlan = `UPDATE blog_options SET option_value = regexp_replace(option_value, 'i:1[0-9]{9};', concat('i:', unix_timestamp() - 60 * 86400, ';')) WHERE option_name = 'cron'; `
+	variant("subfolder.sql", "UPDATE blog_options SET option_value = 'https://blog.example.com/blog'"+address)
+	variant("other-address.sql", "UPDATE blog_options SET option_value = 'http://old.example.com'"+address)
+	variant("cache-server.sql", noNotes+longAgo)
+	variant("cache-server-stale.sql", noNotes+longAgo+oldPlan)
+	variant("plugin-deleted.sql", `UPDATE blog_options SET option_value = 'a:2:{i:0;s:17:"teapot/teapot.php";i:1;s:19:"hello-old/hello.php";}' WHERE option_name = 'active_plugins'`)
+	variant("no-administrator.sql", "TRUNCATE blog_usermeta")
+	variant("upload-path.sql", "UPDATE blog_options SET option_value = 'files' WHERE option_name = 'upload_path'")
+	// The tables have hardly changed since, and an older WordPress refuses newer ones.
+	variant("older-php.sql", "UPDATE blog_options SET option_value = '53496' WHERE option_name = 'db_version'")
 	sql(`CREATE TABLE keep AS SELECT * FROM blog_posts; UPDATE blog_posts SET post_status = 'draft'`)
 	dump("dumps/no-posts.sql", "livedb")
-	sql(`DROP TABLE blog_posts; RENAME TABLE keep TO blog_posts;
-		UPDATE blog_posts SET post_modified_gmt = post_modified_gmt - INTERVAL 60 DAY;
-		UPDATE blog_comments SET comment_date_gmt = comment_date_gmt - INTERVAL 60 DAY;
+	sql("DROP TABLE blog_posts; RENAME TABLE keep TO blog_posts; " + longAgo + oldPlan + `
 		UPDATE blog_options SET option_value = regexp_replace(option_value, '"last_checked";i:[0-9]+', concat('"last_checked";i:', unix_timestamp() - 60 * 86400))
 		WHERE option_name LIKE '\_site\_transient\_update\_%'`)
 	dump("dumps/stale.sql", "livedb")
@@ -86,6 +108,9 @@ END
 		echo '<?php define("DB_HOST", "live-db.example");' > firewall.php
 		echo "php_value auto_prepend_file /var/www/html/firewall.php" >> .htaccess
 		grep -q postname .htaccess || grep -q RewriteRule .htaccess
+		echo 'Header always set X-Frame-Options "SAMEORIGIN"' >> .htaccess
+		# A sound file that was written without going back to note its length.
+		{ printf 'RIFF\377\377\377\377WAVEfmt \020\0\0\0\001\0\001\0\100\037\0\0\200\076\0\0\002\0\020\0data\377\377\377\377'; head -c 20000 /dev/urandom; } > wp-content/uploads/talk.wav
 		sed -i "s/^<?php/&\ndefine('WP_CACHE', true);\ndefine('MYSQL_CLIENT_FLAGS', MYSQLI_CLIENT_SSL);/" wp-config.php
 		cd ../dumps
 		head -c $(($(wc -c < good.sql) / 2)) good.sql > cut.sql
@@ -118,16 +143,49 @@ END
 	broken("one-text-cut-off", notes+`truncate -s 3000 "$f"`)
 	broken("one-image-scrambled", image+`head -c 5000 /dev/urandom > "$f"`)
 	broken("one-image-shrunk-by-a-plugin", image+`cp "$(find . -name 'bread*x*.jpg' | head -n 1)" "$f"`)
+	broken("images-are-error-pages", `find . -name '*.jpg' -exec sh -c 'echo "<!DOCTYPE html><html><body>502 Bad Gateway</body></html>" > "$1"' sh {} ';'`)
+	broken("subfolder", `cat > ../../.htaccess <<'END'
+RewriteEngine On
+RewriteBase /blog/
+RewriteRule ^index\.php$ - [L]
+RewriteCond %{REQUEST_FILENAME} !-f
+RewriteCond %{REQUEST_FILENAME} !-d
+RewriteRule . /blog/index.php [L]
+END`)
+	broken("address-in-settings", `sed -i "s/^<?php/&\ndefine('WP_HOME', 'https:\/\/www.example.com:8443');\ndefine('WP_SITEURL', WP_HOME);/" ../../wp-config.php; grep -q 8443 ../../wp-config.php`)
+	broken("https-forced", `printf 'RewriteEngine On\nRewriteCond %%{HTTPS} off\nRewriteRule ^(.*)$ https://%%{HTTP_HOST}%%{REQUEST_URI} [L,R=301]\n' | cat - ../../.htaccess > ../../new; mv ../../new ../../.htaccess`)
+	broken("unknown-module", "echo PagespeedEnabled on >> ../../.htaccess")
+	broken("upload-path", "mv ../uploads ../../files")
 	broken("theme-damaged", "echo '<?php }' > ../themes/mine/index.php")
 
 	run := func(name, tag string, want model.Status, dump string, says ...string) {
 		l.Helper()
 		l.drill(drill{name: name, tag: tag, recipe: "wordpress", want: want, says: says, vars: map[string]string{
-			"html": "wordpress", "dump": "dumps/" + dump, "table_prefix": "blog_", "min_users": "2", "min_posts": "3"}})
+			"html": "wordpress", "dump": "dumps/" + dump, "table_prefix": "blog_", "min_users": "2", "min_posts": "1"}})
+	}
+	with := func(name, tag string, want model.Status, dump string, more map[string]string, says ...string) {
+		l.Helper()
+		vars := map[string]string{"html": "wordpress", "dump": "dumps/" + dump, "table_prefix": "blog_"}
+		maps.Copy(vars, more)
+		l.drill(drill{name: name, tag: tag, recipe: "wordpress", want: want, says: says, vars: vars})
 	}
 	run("healthy", "healthy", model.Pass, "good.sql", "Every upload", "All 3 files")
 	run("program-left-out", "program-left-out", model.Pass, "good.sql", "Visitors see the site")
 	run("one-image-shrunk-by-a-plugin", "one-image-shrunk-by-a-plugin", model.Pass, "good.sql", "Every upload")
+	run("subfolder", "subfolder", model.Pass, "subfolder.sql", "Visitors see the site")
+	run("address-in-settings", "address-in-settings", model.Pass, "other-address.sql", "Visitors see the site")
+	run("https-forced", "https-forced", model.Pass, "good.sql", "Visitors see the site")
+	run("cache-server", "healthy", model.Pass, "cache-server.sql", "site was in use")
+	run("cache-server-stale", "healthy", model.Fail, "cache-server-stale.sql", "site was in use", "60 days")
+	with("older-php", "program-left-out", model.Pass, "older-php.sql", map[string]string{"version": "6.1.1-php7.4"})
+	with("upload-path", "upload-path", model.Pass, "upload-path.sql", map[string]string{"uploads": "files"}, "All 3 files")
+	run("plugin-deleted", "healthy", model.Fail, "plugin-deleted.sql", "all active plugins", "hello-old/hello.php is missing")
+	with("plugin-deleted-long-ago", "healthy", model.Pass, "plugin-deleted.sql", map[string]string{"max_plugins_missing": "1"})
+	run("unknown-module", "unknown-module", model.Error, "good.sql", "could not be tested", "PagespeedEnabled")
+	run("no-administrator", "healthy", model.Fail, "no-administrator.sql", "administer the site", "returned 0")
+	run("images-are-error-pages", "images-are-error-pages", model.Fail, "good.sql", "cut off or scrambled", ".jpg")
+	with("new-site", "healthy", model.Fail, "new-site.sql", nil, "published posts and pages", "returned 0")
+	with("uploads-of-another-site", "healthy", model.Fail, "new-site.sql", map[string]string{"min_posts": "0"}, "database knows the files", "are not in the database")
 	run("uploads-left-out", "uploads-left-out", model.Fail, "good.sql", "Every upload", "is not in the backup")
 	run("settings-left-out", "settings-left-out", model.Fail, "good.sql", "does not contain", "wp-config.php")
 	run("themes-left-out", "themes-left-out", model.Fail, "good.sql", "theme and all active plugins", "themes/mine/style.css is missing")
