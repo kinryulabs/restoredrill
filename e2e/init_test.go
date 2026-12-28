@@ -77,7 +77,7 @@ func TestInit(t *testing.T) {
 	}
 	filled = strings.Replace(string(text), "query: FILL-IN", "query: SELECT count(*) FROM orders", 1)
 	l.must(os.WriteFile(config, []byte("state_dir: state\n"+filled), 0o600))
-	if out, _, code := runBinary(t, config); code != 1 || !strings.Contains(out, "2 Jan 2026 in its name") {
+	if out, _, code := runBinary(t, config); code != 2 || !strings.Contains(out, "2 Jan 2026 in its name") {
 		t.Errorf("a stopped dump: exit %d:\n%s", code, out)
 	}
 }

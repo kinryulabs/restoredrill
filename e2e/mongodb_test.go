@@ -60,7 +60,7 @@ func TestMongoDB(t *testing.T) {
 	run("empty-file", model.Fail, "empty.archive", nil, "shortly before the backup")
 	run("error-text-instead-of-dump", model.Fail, "error-text.archive", nil, "damaged or cut off")
 	run("dump-job-stopped", model.Fail, "old.archive", nil, "30 days")
-	run("dump-job-stopped-new-file-time", model.Fail, "copied-*.archive", nil, "2 Jan 2026")
+	run("dump-job-stopped-new-file-time", model.Error, "copied-*.archive", nil, "2 Jan 2026")
 	run("newest-by-name-cut-off", model.Fail, "nightly-*.archive", nil, "damaged or cut off")
 	run("collection-emptied", model.Fail, "no-orders.archive", nil, "it holds 0, and at least 20000")
 	run("another-collection", model.Fail, "good.archive", map[string]string{"collection": "gone"}, "it holds 0")
