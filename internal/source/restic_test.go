@@ -101,6 +101,11 @@ func TestResticDrillLeavesRepositoryAlone(t *testing.T) {
 	}
 	wantErr(t, part.Restore(t.Context(), snap, dest), "not empty")
 
+	starred := r.with(func(s *model.SourceSpec) { s.Include = []string{r.data + "/fil*"} })
+	if err := starred.Restore(t.Context(), snap, t.TempDir()); err == nil || BackupAtFault(err) {
+		t.Errorf("a star that cannot work: %v", err)
+	}
+
 	missing := r.with(func(s *model.SourceSpec) { s.Include = []string{r.data + "/files", r.data + "/gone"} })
 	if err := missing.Restore(t.Context(), snap, t.TempDir()); !errors.Is(err, ErrNotInBackup) {
 		t.Errorf("missing include: %v", err)
