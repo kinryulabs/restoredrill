@@ -1,0 +1,171 @@
+//go:build e2e
+
+package e2e
+
+import (
+	"bytes"
+	"encoding/json"
+	"mime/multipart"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/kinryulabs/undisaster/internal/model"
+)
+
+// The smallest thing that starts and ends like a PDF file.
+var letterPDF = []byte("%PDF-1.4\n" + strings.Repeat("% Dear gran\n", 500) + "%%EOF\n")
+
+// uploadForm makes the body of an upload.
+func uploadForm(l *lab, fields map[string]string, field, name string, content []byte) (contentType string, body *bytes.Buffer) {
+	l.Helper()
+	body = &bytes.Buffer{}
+	w := multipart.NewWriter(body)
+	for k, v := range fields {
+		l.must(w.WriteField(k, v))
+	}
+	part, err := w.CreateFormFile(field, name)
+	l.must(err)
+	_, err = part.Write(content)
+	l.must(err)
+	l.must(w.Close())
+	return w.FormDataContentType(), body
+}
+
+// mariaDB starts a database whose names and passwords must not matter to the drill.
+// The returned functions run SQL in it and dump one of its databases to a file.
+func (l *lab) mariaDB(image, port string) (db string, sql func(string) string, dump func(file, database string)) {
+	l.Helper()
+	db = l.start("database", "--publish=127.0.0.1::"+port, "--add-host=live-db.example:127.0.0.1",
+		"--env=MARIADB_ROOT_PASSWORD="+fakePassword, "--env=MARIADB_DATABASE=livedb", "--env=MARIADB_USER=liveuser", "--env=MARIADB_PASSWORD="+fakePassword, image)
+	try := func(text string) (string, error) {
+		return l.try(text, "podman", "exec", "--interactive", "--env=MYSQL_PWD="+fakePassword, db, "mariadb", "--host=127.0.0.1", "--user=root", "-N", "livedb")
+	}
+	l.wait("the database starts", func() error { _, err := try("SELECT 1"); return err })
+	sql = func(text string) string {
+		l.Helper()
+		out, err := try(text)
+		l.must(err)
+		return strings.TrimSpace(out)
+	}
+	dump = func(file, database string) {
+		l.Helper()
+		l.sh("", "sh", "-ec", `podman exec --env=MYSQL_PWD="$1" "$2" mariadb-dump --single-transaction --user=root "$3" > "$4"`, "sh", fakePassword, db, database, file)
+	}
+	return db, sql, dump
+}
+
+func TestBookStack(t *testing.T) {
+	l := newLab(t)
+	l.asRoot("mkdir -p bookstack dumps; chmod 777 dumps")
+	db, sql, dump := l.mariaDB(recipeDefault(t, "bookstack", "image"), "80")
+	app := l.start("bookstack", "--network=container:"+db, "--volume="+l.live+"/bookstack:/config",
+		"--env=APP_URL=https://wiki.example.com", "--env=APP_KEY=base64:"+strings.Repeat("B", 43)+"=",
+		"--env=DB_HOST=live-db.example", "--env=DB_DATABASE=livedb", "--env=DB_USERNAME=liveuser", "--env=DB_PASSWORD="+fakePassword,
+		"docker.io/linuxserver/bookstack:"+recipeDefault(t, "bookstack", "version"))
+	url := l.address(db, "80")
+	l.wait("bookstack starts", func() error { _, err := request("GET", url+"/status", nil, nil); return err })
+	dump("dumps/no-pages.sql", "livedb")
+
+	hash := l.sh("", "podman", "exec", app, "php", "-r", `echo password_hash("`+fakePassword+`", PASSWORD_BCRYPT);`)
+	sql(`INSERT INTO api_tokens (name, token_id, secret, user_id, expires_at) VALUES ('e2e', 'e2e', '` + hash + `', 1, '2100-01-01')`)
+	send := func(path, contentType string, body *bytes.Buffer) string {
+		l.Helper()
+		var made struct{ ID int }
+		l.must(json.Unmarshal([]byte(l.request("POST", url+"/api/"+path,
+			map[string]string{"Authorization": "Token e2e:" + fakePassword, "Content-Type": contentType}, body)), &made))
+		return strconv.Itoa(made.ID)
+	}
+	post := func(path string, body map[string]string) string {
+		l.Helper()
+		data, err := json.Marshal(body)
+		l.must(err)
+		return send(path, "application/json", bytes.NewBuffer(data))
+	}
+	upload := func(path, field, name string, fields map[string]string, content []byte) {
+		l.Helper()
+		contentType, body := uploadForm(l, fields, field, name, content)
+		send(path, contentType, body)
+	}
+	post("users", map[string]string{"name": "Someone", "email": "someone@example.com"})
+	book := post("books", map[string]string{"name": "Recipes"})
+	bread := post("pages", map[string]string{"book_id": book, "name": "Bread é 😀", "html": "<p>Flour, water, salt</p>"})
+	post("pages", map[string]string{"book_id": book, "name": "Soup", "markdown": "Water, *salt*"})
+	upload("image-gallery", "image", "bread.jpg", map[string]string{"type": "gallery", "uploaded_to": bread}, photo(l, 1))
+	upload("attachments", "file", "letter.pdf", map[string]string{"name": "Letter", "uploaded_to": bread}, letterPDF)
+	upload("attachments", "file", "notes.txt", map[string]string{"name": "Notes", "uploaded_to": bread}, []byte("Dear gran"))
+	post("attachments", map[string]string{"name": "A link", "uploaded_to": bread, "link": "https://example.com"})
+
+	dump("dumps/good.sql", "livedb")
+	sql("CREATE DATABASE nothing")
+	dump("dumps/empty-database.sql", "nothing")
+	l.stop(app)
+	// Settings that only fit the live server's surroundings.
+	l.asRoot(`cat >> bookstack/www/.env <<'END'
+DATABASE_URL=mysql://liveuser:not-a-real-password@live-db.example/livedb
+MYSQL_ATTR_SSL_CA=/certs/live-ca.pem
+CACHE_DRIVER=redis
+SESSION_DRIVER=redis
+REDIS_SERVERS=live-redis.example:6379:0
+END`)
+	sql(`UPDATE activities SET created_at = created_at - INTERVAL 60 DAY;
+		UPDATE entities SET created_at = created_at - INTERVAL 60 DAY, updated_at = updated_at - INTERVAL 60 DAY`)
+	dump("dumps/stale.sql", "livedb")
+	sql("DELETE FROM users WHERE system_name IS NULL OR system_name <> 'public'")
+	dump("dumps/no-users.sql", "livedb")
+	l.stop(db)
+	l.asRoot(`cd dumps
+		head -c $(($(wc -c < good.sql) / 2)) good.sql > cut.sql
+		: > empty.sql
+		cp good.sql old.sql
+		touch -d '30 days ago' old.sql`)
+
+	l.backup("healthy")
+	l.backup("uploads-left-out", "--exclude="+l.live+"/bookstack/www/uploads")
+	l.backup("attachments-left-out", "--exclude="+l.live+"/bookstack/www/files")
+	broken := func(tag, damage string) {
+		l.asRoot("cp -a bookstack good; cd bookstack/www; " + damage)
+		l.backup(tag, "--exclude="+l.live+"/good")
+		l.asRoot("rm -r bookstack; mv good bookstack")
+	}
+	const image = `f=$(find uploads/images/gallery -name '*.jpg' -not -path '*thumbs-*' -not -path '*scaled-*'); [ -f "$f" ]; `
+	const letter = `f=$(find files -name '*-pdf'); [ -f "$f" ]; `
+	broken("secure-images", "mv uploads/images/* images/")
+	broken("thumbnails-lost", "find uploads -type d -name 'thumbs-*' -prune -exec rm -r {} +; find uploads -type d -name 'scaled-*' -prune -exec rm -r {} +")
+	broken("one-image-lost", image+`rm "$f"`)
+	broken("one-image-cut-off", image+`truncate -s $(($(wc -c < "$f") - 100)) "$f"`)
+	broken("one-image-scrambled", image+`head -c 5000 /dev/urandom > "$f"`)
+	broken("one-attachment-lost", letter+`rm "$f"`)
+	broken("one-attachment-cut-off", letter+`truncate -s 3000 "$f"`)
+	broken("one-attachment-scrambled", letter+`head -c 6000 /dev/urandom > "$f"`)
+	broken("one-attachment-zeroed", letter+`: > "$f"; truncate -s 6000 "$f"`)
+
+	run := func(name, tag string, want model.Status, dump string, says ...string) {
+		l.Helper()
+		vars := map[string]string{"data": "bookstack", "dump": "dumps/" + dump, "min_users": "2", "min_pages": "2"}
+		if tag == "secure-images" {
+			vars["images"] = "www/images"
+		}
+		l.drill(drill{name: name, tag: tag, recipe: "bookstack", want: want, says: says, vars: vars})
+	}
+	run("healthy", "healthy", model.Pass, "good.sql", "Every attachment", "All 2 files")
+	run("secure-images", "secure-images", model.Pass, "good.sql", "Every uploaded image")
+	run("thumbnails-lost", "thumbnails-lost", model.Pass, "good.sql", "Every uploaded image")
+	run("uploads-left-out", "uploads-left-out", model.Fail, "good.sql", "Every uploaded image", "is not in the backup")
+	run("attachments-left-out", "attachments-left-out", model.Fail, "good.sql", "Every attachment", "is not in the backup")
+	run("one-image-lost", "one-image-lost", model.Fail, "good.sql", "Every uploaded image", "missing")
+	run("one-image-cut-off", "one-image-cut-off", model.Fail, "good.sql", "is cut off", ".jpg")
+	run("one-image-scrambled", "one-image-scrambled", model.Fail, "good.sql", "hold what their names say", ".jpg")
+	run("one-attachment-lost", "one-attachment-lost", model.Fail, "good.sql", "Every attachment", "1 of 2 files", "missing")
+	run("one-attachment-cut-off", "one-attachment-cut-off", model.Fail, "good.sql", "is cut off", "-pdf")
+	run("one-attachment-scrambled", "one-attachment-scrambled", model.Fail, "good.sql", "scrambled", "-pdf")
+	run("one-attachment-zeroed", "one-attachment-zeroed", model.Fail, "good.sql", "Every attachment", "only zeros")
+	run("dump-missing", "healthy", model.Fail, "gone.sql", "does not contain", "gone.sql")
+	run("dump-empty", "healthy", model.Fail, "empty.sql", "is empty")
+	run("dump-cut-off", "healthy", model.Fail, "cut.sql", "stops before its end")
+	run("dump-job-stopped", "healthy", model.Fail, "old.sql", "shortly before the backup", "30 days")
+	run("old-data-in-a-new-dump", "healthy", model.Fail, "stale.sql", "BookStack was in use", "60 days")
+	run("no-pages", "healthy", model.Fail, "no-pages.sql", "pages are there", "returned 0")
+	run("no-users", "healthy", model.Fail, "no-users.sql", "user accounts", "returned 0")
+	run("empty-database", "healthy", model.Fail, "empty-database.sql", "has BookStack's tables in it", "returned 0")
+}
