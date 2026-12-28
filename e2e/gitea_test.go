@@ -74,7 +74,7 @@ func TestGitea(t *testing.T) {
 	l.stop(app)
 	// The live server's surroundings must not matter to the drill.
 	l.asRoot(`sed -i -e 's/^HTTP_PORT .*/HTTP_PORT = 443\nPROTOCOL = https\nCERT_FILE = \/certs\/live.pem/' \
-		-e 's/^ROOT_URL .*/ROOT_URL = https:\/\/git.example.com\/\nUSE_PROXY_PROTOCOL = true/' gitea/gitea/conf/app.ini
+		-e 's/^ROOT_URL .*/ROOT_URL = https:\/\/git.example.com\/\nUSE_PROXY_PROTOCOL = true\nSTART_SSH_SERVER = true/' gitea/gitea/conf/app.ini
 		sed -i -e '/^RUN_USER/d' -e '1i RUN_USER = live' gitea/gitea/conf/app.ini
 		grep -q live.pem gitea/gitea/conf/app.ini
 		grep -q USE_PROXY gitea/gitea/conf/app.ini
