@@ -44,7 +44,7 @@ vars:
   postgres: "17.12"
 ```
 
-Checks that the dump loads, is recent and holds accounts; that every file the database lists for a user is on disk with the right size; and that Nextcloud starts, is installed, and needs no upgrade.
+Checks that the dump loads, is recent and holds accounts; that every file the database lists for a user is on disk with the right size; that every app that is switched on is there; and that Nextcloud starts, is installed, and needs no upgrade.
 
 - For PostgreSQL only. Make the dump with `pg_dump`, in plain SQL or with `--format=custom`.
 - Best made the way Nextcloud's manual says: maintenance mode on, dump, copy the files, maintenance mode off. For a backup made while people work, raise `max_missing` a little.
@@ -52,6 +52,9 @@ Checks that the dump loads, is recent and holds accounts; that every file the da
 - `config.php` still names your live database, Redis and domain. The drill does not edit it. It adds `config/zz-undisaster.config.php` to the throwaway copy, which Nextcloud reads last. That file points at the drill's own database, turns caches off, and turns maintenance mode off.
 - The drill gives the restored copy to the web server's user, because restored files belong to whoever ran the restore.
 - `dump_age` is used twice: for the time the dump was written, and for the last background job recorded in it. That second one finds a fresh dump of an old database. If your background jobs only run when somebody opens a page (the AJAX setting), raise it.
+- With LDAP, folders named by a "home folder naming rule" are found if they are inside the data folder.
+- With a single sign-on, the login page is opened with `?direct=1`, which shows Nextcloud's own.
+- An app that is switched on and missing from `html` fails the drill. If it is missing on the live server too, switch it off there with `occ app:disable`, or raise `max_apps_missing`.
 - Not checked: files in the trash, old versions, group folders, external storage, and object storage as the main storage. With server-side encryption, the keys must be in the backup too: `data/files_encryption` and the folder of the same name in each user's folder.
 
 ### nextcloud-mysql
@@ -102,7 +105,7 @@ vars:
   version: 17.0.5
 ```
 
-Checks that the database is undamaged, has users and was in use shortly before the backup; that the key for stored secrets is there; that every repository is there, undamaged by `git fsck`, and at the commits the database knows; that the database knows every repository on disk; that attachments, LFS files and packages are there with the right size; and that Forgejo runs on the data.
+Checks that the database is undamaged, has users and was in use shortly before the backup; that the key for stored secrets is there; that every repository is there, undamaged by `git fsck`, and at the commits the database knows; that every tag is there; that the database knows every repository on disk; that attachments, LFS files and packages are there with the right size; and that Forgejo runs on the data.
 
 - For the default SQLite database; for others see below. And for the normal image only, not the rootless one, whose folders are laid out differently.
 - Stopping Forgejo during the backup is safest. If you copy the folder while it runs, include `gitea.db-wal`: the newest changes are in there. For a backup made while people push, raise `max_branches_off` a little.
@@ -110,7 +113,7 @@ Checks that the database is undamaged, has users and was in use shortly before t
 - `SECRET_KEY` must be in `app.ini`, or in the data folder if `SECRET_KEY_URI` names a file: without it, two-factor logins and stored passwords are lost. If you keep it elsewhere, make sure you have a copy and set `secret_key_elsewhere: "yes"`. An empty one is accepted: then the live server uses its built-in key too.
 - `git fsck` reads every object. With many large repositories, raise `timeout` in the drill.
 - Commits that `git fsck` finds oddly written are accepted, as old projects have them.
-- Not checked: avatars, the files of Actions, and storage moved elsewhere in `app.ini`, such as S3. For attachments, LFS files or packages kept elsewhere the check fails.
+- Not checked: whether a wiki that is gone was ever there, avatars, the files of Actions, and storage moved elsewhere in `app.ini`, such as S3. For attachments, LFS files or packages kept elsewhere the check fails.
 
 ### forgejo-postgres, forgejo-mysql
 
@@ -158,10 +161,12 @@ vars:
   postgres: "18.7"
 ```
 
-Checks that the dump loads, is recent and holds accounts and documents; that the original and the archived PDF of every document are on disk; that Paperless's own sanity check finds no error, which compares every file with its stored checksum and names the ones that are wrong; and that Paperless starts.
+Checks that the dump loads, is recent and holds accounts and documents; that the original and the archived PDF of every document are on disk; that every file matches the checksum Paperless stored for it, or is named; that the thumbnails are there; and that Paperless starts.
 
 - For PostgreSQL, the choice Paperless's installer suggests; for SQLite see below. Make the dump with `pg_dump`, in plain SQL or with `--format=custom`.
-- The sanity check also wants the thumbnails. A backup without them fails, although Paperless can make them again.
+- A backup without the thumbnails fails, although Paperless can make them again.
+- The checksums are read before Paperless starts, since version 3 replaces those of version 2 by new ones.
+- Files that a very old version encrypted (`.gpg`) are only checked for being there.
 - The `data` folder is not needed: with PostgreSQL it holds the search index, which Paperless builds again, and logs.
 - Keep `PAPERLESS_SECRET_KEY` and your other settings too. They are in your compose files, not in these folders, and the drill cannot check them.
 - Not for the folder that `document_exporter` writes.
