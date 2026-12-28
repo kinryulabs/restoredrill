@@ -418,7 +418,7 @@ const (
 	peekTotal = 500 << 20
 )
 
-// peek looks into dumps, for the kind and version of their database, and into Nextcloud's
+// peek looks into dumps and databases, for their kind, version and app, and into the apps'
 // settings. Without it the config only has more left open, so most errors do not matter.
 func (l *looker) peek(scan *discover.Scan, snap model.Snapshot) error {
 	root := l.spec.Path
@@ -432,7 +432,7 @@ func (l *looker) peek(scan *discover.Scan, snap model.Snapshot) error {
 		}
 		defer func() {
 			if err := removeCopy(tmp); err != nil {
-				l.say("undisaster: could not delete restored dumps, so delete %s yourself: %v", tmp, err)
+				l.say("undisaster: could not delete restored files, so delete %s yourself: %v", tmp, err)
 			}
 		}()
 		root = filepath.Join(tmp, "files")
@@ -446,7 +446,7 @@ func (l *looker) peek(scan *discover.Scan, snap model.Snapshot) error {
 			l.say("  Not looking into the dumps: %v", err)
 			return nil
 		}
-		l.say("  Looking into %d dumps and settings files, %s, for their database and version ...", len(files), disk.Text(size))
+		l.say("  Looking into %d dumps, databases and settings files, %s, for their kind and version ...", len(files), disk.Text(size))
 		src, err := source.New(spec)
 		if err != nil {
 			return err
@@ -468,6 +468,11 @@ func (l *looker) peek(scan *discover.Scan, snap model.Snapshot) error {
 		}
 		in, err := check.OpenFile(p)
 		if err != nil {
+			continue
+		}
+		if scan.IsSQLite(f.Path) {
+			in.Close() // it was opened to make sure that it is a plain file
+			scan.LookSQLite(l.ctx, f.Path, p)
 			continue
 		}
 		scan.Look(l.ctx, f.Path, in)

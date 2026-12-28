@@ -3,7 +3,9 @@
 package discover
 
 import (
+	"maps"
 	"math"
+	"math/bits"
 	"path"
 	"regexp"
 	"slices"
@@ -16,7 +18,7 @@ import (
 
 // marks are the files and folders by which an app is known. Each is noted at the folder
 // that would be the app's own.
-type marks uint32
+type marks uint64
 
 const (
 	vaultDB marks = 1 << iota
@@ -38,6 +40,19 @@ const (
 	hasUpload
 	hasLibrary
 	hasProfile
+	haVersion   // Home Assistant's .HA_VERSION
+	haConfig    // configuration.yaml
+	haStore     // .storage
+	haDB        // home-assistant_v2.db
+	haArchive   // a backup that Home Assistant made itself, by its name
+	pressConfig // wp-config.php
+	pressContent
+	pressProgram // wp-includes/version.php
+	bookEnv      // www/.env, which other apps have too
+	bookFiles    // www/files or www/uploads, likewise
+	bookOwn      // www/framework/purifier or log/bookstack
+	bookOpen     // something in www/uploads/images
+	bookSecure   // something in www/images
 )
 
 var folderMarks = map[string]marks{"data": hasData, "upload": hasUpload, "library": hasLibrary, "profile": hasProfile}
@@ -59,7 +74,8 @@ type Scan struct {
 	dumps       map[string]*dump
 	immich      map[string]source.Entry // newest of Immich's own dumps, by its folder
 	immichCount map[string]int
-	configs     map[string]cloudSettings
+	configs     map[string]settings
+	sqlite      map[string]*database // the first maxGroups that may be an app's, by path
 	stats       map[string]*stat
 	overflow    bool
 
@@ -82,7 +98,7 @@ type stat struct {
 // that were backed up. absolute says that paths belong below /.
 func NewScan(at time.Time, absolute bool, roots []string) *Scan {
 	s := &Scan{at: at, absolute: absolute, marked: map[string]marks{}, dumps: map[string]*dump{},
-		immich: map[string]source.Entry{}, immichCount: map[string]int{}, configs: map[string]cloudSettings{}, stats: map[string]*stat{}, names: map[string][]string{}}
+		immich: map[string]source.Entry{}, immichCount: map[string]int{}, configs: map[string]settings{}, sqlite: map[string]*database{}, stats: map[string]*stat{}, names: map[string][]string{}}
 	s.stats[""] = &stat{}
 	for _, r := range roots[:min(len(roots), maxStats)] {
 		s.stats[rel(r)] = &stat{}
@@ -143,6 +159,20 @@ func (s *Scan) Add(e source.Entry) {
 			s.mark(parent(dir), paperOriginals)
 		case (base == "thumbnails" || base == "archive") && up == "documents":
 			s.mark(parent(dir), paperRest)
+		case base == ".storage":
+			s.mark(dir, haStore)
+		case base == "wp-content":
+			s.mark(dir, pressContent)
+		case (base == "files" || base == "uploads") && up == "www":
+			s.mark(parent(dir), bookFiles)
+		case base == "bookstack" && up == "log":
+			s.mark(parent(dir), bookOwn)
+		case base == "purifier" && up == "framework" && path.Base(parent(dir)) == "www":
+			s.mark(parent(parent(dir)), bookOwn)
+		case up == "images" && path.Base(parent(dir)) == "www":
+			s.mark(parent(parent(dir)), bookSecure)
+		case up == "images" && strings.HasSuffix("/"+parent(dir), "/www/uploads"):
+			s.mark(parent(parent(parent(dir))), bookOpen)
 		}
 	case "symlink":
 		if len(s.links) < maxLinks {
@@ -155,6 +185,7 @@ func (s *Scan) Add(e source.Entry) {
 		switch {
 		case base == "db.sqlite3":
 			s.mark(dir, vaultDB)
+			s.addSQLite(e)
 			if up == "data" {
 				s.mark(parent(dir), paperDB)
 			}
@@ -170,6 +201,21 @@ func (s *Scan) Add(e source.Entry) {
 			s.mark(parent(parent(dir)), gitConfig)
 		case base == "gitea.db" && up == "gitea":
 			s.mark(parent(dir), gitDB)
+			s.addSQLite(e)
+		case base == ".HA_VERSION":
+			s.mark(dir, haVersion)
+		case base == "configuration.yaml":
+			s.mark(dir, haConfig)
+		case base == "home-assistant_v2.db":
+			s.mark(dir, haDB)
+		case haBackup.MatchString(base):
+			s.mark(dir, haArchive)
+		case base == "wp-config.php":
+			s.mark(dir, pressConfig)
+		case base == "version.php" && up == "wp-includes":
+			s.mark(parent(dir), pressProgram)
+		case base == ".env" && up == "www":
+			s.mark(parent(dir), bookEnv)
 		case base == ".immich":
 			s.mark(parent(dir), immichMark)
 		case base == "pg_control" && up == "global":
@@ -192,7 +238,15 @@ func (s *Scan) Add(e source.Entry) {
 	}
 }
 
+func (s *Scan) addSQLite(e source.Entry) {
+	if len(s.sqlite) < maxGroups {
+		s.sqlite[e.Path] = &database{file: e}
+	}
+}
+
 var (
+	// Such as Automatic_backup_2026.12.3_2026-12-28_04.45_00012345.tar.
+	haBackup   = regexp.MustCompile(`^(?:Automatic|Custom)_backup_20\d\d\.\d+\.\d.*\.tar$`)
 	immichName = regexp.MustCompile(`^immich-db-backup-\d.*\.sql(\.gz)?$`)
 	dumpName   = regexp.MustCompile(`(?i)\.(sql|psql|dump|pgdump|archive)([-_.]?[\d][-_.\dTZ]*)?(\.(gz|bz2|xz|zst))?$`)
 )
@@ -343,12 +397,51 @@ func (s *Scan) claimed() []string {
 		if isVault(m) {
 			add("attachments", "sends", "icon_cache")
 		}
+		if isHome(m) {
+			add(".storage", "custom_components", "deps")
+		}
+		if isPress(m) { // plugins put dumps elsewhere in wp-content
+			add("wp-admin", "wp-includes", "wp-content/plugins", "wp-content/themes")
+		}
+		if m&bookOwn != 0 && m&bookFiles != 0 {
+			add("www")
+		}
 	}
 	slices.Sort(out)
 	return out
 }
 
 func isVault(m marks) bool { return m&vaultDB != 0 && m&vaultKey != 0 }
+
+func isPress(m marks) bool { return m&pressConfig != 0 && m&pressContent != 0 }
+
+// isHome takes any two of its files, as Zigbee2MQTT has a configuration.yaml too.
+func isHome(m marks) bool {
+	return m&haVersion != 0 || bits.OnesCount64(uint64(m&(haConfig|haStore|haDB))) > 1
+}
+
+// settingsOf lists the files that say how an app is set up, or which version it is.
+func settingsOf(m marks) (names []string) {
+	if m&cloudConfig != 0 {
+		names = append(names, "config/config.php")
+	}
+	if m&gitRepos != 0 && m&gitConfig != 0 {
+		names = append(names, "gitea/conf/app.ini")
+	}
+	if m&haVersion != 0 {
+		names = append(names, ".HA_VERSION")
+	}
+	if isPress(m) {
+		names = append(names, "wp-config.php")
+		if m&pressProgram != 0 {
+			names = append(names, "wp-includes/version.php")
+		}
+	}
+	if m&bookEnv != 0 && m&(bookFiles|bookOwn) != 0 {
+		names = append(names, "www/.env")
+	}
+	return names
+}
 
 // within tells whether p is one of dirs or in one of them.
 func within(p string, dirs []string) bool {
@@ -359,19 +452,35 @@ func below(p string, dirs []string) bool {
 	return slices.ContainsFunc(dirs, func(d string) bool { return p != d && within(p, []string{d}) })
 }
 
-// Peek lists the files whose contents would tell more: the settings of what may be a
-// Nextcloud, and the newest dump of each kind. none is larger than each, and all together
-// not than total.
+// Peek lists the files whose contents would tell more: the settings of what may be an app,
+// databases that may be one's, and the newest dump of each kind. No database or dump is
+// larger than each, and all together not than total.
 func (s *Scan) Peek(each, total int64) []source.Entry {
 	if each == 0 {
 		each, total = math.MaxInt64, math.MaxInt64
 	}
 	claimed := s.claimed()
 	var out []source.Entry
-	for x, m := range s.marked {
-		if m&cloudConfig != 0 && !below(x, claimed) && writable(x) && len(out) < 50 {
-			out = append(out, source.Entry{Path: path.Join(x, "config/config.php"), Type: "file"})
+	for _, x := range slices.Sorted(maps.Keys(s.marked)) {
+		if len(out) >= 200 {
+			break
 		}
+		if names := settingsOf(s.marked[x]); len(names) > 0 && !below(x, claimed) && writable(x) {
+			for _, n := range names {
+				out = append(out, source.Entry{Path: path.Join(x, n), Type: "file"})
+			}
+		}
+	}
+	databases := 0
+	for _, name := range slices.Sorted(maps.Keys(s.sqlite)) {
+		f, dir := s.sqlite[name].file, parent(name)
+		mine := path.Base(name) == "gitea.db" && s.marked[parent(dir)]&gitRepos != 0 || path.Base(name) == "db.sqlite3" && !isVault(s.marked[dir])
+		if !mine || below(dir, claimed) && path.Base(name) != "gitea.db" || !writable(name) || f.Size == 0 || f.Size > each || f.Size > total || databases >= 50 {
+			continue
+		}
+		databases++
+		total -= f.Size
+		out = append(out, f)
 	}
 	var dumps []*dump
 	for key, d := range s.dumps {

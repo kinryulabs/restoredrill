@@ -44,6 +44,17 @@ func (tr tree) scan(t *testing.T, restic bool, each int64, roots ...string) *Sca
 		}
 	}
 	for _, e := range s.Peek(each, each*100) {
+		if s.IsSQLite(e.Path) {
+			file := filepath.Join(t.TempDir(), "a ?#%.db")
+			if err := os.WriteFile(file, []byte(tr[e.Path]), 0o400); err != nil {
+				t.Fatal(err)
+			}
+			s.LookSQLite(t.Context(), e.Path, file)
+			if left, _ := os.ReadDir(filepath.Dir(file)); len(left) != 1 {
+				t.Errorf("looking into a database left %v", left)
+			}
+			continue
+		}
 		s.Look(t.Context(), e.Path, strings.NewReader(tr[e.Path]))
 	}
 	return s
@@ -86,6 +97,13 @@ func load(t *testing.T, backups []Backup) (map[string]model.Drill, string) {
 	cfg, err := config.Load(file)
 	if err != nil {
 		t.Fatalf("%v\n%s", err, text)
+	}
+	filled := bytes.ReplaceAll(text, []byte(": "+FillIn), []byte(": filled"))
+	if err := os.WriteFile(file, filled, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := config.Load(file); err != nil {
+		t.Errorf("once filled in: %v\n%s", err, filled)
 	}
 	out := map[string]model.Drill{}
 	for _, d := range cfg.Drills {
@@ -248,7 +266,7 @@ func TestDumpIsNotGuessed(t *testing.T) {
 
 	sqlite := tree{"p/media/documents/originals/1": "x", "p/media/documents/thumbnails/1": "x", "p/data/db.sqlite3": "x"}
 	got, _ = sqlite.propose(t, true, 1<<20, "/p")
-	want(t, got, "paperless", "files", "/p/media", "path=p/media")
+	want(t, got, "paperless", "paperless-sqlite", "/p/data /p/media", "media=p/media", "data=p/data")
 }
 
 func TestDumps(t *testing.T) {

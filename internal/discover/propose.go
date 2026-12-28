@@ -57,11 +57,20 @@ func (s *Scan) Propose(roots []string, defaults Defaults) (drills []Drill, notes
 	for _, x := range p.kinds["immich"] {
 		p.immichApp(x)
 	}
-	for _, x := range p.kinds["forgejo"] {
-		p.forgejo(x)
+	for _, x := range p.kinds["forge"] {
+		p.forge(x)
 	}
 	for _, x := range p.kinds["paperless"] {
 		p.paperless(x)
+	}
+	for _, x := range p.kinds["bookstack"] {
+		p.bookstack(x)
+	}
+	for _, x := range p.kinds["wordpress"] {
+		p.wordpress(x)
+	}
+	for _, x := range p.kinds["homeassistant"] {
+		p.homeassistant(x)
 	}
 	p.databases()
 	p.splitSeries()
@@ -105,6 +114,7 @@ func (p *proposer) findApps() {
 	}
 	slices.Sort(dirs)
 	raw := 0
+	var lost, archives []string
 	for _, x := range dirs {
 		m := p.marked[x]
 		if below(x, p.claims) {
@@ -123,13 +133,21 @@ func (p *proposer) findApps() {
 		case m&(immichDump|immichMark) != 0:
 			kind = "immich"
 		case m&gitRepos != 0 && m&gitConfig != 0:
-			if m&gitDB == 0 {
-				p.say("%s looks like Forgejo or Gitea without an SQLite database. The recipe only knows SQLite, so there is no drill for its repositories.", p.show(x))
-				continue
-			}
-			kind = "forgejo"
+			kind = "forge"
 		case m&paperOriginals != 0 && m&paperRest != 0:
 			kind = "paperless"
+		case isPress(m):
+			kind = "wordpress"
+		case m&bookOwn != 0 && m&(bookFiles|bookEnv) != 0, m&bookFiles != 0 && c.read:
+			kind = "bookstack"
+		case isHome(m):
+			kind = "homeassistant"
+		case m&pressContent != 0:
+			lost = append(lost, p.show(x))
+			continue
+		case m&haArchive != 0 && !p.isHomeBackup(x):
+			archives = append(archives, p.show(x))
+			continue
 		case m&(rawPostgres|rawMySQL) != 0:
 			if raw++; raw <= 3 {
 				name, tool := "PostgreSQL", "pg_dump"
@@ -147,6 +165,12 @@ func (p *proposer) findApps() {
 			continue
 		}
 		p.kinds[kind] = append(p.kinds[kind], x)
+	}
+	if len(lost) > 0 {
+		p.say("WordPress's wp-content is in %s, but no wp-config.php next to it. The recipe wordpress needs both, so there is no drill. Is that file in the backup?", p.few(lost))
+	}
+	if len(archives) > 0 {
+		p.say("%s holds backups that Home Assistant made itself, as tar files. The recipe homeassistant needs the folder that holds configuration.yaml and .storage, so they are not tested. Back up that folder as well.", p.few(archives))
 	}
 	for kind, dirs := range p.kinds {
 		p.kinds[kind] = p.newestCopies(kind, dirs)
@@ -178,7 +202,8 @@ func (p *proposer) newestCopies(kind string, dirs []string) []string {
 	return slices.DeleteFunc(dirs, func(d string) bool { return last[pattern(d)] != d })
 }
 
-var titles = map[string]string{"vaultwarden": "Vaultwarden", "nextcloud": "Nextcloud", "immich": "Immich", "forgejo": "Forgejo", "paperless": "Paperless-ngx"}
+var titles = map[string]string{"vaultwarden": "Vaultwarden", "nextcloud": "Nextcloud", "immich": "Immich", "forge": "Forgejo or Gitea", "forgejo": "Forgejo", "gitea": "Gitea",
+	"paperless": "Paperless-ngx", "bookstack": "BookStack", "wordpress": "WordPress", "homeassistant": "Home Assistant"}
 
 func (p *proposer) newDrill(kind, recipe, x string) *Drill {
 	return &Drill{Name: kind, Recipe: recipe, Title: titles[kind] + " in " + p.show(x), Include: []string{x}}
@@ -338,38 +363,6 @@ func (p *proposer) immichDump(d *Drill, x, folder, ext string, newest source.Ent
 
 var immichVersion = regexp.MustCompile(`-(v\d+\.\d+\.\d+)-pg(\d+)[\d.]*\.sql(?:\.gz)?$`)
 
-func (p *proposer) forgejo(x string) {
-	d := p.newDrill("forgejo", "forgejo", x)
-	d.note(checkThis + "Gitea keeps its files in the same way, and this recipe is for Forgejo. If yours is Gitea, use the recipe files.")
-	if x == "" {
-		d.Include = []string{"git", "gitea"}
-	}
-	d.set("data", at(x), "")
-	p.version(d, "version", liveVersion)
-	p.add(d)
-}
-
-func (p *proposer) paperless(x string) {
-	d := p.newDrill("paperless", "paperless", x)
-	if x == "" {
-		d.Include = []string{"documents"}
-	}
-	dump := p.pickDump("paperless", x)
-	if !dump.picked && p.marked[parent(x)]&paperDB != 0 {
-		p.onlyFiles(d, x, "It seems to use SQLite ("+p.show(path.Join(parent(x), "data/db.sqlite3"))+"), for which there is no recipe yet, so this only looks at the documents.")
-		return
-	}
-	if dump.head != nil && dump.head.engine == "mysql" {
-		p.onlyFiles(d, x, "Its database is MariaDB or MySQL, for which there is no recipe yet, so this only looks at the documents.")
-		return
-	}
-	d.set("media", at(x), "")
-	p.useDump(d, dump)
-	p.version(d, "version", liveVersion)
-	p.postgresVersion(d, dump.head)
-	p.add(d)
-}
-
 // pgMajor is the newest major version that the dump asks for: psql has to know what pg_dump wrote.
 func pgMajor(h *header) int {
 	if h == nil || h.engine != "postgres" {
@@ -419,18 +412,35 @@ type choice struct {
 	dumps                []*dump // taken, or named as candidates
 }
 
-// pickDump finds the dump of the app in x. It takes one only for a reason it can state.
+// wanted says what is known of an app's dump.
+type wanted struct {
+	kind   string
+	apps   []string // whose tables it may hold; also words in the names of dumps
+	engine string   // "" when not known
+	prefix string   // of WordPress's tables; "" when not known
+	name   string   // of the database, from the app's settings
+}
+
 func (p *proposer) pickDump(app, x string) choice {
+	return p.pick(wanted{kind: app, apps: []string{app}}, x)
+}
+
+// pick finds the dump of the app in x. It takes one only for a reason it can state.
+func (p *proposer) pick(want wanted, x string) choice {
 	var sure, maybe []*dump
 	for _, d := range p.sorted() {
+		h := d.head
 		switch {
-		case d.head != nil && d.head.app == app:
-			sure = append(sure, d)
-		case d.head == nil && strings.Contains(strings.ToLower(d.newest.Path), app):
+		case h != nil && want.engine != "" && h.engine != want.engine:
+		case h != nil && slices.Contains(want.apps, h.app):
+			if want.prefix == "" || slices.Contains(h.prefixes, want.prefix) {
+				sure = append(sure, d)
+			}
+		case (h == nil || h.cut && h.app == "") && slices.ContainsFunc(want.apps, func(a string) bool { return strings.Contains(strings.ToLower(d.newest.Path), a) }):
 			maybe = append(maybe, d)
 		}
 	}
-	alone := len(p.kinds[app]) == 1
+	alone := len(p.kinds[want.kind]) == 1
 	take := func(d *dump, note string) choice {
 		w := p.place(d, false)
 		if w.clash != "" {
@@ -438,11 +448,24 @@ func (p *proposer) pickDump(app, x string) choice {
 		}
 		if d.head != nil && d.head.cluster {
 			note = checkThis + "made by pg_dumpall; this recipe wants a dump of one database, made by pg_dump"
+		} else if d.head != nil && d.head.database != "" && !slices.Contains(want.apps, d.head.database) {
+			note = checkThis + "it creates its database itself, by a name of its own, and this recipe wants a dump that does not: made without --databases or --create"
 		}
 		return choice{value: w.path(), note: note, include: w.include, picked: true, more: strings.TrimSpace(w.note + d.rarerNote()), head: d.head, newest: d.newest.ModTime, dumps: []*dump{d}}
 	}
 	if alone && len(sure) == 1 {
-		return take(sure[0], "holds "+titles[app]+"'s tables")
+		return take(sure[0], "holds "+titles[sure[0].head.app]+"'s tables")
+	}
+	if want.name != "" && !slices.ContainsFunc(p.kinds[want.kind], func(k string) bool { return k != x && p.configs[k].name == want.name }) {
+		var named []*dump
+		for _, d := range sure {
+			if d.head.name == want.name {
+				named = append(named, d)
+			}
+		}
+		if len(named) == 1 {
+			return take(named[0], "holds "+titles[named[0].head.app]+"'s tables, from the database that its settings name")
+		}
 	}
 	if home := parent(x); home != "" && len(sure) > 0 {
 		var near []*dump
@@ -452,7 +475,7 @@ func (p *proposer) pickDump(app, x string) choice {
 			}
 		}
 		if len(near) == 1 {
-			return take(near[0], checkThis+"one of several with "+titles[app]+"'s tables, picked because it is in "+p.show(home))
+			return take(near[0], checkThis+"one of several with "+titles[near[0].head.app]+"'s tables, picked because it is in "+p.show(home))
 		}
 	}
 	if alone && len(sure) == 0 && len(maybe) == 1 {
