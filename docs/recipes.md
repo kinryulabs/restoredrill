@@ -137,11 +137,12 @@ vars:
   version: 28.5.0
 ```
 
-Checks the same as `forgejo`, and also that every repository on disk is known to the database, and that Gitea lists the repositories for an administrator.
+Checks the same as `forgejo`, and also that `app.ini` has a line for `SECRET_KEY`, that every repository on disk is known to the database, and that Gitea lists the repositories for an administrator.
 
 - For the default SQLite database and the normal image only, not the rootless one, whose folders are laid out differently.
 - Stopping Gitea during the backup is safest. If you copy the folder while it runs, include `gitea.db-wal` or `gitea.db-journal` when there is one: changes are in there. For a backup made while people push, raise `max_branches_off` a little.
 - If the drill reports branches that disagree although nobody pushed, run "Sync missed branches from git data to databases" under *Site administration*. If it reports a repository that is not in the database, look for it there under "Unadopted Repositories", and adopt or delete it.
+- Without `SECRET_KEY`, nobody with a second factor can log in, and stored passwords of mirrors are lost. If you give it to Gitea in the environment and `app.ini` has no line for it, keep it safe yourself and set `secret_key_elsewhere` to `"yes"`. A line without a value is fine: that is how the image sets Gitea up without the web page.
 - `git fsck` reads every object. With many large repositories, raise `timeout` in the drill.
 - Not checked: avatars, the files and logs of Actions, and storage moved elsewhere in `app.ini`, such as S3. For attachments, LFS files or packages kept elsewhere the check fails.
 
@@ -193,9 +194,9 @@ vars:
 Checks that the dump loads, is recent and holds accounts and pages; that every image and attachment the database lists is on disk, and not cut off; and that BookStack starts and opens its newest page.
 
 - For the linuxserver.io image and BookStack 25.11 or newer. Make the dump with `mariadb-dump` or `mysqldump`, with `--single-transaction`.
-- With `STORAGE_TYPE` set to `local_secure` or `local_secure_restricted`, set `images` to `www/images`. For files kept in S3 the check fails.
+- With `STORAGE_TYPE` set to `local_secure` or `local_secure_restricted`, set `images` to `www/images`. The logo and icons are always looked for in `www/uploads/images`. For files kept in S3 the check fails.
 - BookStack does not store file sizes. A cut-off file is noticed if it is a JPEG, PNG or WebP image, a PDF, or a zip or office file. Smaller copies of images may be missing, as BookStack makes them again.
-- `used_within` looks at the last login or change. Raise it for a wiki that is rarely used.
+- `used_within` looks at the last login or change. Raise it for a wiki that is rarely used. BookStack stores these times without their time zone, so a result close to the limit is an error.
 - Keep `APP_KEY` too. It is often only in your compose file, and the drill cannot check it. Without it, people who log in with a second factor have to set that up again.
 
 ### wordpress
@@ -210,15 +211,18 @@ vars:
   table_prefix: wp_
 ```
 
-Checks that the dump loads, is recent and holds accounts and published pages; that every upload is on disk, with the other sizes of each image, and not cut off; that the theme and all active plugins are in the backup; and that the front page and the newest page open.
+Checks that the dump loads, is recent and holds accounts, an administrator and published pages; that every upload is on disk, with the other sizes of each image, and not cut off; that the dump and the uploads belong together; that the theme and all active plugins are in the backup; and that the front page and the newest page open.
 
 - `html` can be the whole folder, or only `wp-config.php`, `.htaccess` and `wp-content`. Program files that are missing come from the image.
 - `wp-config.php` is not edited. The drill defines its own database in a file that PHP runs first. It also deletes `object-cache.php` and `advanced-cache.php` from the throwaway copy: they need a cache server, or answer with saved pages.
-- The site is asked for under its own address, as if through a proxy. Nothing leaves the drill's network.
-- `used_within` looks at the last time WordPress checked for updates, which visits set off twice a day, and at the last post or comment.
+- The site is asked for under its own address, with `https` if that has it. A `.htaccess` that uses an Apache module the image does not know gives an error.
+- The two examples of a new site, "Hello world!" and "Sample Page", only count as pages once somebody has edited them.
+- `used_within` looks at the last time WordPress checked for updates, which visits set off twice a day, and at the last post or comment. With a cache server such as Redis it goes by WordPress's list of planned tasks.
+- If more than half of the images and documents in the uploads folder are not in the database, the drill fails, as the dump is then of another site. If other programs put files there, raise `max_unknown`.
+- If it reports a plugin whose files somebody deleted by hand on the live server, open the *Plugins* page there, which drops it from the list, or raise `max_plugins_missing`.
 - If the drill reports files that are also missing or broken on the live server, raise `max_missing` or `max_cut_off`.
 - Plugins that shrink images do not tell WordPress the new size. So a cut-off image or PDF is recognised by its missing end, and only other files by their size.
-- Not checked: the tables and files of single plugins, the other sites of a multisite network, and folders moved with `WP_CONTENT_DIR` or `UPLOADS`. If uploads are kept elsewhere, such as in S3, the check fails.
+- Not checked: the tables and files of single plugins, the other sites of a multisite network, and a `wp-content` moved with `WP_CONTENT_DIR`. If the option `upload_path`, as on some old sites, or the constant `UPLOADS` names another folder for uploads, set `uploads`. If uploads are kept elsewhere, such as in S3, the check fails.
 
 ### jellyfin
 
@@ -231,14 +235,14 @@ vars:
   media_path: /media             # where Jellyfin sees that folder
 ```
 
-Checks that the database is undamaged, has accounts and library items, and was in use shortly before the backup; that the libraries' settings and the pictures Jellyfin keeps are there; and that Jellyfin starts and shows its accounts and items. With `media`, also that every film, episode and song is there with the right size.
+Checks that the database is undamaged, has accounts and library items, and was in use shortly before the backup; that the libraries' settings, collections, playlists and the pictures Jellyfin keeps are there; and that Jellyfin starts and shows its accounts and items. With `media`, also that every film, episode and song is there with the right size.
 
 - For the official image and Jellyfin 10.11 or newer, which keeps everything in `jellyfin.db`. The linuxserver.io image lays out its folders differently.
 - Stopping Jellyfin during the backup is safest. If you copy the folder while it runs, include `jellyfin.db-wal`: the newest changes are in there. A few lost hours are not noticed.
 - **Without `media`, nothing is said about the films and songs themselves.** The database, with what everybody watched, does come back without them.
 - Jellyfin can fetch most pictures again. If you leave out `metadata` on purpose, raise `max_missing`.
 - `config/network.xml` is deleted from the throwaway copy, as the live server's address and certificate are of no use in a drill.
-- Films and songs are compared by size only, not opened.
+- Films and songs are compared by size only, not opened. Of a disc kept as a folder, with `VIDEO_TS` or `BDMV`, only the folder is looked for.
 - Not checked: plugins, subtitles and preview images for seeking.
 
 ### homeassistant
@@ -258,6 +262,7 @@ Checks that the history is undamaged and recent; that the files in `.storage` wi
 - Stopping Home Assistant during the backup is safest. If you copy the folder while it runs, include `home-assistant_v2.db-wal`: the newest history is in there. Without it, the drill only fails if more than `used_within` is lost.
 - The restored copy cannot reach your devices, so they show up as unavailable. That is expected and not a failure.
 - An automation counts as lost if it last worked according to the history, and is gone after the restore. If your history leaves out automations, this is not noticed.
+- A missing integration that is only set up in `configuration.yaml` is noticed if one of its entities still worked when the backup was made.
 - If it reports an integration that you deleted from `custom_components` long ago, remove its entry on the live server, or raise `max_missing`.
 - The live server's port, address and certificate, under `http`, are taken out of the throwaway copy.
 - Not checked: folders outside `/config`, such as `/media` and `/ssl`, and add-ons, which only exist in Home Assistant OS.
