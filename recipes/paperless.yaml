@@ -93,17 +93,32 @@ checks:
   - type: exec
     name: No document is damaged, by Paperless's own checksums
     service: paperless
+    show: true
     # This is document_sanity_checker, which itself reports success whatever it finds.
     command:
       - python3
       - /usr/src/paperless/src/manage.py
       - shell
+      - --no-imports
       - -c
       - |
         import sys
         try:
+            from documents.models import Document
             from documents.sanity_checker import check_sanity
-            bad = check_sanity().has_error
-        except Exception:
+            found = check_sanity()
+            for pk, messages in found.iter_messages():
+                bad = [m["message"].lower() for m in messages if m["level"] >= 40]  # 40 is an error
+                if not bad:
+                    continue
+                doc = Document.global_objects.filter(pk=pk).first()
+                name = "no name" if doc is None else str(doc.filename)
+                if doc and all("thumbnail" in m for m in bad):
+                    name = "thumbnail " + doc.thumbnail_path.name
+                elif doc and all("archive" in m for m in bad):
+                    name = "archive/" + str(doc.archive_filename)
+                print(f"document {pk}, {name}")
+        except Exception as e:
+            print("Paperless's own check could not run:", type(e).__name__)
             sys.exit(126)  # nothing was tested
-        sys.exit(1 if bad else 0)
+        sys.exit(1 if found.has_error else 0)
