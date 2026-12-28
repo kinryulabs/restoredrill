@@ -5,7 +5,6 @@ package e2e
 import (
 	"bytes"
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/hex"
 	"fmt"
 	"strings"
@@ -15,8 +14,15 @@ import (
 	"github.com/kinryulabs/undisaster/internal/model"
 )
 
-func TestGitea(t *testing.T) {
+func TestGitea(t *testing.T) { testGitea(t, release{}) }
+
+func TestGiteaOlder(t *testing.T) {
+	testGitea(t, release{map[string]string{"version": "1.22.6"}, []string{"healthy", "one-object-damaged"}})
+}
+
+func testGitea(t *testing.T, live release) {
 	l := newLab(t)
+	l.release = live
 	l.asRoot("mkdir -p gitea")
 	f := &forge{lab: l}
 	var app string
@@ -24,7 +30,7 @@ func TestGitea(t *testing.T) {
 		l.Helper()
 		app = l.start(name, append(append([]string{"--publish=127.0.0.1::3000", "--volume=" + l.live + "/gitea:/data",
 			"--env=GITEA__security__INSTALL_LOCK=true", "--env=GITEA__server__LFS_START_SERVER=true"}, more...),
-			"docker.io/gitea/gitea:"+recipeDefault(t, "gitea", "version"))...)
+			"docker.io/gitea/gitea:"+l.version("gitea", "version"))...)
 		f.url = l.address(app, "3000")
 		l.wait("gitea starts", func() error { _, err := request("GET", f.url+"/api/healthz", nil, nil); return err })
 	}
@@ -49,7 +55,10 @@ func TestGitea(t *testing.T) {
 	f.addRepo("Letters")
 	f.post("/user/repos", map[string]any{"name": "empty"})
 	f.post("/repos/Boss/Letters/branches", map[string]any{"new_branch_name": "feature/draft"})
-	f.post("/repos/Boss/Letters/wiki/new", map[string]any{"title": "Home", "content_base64": base64.StdEncoding.EncodeToString([]byte("Welcome"))})
+	// Gitea 1.22 makes the page, and then says that it does not find it.
+	_, _ = request("POST", strings.Replace(f.url, "://", "://Boss:"+fakePassword+"@", 1)+"/api/v1/repos/Boss/Letters/wiki/new",
+		map[string]string{"Content-Type": "application/json"}, strings.NewReader(`{"title": "Home", "content_base64": "V2VsY29tZQ=="}`))
+	git("git -C /data/git/repositories/boss/letters.wiki.git log -1 --all --format=%H | grep -q .")
 	f.post("/repos/Boss/Letters/issues", map[string]any{"title": "Write more"})
 	f.attach("Letters", 5000)
 	f.attach("Letters", 70000)
