@@ -24,7 +24,6 @@ type dump struct {
 	used      bool
 	wasLeft   bool     // too large to look into
 	rarer     []string // the same database's weekly and monthly dumps, which get no drill
-	rarerSeen bool     // whether what those hold was compared
 	older     int      // how many of it logrotate has numbered
 	perhaps   string   // a dump of which this may be the weekly or monthly one
 	reading   reading
@@ -87,6 +86,7 @@ type place struct {
 	include   string // what to restore: the file itself, or a folder when tomorrow's dump will have another name
 	note      string // which files a pattern finds
 	clash     string // set when every pattern also finds this file, which is something else
+	unclear   string // with clash: why there is none, and what it could be
 }
 
 func (w place) path() string { return path.Join(w.dir, w.name) }
@@ -149,7 +149,8 @@ func (s *Scan) place(d *dump, across bool) place {
 		w.note = checkThis + "nothing but a day or date in the names says which database they are of. Make sure that they are all of the same one. " + w.note
 	}
 	if d.unclear {
-		w.note = checkThis + "some names differ only by a number behind the date. It is taken for the time. If it stands for a database, write it out in dump, and make a drill for each. " + w.note
+		w.clash = "another database"
+		w.unclear = "the names differ by a number behind the date, which can be a time or a database: " + w.path() + " if it is the time; if not, a drill for each, with " + strings.Join(d.byNumber(), " and ")
 	}
 	return w
 }

@@ -81,6 +81,9 @@ func (s *Scan) Propose(roots []string, defaults Defaults) (drills []Drill, notes
 	for _, x := range p.kinds["homeassistant"] {
 		p.homeassistant(x)
 	}
+	for _, x := range p.kinds["jellyfin"] {
+		p.jellyfin(x)
+	}
 	p.databases()
 	p.splitSeries()
 	p.numbered()
@@ -156,6 +159,8 @@ func (p *proposer) findApps() {
 			kind = "bookstack"
 		case isHome(m):
 			kind = "homeassistant"
+		case isFilm(m):
+			kind = "jellyfin"
 		case m&pressContent != 0:
 			lost = append(lost, p.show(x))
 			continue
@@ -164,11 +169,13 @@ func (p *proposer) findApps() {
 			continue
 		case m&(rawPostgres|rawMySQL) != 0:
 			if raw++; raw <= 3 {
-				name, tool := "PostgreSQL", "pg_dump"
+				name, tool, own := "PostgreSQL", "pg_dump", ""
 				if m&rawMySQL != 0 {
 					name, tool = "MySQL or MariaDB", "mysqldump or mariadb-dump"
+				} else if p.defaults["postgres-data"] != nil {
+					own = " If this one is from pg_basebackup, pgBackRest, WAL-G or a stopped server, test it with the recipe postgres-data, with data: " + at(x) + "."
 				}
-				p.say("%s holds a %s server's own files. Copied while it runs, they may be useless. Back up a dump made by %s as well; that can be tested.", p.show(x), name, tool)
+				p.say("%s holds a %s server's own files. Copied while it runs, they may be useless. Back up a dump made by %s as well; that can be tested.%s", p.show(x), name, tool, own)
 			}
 			continue
 		default:
@@ -217,7 +224,7 @@ func (p *proposer) newestCopies(kind string, dirs []string) []string {
 }
 
 var titles = map[string]string{"vaultwarden": "Vaultwarden", "nextcloud": "Nextcloud", "immich": "Immich", "forge": "Forgejo or Gitea", "forgejo": "Forgejo", "gitea": "Gitea",
-	"paperless": "Paperless-ngx", "bookstack": "BookStack", "wordpress": "WordPress", "homeassistant": "Home Assistant"}
+	"paperless": "Paperless-ngx", "bookstack": "BookStack", "wordpress": "WordPress", "homeassistant": "Home Assistant", "jellyfin": "Jellyfin"}
 
 func (p *proposer) newDrill(kind, recipe, x string) *Drill {
 	return &Drill{Name: kind, Recipe: recipe, Title: titles[kind] + " in " + p.show(x), Include: []string{x}}
@@ -529,6 +536,9 @@ func (p *proposer) pick(want wanted, x string) choice {
 }
 
 func clashNote(w place) string {
+	if w.unclear != "" {
+		return w.unclear
+	}
 	return "a name or pattern for the dumps like " + w.path() + ", but one that does not find " + w.clash + " as well. Best give each database a folder of its own"
 }
 
@@ -642,8 +652,6 @@ func (p *proposer) dropRarer() {
 				kept = append(kept, d)
 				continue
 			}
-			seen := kept[i].holds() != nil && d.holds() != nil
-			kept[i].rarerSeen = seen && (kept[i].rarerSeen || len(kept[i].rarer) == 0)
 			kept[i].rarer = append(kept[i].rarer, rotations[rank(d)])
 			delete(p.dumps, d.key)
 		}
@@ -652,16 +660,14 @@ func (p *proposer) dropRarer() {
 
 // sameDatabase tells whether two dumps, whose paths differ only by date and a word like
 // daily, are of one database: they hold the same tables, but for one or a tenth of them, as
-// an app gets new ones. If one could not be read, the words must be names of folders, as
-// backup programs have them; daily_sales can be a name of its own.
+// an app gets new ones. unclear says that one could not be read.
 func sameDatabase(a, b *dump) (same, unclear bool) {
 	if a.head != nil && b.head != nil && (a.head.engine != b.head.engine || a.head.name != "" && b.head.name != "" && a.head.name != b.head.name) {
 		return false, false
 	}
 	x, y := a.holds(), b.holds()
 	if len(x) == 0 || len(y) == 0 {
-		inFolder := rotationFolder(a) && rotationFolder(b)
-		return inFolder, !inFolder
+		return false, true
 	}
 	in := map[string]bool{}
 	for _, t := range x {
@@ -684,10 +690,6 @@ func (d *dump) holds() []string {
 	return append(slices.Clone(d.head.tables), d.head.collections...)
 }
 
-func rotationFolder(d *dump) bool {
-	return slices.ContainsFunc(split(parent(d.key)), func(p string) bool { return slices.Contains(rotations, strings.ToLower(p)) })
-}
-
 func (d *dump) rarerNote() string {
 	which := ""
 	if d.older > 0 {
@@ -697,9 +699,6 @@ func (d *dump) rarerNote() string {
 		return which
 	}
 	which += " The " + strings.Join(slices.Compact(d.rarer), " and ") + " ones of the same database get no drill."
-	if !d.rarerSeen {
-		which += " That it is the same is told from the names only: not all could be looked into."
-	}
 	return which
 }
 

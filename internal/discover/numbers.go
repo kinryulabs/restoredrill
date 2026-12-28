@@ -127,7 +127,9 @@ func (s *Scan) untangle() {
 		names, unclear := d.numbersAreNames()
 		d.unclear = unclear
 		if !names {
-			d.samples = nil
+			if !unclear {
+				d.samples = nil
+			}
 			continue
 		}
 		s.readings[d.key] = asName
@@ -140,6 +142,21 @@ func (s *Scan) untangle() {
 		}
 	}
 	s.findSlots()
+}
+
+// byNumber lists patterns for the case that the number is a name.
+func (d *dump) byNumber() (out []string) {
+	const most = 3
+	for _, e := range d.samples {
+		one := *d
+		one.reading, one.newest = asName, e
+		if p := one.places()[0].path(); !slices.Contains(out, p) {
+			if out = append(out, p); len(out) > most {
+				return append(out[:most], "so on")
+			}
+		}
+	}
+	return out
 }
 
 // numbersAreNames looks at files of the same day. unclear says that both readings fit.

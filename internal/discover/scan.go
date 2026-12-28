@@ -53,6 +53,11 @@ const (
 	bookOwn      // www/framework/purifier or log/bookstack
 	bookOpen     // something in www/uploads/images
 	bookSecure   // something in www/images
+	filmConfig   // Jellyfin's config/system.xml
+	filmOwn      // its config/.jellyfin-config
+	filmDB       // data/jellyfin.db
+	filmOld      // data/library.db, before 10.11
+	filmOther    // system.xml, as other images have it
 )
 
 var folderMarks = map[string]marks{"data": hasData, "upload": hasUpload, "library": hasLibrary, "profile": hasProfile}
@@ -81,7 +86,10 @@ type Scan struct {
 
 	names      map[string][]string // of all files named like dumps, by folder
 	remembered int
-	namesLost  bool     // there were more
+	namesLost  bool                // there were more
+	media      map[string][]string // folders by the name of the film in them
+	mediaKept  int
+	mediaLost  bool
 	links      []string // the first maxLinks symbolic links
 
 	loose     map[string]*loose  // what lies directly in folders with a dump or an app, or on the way to one
@@ -106,7 +114,7 @@ type stat struct {
 func NewScan(at time.Time, absolute bool, roots []string) *Scan {
 	s := &Scan{at: at, absolute: absolute, marked: map[string]marks{}, dumps: map[string]*dump{},
 		immich: map[string]source.Entry{}, immichCount: map[string]int{}, configs: map[string]settings{}, sqlite: map[string]*database{}, stats: map[string]*stat{}, names: map[string][]string{},
-		loose: map[string]*loose{}, readings: map[string]reading{}}
+		loose: map[string]*loose{}, readings: map[string]reading{}, media: map[string][]string{}}
 	s.stats[""] = &stat{}
 	for _, r := range roots[:min(len(roots), maxStats)] {
 		s.stats[rel(r)] = &stat{}
@@ -190,6 +198,13 @@ func (s *Scan) Add(e source.Entry) {
 		if dumpName.MatchString(base) {
 			s.remember(e.Path, "")
 		}
+		if mediaName.MatchString(base) {
+			if s.mediaKept++; s.mediaKept > maxMedia {
+				s.mediaLost = true
+			} else {
+				s.media[base] = append(s.media[base], dir)
+			}
+		}
 		switch {
 		case base == "db.sqlite3":
 			s.mark(dir, vaultDB)
@@ -224,6 +239,18 @@ func (s *Scan) Add(e source.Entry) {
 			s.mark(parent(dir), pressProgram)
 		case base == ".env" && up == "www":
 			s.mark(parent(dir), bookEnv)
+		case base == "system.xml" && up == "config":
+			s.mark(parent(dir), filmConfig)
+			s.mark(dir, filmOther)
+		case base == "system.xml":
+			s.mark(dir, filmOther)
+		case base == ".jellyfin-config" && up == "config":
+			s.mark(parent(dir), filmOwn)
+		case base == "jellyfin.db" && up == "data":
+			s.mark(parent(dir), filmDB)
+			s.addSQLite(e)
+		case base == "library.db" && up == "data":
+			s.mark(parent(dir), filmOld)
 		case base == ".immich":
 			s.mark(parent(dir), immichMark)
 		case base == "pg_control" && up == "global":
@@ -418,6 +445,9 @@ func (s *Scan) claimed() []string {
 		if isPress(m) { // plugins put dumps elsewhere in wp-content
 			add("wp-admin", "wp-includes", "wp-content/plugins", "wp-content/themes")
 		}
+		if isFilm(m) {
+			add("data", "metadata", "plugins", "root")
+		}
 		if m&bookOwn != 0 && m&bookFiles != 0 {
 			add("www")
 		}
@@ -427,6 +457,8 @@ func (s *Scan) claimed() []string {
 }
 
 func isVault(m marks) bool { return m&vaultDB != 0 && m&vaultKey != 0 }
+
+func isFilm(m marks) bool { return m&filmDB != 0 || m&filmConfig != 0 && m&filmOwn != 0 }
 
 func isPress(m marks) bool { return m&pressConfig != 0 && m&pressContent != 0 }
 
@@ -490,8 +522,8 @@ func (s *Scan) Peek(each, total int64) []source.Entry {
 	databases := 0
 	for _, name := range slices.Sorted(maps.Keys(s.sqlite)) {
 		f, dir := s.sqlite[name].file, parent(name)
-		mine := path.Base(name) == "gitea.db" && s.marked[parent(dir)]&gitRepos != 0 || path.Base(name) == "db.sqlite3" && !isVault(s.marked[dir])
-		if !mine || below(dir, claimed) && path.Base(name) != "gitea.db" || !writable(name) || f.Size == 0 || f.Size > each || f.Size > total || databases >= 50 {
+		mine := path.Base(name) == "gitea.db" && s.marked[parent(dir)]&gitRepos != 0 || path.Base(name) == "db.sqlite3" && !isVault(s.marked[dir]) || path.Base(name) == "jellyfin.db"
+		if !mine || below(dir, claimed) && path.Base(name) == "db.sqlite3" || !writable(name) || f.Size == 0 || f.Size > each || f.Size > total || databases >= 50 {
 			continue
 		}
 		databases++

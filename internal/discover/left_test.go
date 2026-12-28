@@ -131,15 +131,15 @@ func TestOnlyRarerDumpsAreDropped(t *testing.T) {
 		drills int
 		says   string
 	}{
-		"others, in the name":       {"d/daily_sales-%s.sql", "d/monthly_sales-%s.sql", []string{"orders", "people"}, []string{"totals", "months"}, 2, ""},
-		"others, last":              {"d/last_orders-%s.sql", "d/weekly_orders-%s.sql", []string{"a"}, []string{"b"}, 2, ""},
-		"others, in folders":        {"daily/reports/%s.sql", "weekly/reports/%s.sql", []string{"a", "b"}, []string{"c", "d"}, 2, ""},
-		"half the same":             {"daily/x-%s.sql", "weekly/x-%s.sql", []string{"a", "b", "c", "d"}, []string{"c", "d", "e", "f"}, 2, ""},
-		"the same":                  {"d/daily_sales-%s.sql", "d/monthly_sales-%s.sql", many(), many(), 1, "The monthly ones of the same database"},
-		"a table more":              {"daily/x-%s.sql", "weekly/x-%s.sql", []string{"a", "b", "c"}, []string{"a", "b"}, 1, "The weekly ones"},
-		"a tenth more":              {"daily/x-%s.sql", "weekly/x-%s.sql", many("a", "b", "c"), many(), 1, "The weekly ones"},
-		"not read, clear by folder": {"daily/x-%s.sql", "weekly/x-%s.sql", nil, []string{"a"}, 1, "told from the names only"},
-		"not read, a name":          {"d/daily_sales-%s.sql", "d/weekly_sales-%s.sql", nil, nil, 2, "CHECK: it may be a weekly, monthly or similar copy of /d/daily_sales-2026-06-09.sql"},
+		"others, in the name":  {"d/daily_sales-%s.sql", "d/monthly_sales-%s.sql", []string{"orders", "people"}, []string{"totals", "months"}, 2, ""},
+		"others, last":         {"d/last_orders-%s.sql", "d/weekly_orders-%s.sql", []string{"a"}, []string{"b"}, 2, ""},
+		"others, in folders":   {"daily/reports/%s.sql", "weekly/reports/%s.sql", []string{"a", "b"}, []string{"c", "d"}, 2, ""},
+		"half the same":        {"daily/x-%s.sql", "weekly/x-%s.sql", []string{"a", "b", "c", "d"}, []string{"c", "d", "e", "f"}, 2, ""},
+		"the same":             {"d/daily_sales-%s.sql", "d/monthly_sales-%s.sql", many(), many(), 1, "The monthly ones of the same database"},
+		"a table more":         {"daily/x-%s.sql", "weekly/x-%s.sql", []string{"a", "b", "c"}, []string{"a", "b"}, 1, "The weekly ones"},
+		"a tenth more":         {"daily/x-%s.sql", "weekly/x-%s.sql", many("a", "b", "c"), many(), 1, "The weekly ones"},
+		"not read, in folders": {"daily/x-%s.sql", "weekly/x-%s.sql", nil, []string{"a"}, 2, "CHECK: it may be a weekly, monthly or similar copy of /daily/x-2026-06-09.sql"},
+		"not read, a name":     {"d/daily_sales-%s.sql", "d/weekly_sales-%s.sql", nil, nil, 2, "CHECK: it may be a weekly, monthly or similar copy of /d/daily_sales-2026-06-09.sql"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			at := now.AddDate(0, 0, -1)
@@ -172,7 +172,7 @@ func TestNumbersBehindDates(t *testing.T) {
 		return out
 	}
 	night := map[string]at{"1001": {2, 0}, "1002": {2, 1}}
-	const unclear = "CHECK: some names differ only by a number behind the date"
+	const unclear = "the names differ by a number behind the date, which can be a time or a database: "
 	for name, tc := range map[string]struct {
 		files []dumpFile
 		dumps string
@@ -182,8 +182,8 @@ func TestNumbersBehindDates(t *testing.T) {
 		"numbers behind a date": {series(3, "d/DATE_N.sql", night), "d/*_1001.sql d/*_1002.sql", ""},
 		"far apart":             {series(3, "d/db-DAY-N.sql", map[string]at{"1001": {2, 0}, "2259": {2, 1}}), "d/db-*-1001.sql d/db-*-2259.sql", ""},
 		"like hours":            {series(3, "d/db-DATE-N.sql", map[string]at{"01": {2, 0}, "02": {2, 0}, "12": {2, 1}}), "d/db-*-01.sql d/db-*-02.sql d/db-*-12.sql", ""},
-		"one day only":          {series(1, "d/db-DAY-N.sql", night), "d/db-*.sql", unclear},
-		"one second":            {series(1, "d/db-DAY-145406-N.sql", night), "d/db-*.sql", unclear},
+		"one day only":          {series(1, "d/db-DAY-N.sql", night), FillIn, unclear + "d/db-*.sql if it is the time; if not, a drill for each, with d/db-*-1001.sql and d/db-*-1002.sql"},
+		"one second":            {series(1, "d/db-DAY-145406-N.sql", night), FillIn, unclear},
 		"twice a day":           {series(3, "d/db-DATE_N.sql", map[string]at{"0200": {0, 4}, "1400": {12, 9}}), "d/db-*.sql", ""},
 		"every hour":            {series(3, "d/db-DATE-N.sql", every(60, "HH")), "d/db-*.sql", ""},
 		"every quarter":         {series(2, "d/db-DATE_N.sql", every(15, "HHMM")), "d/db-*.sql", ""},
@@ -195,7 +195,7 @@ func TestNumbersBehindDates(t *testing.T) {
 			if strings.Join(got, " ") != tc.dumps {
 				t.Errorf("%q, want %s", got, tc.dumps)
 			}
-			if strings.Contains(text, unclear) != (tc.says != "") {
+			if strings.Contains(text, unclear) != (tc.says != "") || !strings.Contains(text, tc.says) {
 				t.Errorf("unclear or not:\n%s", text)
 			}
 		})
@@ -206,7 +206,7 @@ func TestNumbersBehindDates(t *testing.T) {
 	for i := range copied {
 		copied[i].made = now
 	}
-	if got, text := drillsFor(t, copied); len(got) != 1 || !strings.Contains(text, unclear) {
+	if got, text := drillsFor(t, copied); len(got) != 1 || got[0] != FillIn || !strings.Contains(text, unclear) {
 		t.Errorf("%q\n%s", got, text)
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"path"
 	"regexp"
+	"slices"
 	"strings"
 
 	_ "modernc.org/sqlite"
@@ -160,6 +161,9 @@ type database struct {
 	read    bool   // there were tables to see
 	app     string // whose they are
 	version string // of the app
+
+	libraries []library // Jellyfin's
+	allMedia  bool      // and there is nothing outside them
 }
 
 // IsSQLite tells for a file that Peek named whether LookSQLite wants it.
@@ -196,6 +200,11 @@ func (s *Scan) LookSQLite(ctx context.Context, name, file string) {
 		return
 	}
 	d.read = len(tables) > 0
+	if slices.Contains(tables, "BaseItems") && slices.Contains(tables, "UserData") {
+		d.app = "jellyfin"
+		d.libraries, d.allMedia = jellyfinLibraries(ctx, db)
+		return
+	}
 	h := header{tables: tables}
 	h.recognise()
 	if d.app = h.app; d.app == "forgejo" {
