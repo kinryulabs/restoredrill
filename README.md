@@ -108,7 +108,7 @@ A backup less than half the size of the one that last passed is a `FAIL`. If you
 
 ## Safety
 
-- Backups are only read, unless a `command` you wrote does otherwise. restic runs with `--no-lock`, and only its `snapshots`, `stats` and `restore` commands are used.
+- Backups are only read, unless a `command` you wrote does otherwise. restic runs with `--no-lock`, and only its `snapshots`, `stats`, `restore` and `ls` commands are used.
 - The live app is never touched. Containers get the throwaway copy.
 - A restored app holds real passwords and may want to send mail or run jobs. Its network has no way out, and no ports are published. Images are downloaded beforehand.
 - The copy is deleted after every drill, also after a failure or Ctrl-C. After a power cut, the next run clears up, or `undisaster clean`. With podman, a restored app that was left behind also stops by itself.

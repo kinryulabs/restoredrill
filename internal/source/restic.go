@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path"
@@ -24,12 +25,21 @@ type restic struct {
 
 var snapshotID = regexp.MustCompile(`^[0-9a-f]{8,64}$`)
 
-// run is the only place restic is started.
+// run returns what restic prints.
 func (r *restic) run(ctx context.Context, sub string, args ...string) ([]byte, error) {
+	var out bytes.Buffer
+	if err := r.stream(ctx, &out, sub, args...); err != nil {
+		return nil, err
+	}
+	return out.Bytes(), nil
+}
+
+// stream is the only place restic is started.
+func (r *restic) stream(ctx context.Context, stdout io.Writer, sub string, args ...string) error {
 	switch sub {
-	case "snapshots", "stats", "restore":
+	case "snapshots", "stats", "restore", "ls":
 	default:
-		return nil, fmt.Errorf("restic %s is not allowed: only snapshots, stats and restore are", sub)
+		return fmt.Errorf("restic %s is not allowed: only snapshots, stats, restore and ls are", sub)
 	}
 	bin := os.Getenv("RESTIC_BINARY")
 	if bin == "" {
@@ -37,21 +47,21 @@ func (r *restic) run(ctx context.Context, sub string, args ...string) ([]byte, e
 	}
 	bin, err := exec.LookPath(bin)
 	if err != nil {
-		return nil, errors.New("restic is not installed, or not where it can be found. Install it, or set RESTIC_BINARY to its full path")
+		return errors.New("restic is not installed, or not where it can be found. Install it, or set RESTIC_BINARY to its full path")
 	}
 	if r.spec.PasswordCommand != "" {
 		// restic runs it.
 	} else if pw, err := os.ReadFile(r.spec.PasswordFile); err != nil {
 		if errors.Is(err, os.ErrPermission) {
-			return nil, fmt.Errorf("cannot read password_file: %w. Run undisaster as a user who may read the password and the repository", err)
+			return fmt.Errorf("cannot read password_file: %w. Run undisaster as a user who may read the password and the repository", err)
 		}
-		return nil, fmt.Errorf("cannot read password_file: %w", err)
+		return fmt.Errorf("cannot read password_file: %w", err)
 	} else if len(bytes.TrimSpace(pw)) == 0 {
-		return nil, fmt.Errorf("password_file %s is empty", r.spec.PasswordFile)
+		return fmt.Errorf("password_file %s is empty", r.spec.PasswordFile)
 	}
 	env, err := r.environ()
 	if err != nil {
-		return nil, err
+		return err
 	}
 
 	// --no-cache: a local cache could hide that the repository itself has lost data.
@@ -63,14 +73,14 @@ func (r *restic) run(ctx context.Context, sub string, args ...string) ([]byte, e
 	}
 	argv = append(argv, args...)
 	before := r.indexFiles()
-	out, stderr, err := runTool(ctx, "", env, bin, argv...)
+	stderr, err := streamTool(ctx, "", env, stdout, bin, argv...)
 	if ctx.Err() != nil {
-		return nil, ctx.Err()
+		return ctx.Err()
 	}
 	if err != nil {
-		return nil, explainRestic(err, redact(stderr, env), before != "" && before == r.indexFiles())
+		return explainRestic(err, redact(stderr, env), before != "" && before == r.indexFiles())
 	}
-	return out, nil
+	return nil
 }
 
 // indexFiles names a local repository's index files. A prune replaces them before it
