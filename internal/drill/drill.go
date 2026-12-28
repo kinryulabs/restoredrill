@@ -164,16 +164,17 @@ type outcome struct {
 	status model.Status
 	claim  string
 	detail string
+	cause  error // what a source said, if it was one
 }
 
 func (o *outcome) Error() string { return o.detail }
 
 func failed(claim, format string, a ...any) error {
-	return &outcome{model.Fail, claim, fmt.Sprintf(format, a...)}
+	return &outcome{status: model.Fail, claim: claim, detail: fmt.Sprintf(format, a...)}
 }
 
 func unproven(claim, format string, a ...any) error {
-	return &outcome{model.Error, claim, fmt.Sprintf(format, a...)}
+	return &outcome{status: model.Error, claim: claim, detail: fmt.Sprintf(format, a...)}
 }
 
 // sourceError blames the backup only when the source knows the backup is at fault,
@@ -182,7 +183,7 @@ func sourceError(claim, prefix string, err error) error {
 	if source.BackupAtFault(err) {
 		return failed(claim, "%s%v", prefix, err)
 	}
-	return unproven(claim, "%s%v", prefix, err)
+	return &outcome{status: model.Error, claim: claim, detail: prefix + err.Error(), cause: err}
 }
 
 // Run carries out the drill. It always returns a Result and always cleans up.
@@ -219,13 +220,17 @@ func (r *Runner) Run(parent context.Context, d model.Drill) (res model.Result) {
 	if err := r.run(ctx, d, runDir, &res); err != nil {
 		var o *outcome
 		if !errors.As(err, &o) {
-			o = &outcome{model.Error, "The drill ran", err.Error()}
+			o = &outcome{status: model.Error, claim: "The drill ran", detail: err.Error()}
 		}
+		var slow *source.Stopped
+		complained := errors.As(o.cause, &slow) && slow.Complaint != ""
 		// Running out of time or being stopped says nothing about the backup.
 		if ctx.Err() != nil {
-			o = &outcome{model.Error, o.claim, "The drill was stopped before it finished."}
+			o = &outcome{status: model.Error, claim: o.claim, detail: "The drill was stopped before it finished."}
 			if errors.Is(context.Cause(ctx), disk.ErrFull) {
 				o.detail = "The disk was filling up, so the drill was stopped before it could harm anything else. " + context.Cause(ctx).Error()
+			} else if errors.Is(ctx.Err(), context.DeadlineExceeded) && complained {
+				o.detail = fmt.Sprintf("The drill took longer than its limit of %s. restic said: %s", d.Timeout.Or(time.Hour), slow.Complaint)
 			} else if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 				o.detail = fmt.Sprintf("The drill took longer than its limit of %s. Raise timeout in this drill, or list just the folders the recipe needs under include in the source.", d.Timeout.Or(time.Hour))
 			}

@@ -23,6 +23,24 @@ type restic struct {
 	spec model.SourceSpec
 }
 
+var answerWithin = 5 * time.Minute // a variable for tests
+
+// Stopped is the error when a restic that was still busy had to end. It keeps what restic
+// complained about until then.
+type Stopped struct {
+	error
+	Complaint string
+}
+
+func (s *Stopped) Unwrap() error { return s.error }
+
+func (s *Stopped) said() string {
+	if s.Complaint == "" {
+		return ""
+	}
+	return ". restic said: " + s.Complaint
+}
+
 var snapshotID = regexp.MustCompile(`^[0-9a-f]{8,64}$`)
 
 // run returns what restic prints.
@@ -75,7 +93,7 @@ func (r *restic) stream(ctx context.Context, stdout io.Writer, sub string, args 
 	before := r.indexFiles()
 	stderr, err := streamTool(ctx, "", env, stdout, bin, argv...)
 	if ctx.Err() != nil {
-		return ctx.Err()
+		return &Stopped{ctx.Err(), shorten(redact(stderr, env))}
 	}
 	if err != nil {
 		return explainRestic(err, redact(stderr, env), before != "" && before == r.indexFiles())
@@ -238,7 +256,14 @@ func (r *restic) Latest(ctx context.Context) (model.Snapshot, error) {
 		args = append(args, "--path="+r.spec.Path)
 		filters = append(filters, "path "+r.spec.Path)
 	}
-	out, err := r.run(ctx, "snapshots", args...)
+	// restic tries a storage that refuses it again and again, for a quarter of an hour.
+	sctx, cancel := context.WithTimeout(ctx, answerWithin)
+	defer cancel()
+	out, err := r.run(sctx, "snapshots", args...)
+	var stopped *Stopped
+	if ctx.Err() == nil && errors.As(err, &stopped) {
+		return model.Snapshot{}, fmt.Errorf("the repository gave no answer within %s%s", answerWithin, stopped.said())
+	}
 	if err != nil {
 		return model.Snapshot{}, err
 	}
