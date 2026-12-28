@@ -75,6 +75,9 @@ func TestPaperless(t *testing.T) {
 	dump("good.custom", "--format=custom livepaper")
 	l.sh("", "podman", "exec", db, "createdb", "--username=liveuser", "nothing")
 	dump("empty-database.sql", "nothing")
+	// This one also holds the live server's own users and their passwords.
+	query("CREATE ROLE postgres SUPERUSER LOGIN PASSWORD '" + fakePassword + "'")
+	l.sh("", "sh", "-ec", `podman exec "$1" pg_dumpall --username=liveuser > dumps/all.sql`, "sh", db)
 	l.stop(app)
 	l.stop(redis)
 	query(`UPDATE documents_document SET modified = now() - interval '60 days';
@@ -110,6 +113,8 @@ func TestPaperless(t *testing.T) {
 	}
 	run("healthy", "healthy", model.Pass, "good.sql", "All 4 files")
 	run("healthy-custom-format", "healthy", model.Pass, "good.custom", "All 4 files")
+	l.drill(drill{name: "healthy-all-databases", tag: "healthy", recipe: "paperless", want: model.Pass, vars: map[string]string{
+		"media": "paperless/media", "dump": "dumps/all.sql", "database": "livepaper", "min_documents": "2"}})
 	run("healthy-version-2", "healthy", model.Pass, "version-2.sql")
 	run("one-document-damaged-version-2", "one-document-damaged", model.Fail, "version-2.sql", "No document is damaged", "document 1, ", "Letter to gran")
 	run("documents-left-out", "documents-left-out", model.Fail, "good.sql", "Every document", "is not in the backup")

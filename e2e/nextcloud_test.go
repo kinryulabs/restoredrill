@@ -77,6 +77,9 @@ func TestNextcloud(t *testing.T) {
 		l.Helper()
 		l.sh(text, "podman", "exec", "--interactive", db, "psql", "--quiet", "--set=ON_ERROR_STOP=1", "--username=liveuser", "--dbname=livecloud")
 	}
+	// This one also holds the live server's own users and their passwords.
+	sql("CREATE ROLE postgres SUPERUSER LOGIN PASSWORD '" + fakePassword + "'")
+	l.sh("", "sh", "-ec", `podman exec "$1" pg_dumpall --username=liveuser > nextcloud/all.sql`, "sh", db)
 	// What the LDAP app notes when the LDAP server names a user's folder.
 	sql("INSERT INTO oc_preferences (userid, appid, configkey, configvalue) VALUES ('someone', 'user_ldap', 'homePath', '/var/www/html/data/people/jdoe')")
 	dump("ldap.sql", "livecloud")
@@ -131,6 +134,8 @@ func TestNextcloud(t *testing.T) {
 	sample("one-file-lost", model.Fail, "missing", "someone/files/photo.jpg")
 	sample("one-file-cut-off", model.Fail, "wrong size", "someone/files/photo.jpg")
 	run("healthy-without-program-files", "small", model.Pass, "dump.sql")
+	l.drill(drill{name: "healthy-all-databases", tag: "small", recipe: "nextcloud", want: model.Pass, vars: map[string]string{
+		"html": "nextcloud/html", "data": "nextcloud/html/data", "dump": "nextcloud/all.sql", "database": "livecloud", "min_users": "2", "min_files": "3"}})
 	run("healthy-ldap", "ldap", model.Pass, "ldap.sql")
 	run("ldap-folder-lost", "small", model.Fail, "ldap.sql", "Every file the users stored", "people/jdoe/files/")
 	run("app-left-out", "app-left-out", model.Fail, "dump.sql", "switched on is there", "user_oidc is missing")

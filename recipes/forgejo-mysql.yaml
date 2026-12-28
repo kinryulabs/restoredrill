@@ -3,6 +3,7 @@ description: Forgejo with MariaDB or MySQL. Proves that the server starts, and t
 vars:
   data: {help: "Forgejo's data folder inside the backup; the one mounted at /data, which holds git and gitea", required: true}
   dump: {help: "the database dump inside the backup, made by mariadb-dump or mysqldump; with * the newest match is used", required: true}
+  database: {help: "name of the live database; only matters for a dump of several databases, made by mariadb-dump or mysqldump with --databases or --all-databases", default: forgejo}
   version: {help: "Forgejo version; must match the live server, never older", default: "17.0.5"}
   image: {help: "database image to load into; the same product and major version as the live server, never older", default: "docker.io/library/mariadb:11.8.10"}
   min_users: {help: "fewest user accounts you would expect", default: "1"}
@@ -17,7 +18,7 @@ services:
     image: "${image}"
     env: # MariaDB's image understands these names too
       MYSQL_ROOT_PASSWORD: undisaster
-      MYSQL_DATABASE: forgejo
+      MYSQL_DATABASE: "${database}"
     ready:
       # Over TCP: the image's first-start server, which goes away again, has only a socket.
       exec:
@@ -29,7 +30,7 @@ services:
       engine: mysql
       dump: "${dump}"
       newest: "${dump_age}"
-      database: forgejo
+      database: "${database}"
       user: root
       password: undisaster
   # Forgejo's image cannot ask the database. This makes lists for the check of the branches.
@@ -47,7 +48,7 @@ services:
         - -c
         - |
           c=mariadb; command -v $c >/dev/null 2>&1 || c=mysql
-          ask() { $c --default-character-set=utf8mb4 --batch --skip-column-names --raw --host=database --user=root forgejo -e "$1"; }
+          ask() { $c --default-character-set=utf8mb4 --batch --skip-column-names --raw --host=database --user=root "${database}" -e "$1"; }
           ask "SELECT concat(lower(owner_name), '/', lower_name) FROM repository" > /tmp/repos &&
             ask "SELECT concat(lower(r.owner_name), '/', r.lower_name, ' ', b.commit_id, ' heads ', b.name)
              FROM branch b JOIN repository r ON r.id = b.repo_id
@@ -83,7 +84,7 @@ services:
       FORGEJO__server__HTTP_PORT: "3000"
       FORGEJO__database__DB_TYPE: mysql
       FORGEJO__database__HOST: database:3306
-      FORGEJO__database__NAME: forgejo
+      FORGEJO__database__NAME: "${database}"
       FORGEJO__database__USER: root
       FORGEJO__database__PASSWD: undisaster
       FORGEJO__database__SSL_MODE: disable

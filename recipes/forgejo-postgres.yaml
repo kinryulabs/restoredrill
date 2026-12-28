@@ -3,6 +3,7 @@ description: Forgejo with PostgreSQL. Proves that the server starts, and that it
 vars:
   data: {help: "Forgejo's data folder inside the backup; the one mounted at /data, which holds git and gitea", required: true}
   dump: {help: "the database dump inside the backup, made by pg_dump; with * the newest match is used", required: true}
+  database: {help: "name of the live database; only matters for a dump of several databases, made by pg_dumpall", default: forgejo}
   version: {help: "Forgejo version; must match the live server, never older", default: "17.0.5"}
   postgres: {help: "PostgreSQL version; its first number must match the live server, never lower", default: "18.7"}
   min_users: {help: "fewest user accounts you would expect", default: "1"}
@@ -17,8 +18,9 @@ services:
     image: "docker.io/library/postgres:${postgres}"
     env:
       POSTGRES_PASSWORD: undisaster
+      POSTGRES_HOST_AUTH_METHOD: trust # a dump by pg_dumpall brings the live passwords along
       POSTGRES_INITDB_ARGS: "-N" # do not wait for the disk: this copy is deleted soon
-      POSTGRES_DB: forgejo
+      POSTGRES_DB: "${database}"
     ready:
       # Over TCP: the image's first-start server, which goes away again, has only a socket.
       exec: [pg_isready, --host=127.0.0.1, --username=postgres]
@@ -27,16 +29,16 @@ services:
       engine: postgres
       dump: "${dump}"
       newest: "${dump_age}"
-      database: forgejo
+      database: "${database}"
       user: postgres
     setup:
       # The tables may be in a schema of their own, which app.ini names.
       - - sh
         - -c
         - |
-          ask() { psql -X -q -A -t -U postgres -d forgejo -c "$1"; }
+          ask() { psql -X -q -A -t -U postgres -d "${database}" -c "$1"; }
           schema=$(ask "SELECT quote_ident(schemaname) FROM pg_tables WHERE tablename = 'repository' ORDER BY schemaname <> 'public' LIMIT 1")
-          [ -z "$schema" ] || [ "$schema" = public ] || ask "ALTER DATABASE forgejo SET search_path = $schema, public"
+          [ -z "$schema" ] || [ "$schema" = public ] || ask "ALTER DATABASE \"${database}\" SET search_path = $schema, public"
   # Forgejo's image cannot ask PostgreSQL. This makes lists for the check of the branches.
   - name: branches
     image: "docker.io/library/postgres:${postgres}"
@@ -52,7 +54,7 @@ services:
       - - sh
         - -c
         - |
-          ask() { psql -X -q -A -t -F ' ' -v ON_ERROR_STOP=1 -h database -U postgres -d forgejo -c "$1"; }
+          ask() { psql -X -q -A -t -F ' ' -v ON_ERROR_STOP=1 -h database -U postgres -d "${database}" -c "$1"; }
           ask "SELECT lower(owner_name) || '/' || lower_name FROM repository" > /tmp/repos &&
             ask "SELECT lower(r.owner_name) || '/' || r.lower_name, b.commit_id, 'heads', b.name
              FROM branch b JOIN repository r ON r.id = b.repo_id
@@ -88,7 +90,7 @@ services:
       FORGEJO__server__HTTP_PORT: "3000"
       FORGEJO__database__DB_TYPE: postgres
       FORGEJO__database__HOST: database:5432
-      FORGEJO__database__NAME: forgejo
+      FORGEJO__database__NAME: "${database}"
       FORGEJO__database__USER: postgres
       FORGEJO__database__PASSWD: undisaster
       FORGEJO__database__SSL_MODE: disable

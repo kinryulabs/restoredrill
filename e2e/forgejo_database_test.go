@@ -73,6 +73,13 @@ func testForgejoDatabase(t *testing.T, recipe, image string, env []string, kind,
 	f.commit("Letters", "gran.txt", strings.Repeat("Dear gran\n", 500))
 	dump("good.sql", "liveforge")
 	l.must(sql("CREATE DATABASE nothing"))
+	// This one also holds the live server's own users and their passwords.
+	all := strings.Replace(dumper, "$d ", "$d --all-databases ", 1)
+	if kind == "postgres" {
+		l.must(sql("CREATE ROLE postgres SUPERUSER LOGIN PASSWORD '" + fakePassword + "'"))
+		all = "pg_dumpall --username=liveuser"
+	}
+	l.sh("", "sh", "-ec", `podman exec "$1" sh -ec "$2" > dumps/all.sql`, "sh", db, all)
 	dump("empty-database.sql", "nothing")
 	l.stop(app)
 	const old = " = 1600000000"
@@ -123,6 +130,9 @@ func testForgejoDatabase(t *testing.T, recipe, image string, env []string, kind,
 		l.drill(drill{name: name, tag: tag, recipe: recipe, want: want, says: says, vars: vars(dump, "2")})
 	}
 	run("healthy", "healthy", model.Pass, "good.sql", "All 4 files")
+	everything := vars("all.sql", "2")
+	everything["database"] = "liveforge"
+	l.drill(drill{name: "healthy-all-databases", tag: "healthy", recipe: recipe, want: model.Pass, vars: everything})
 	run("dump-older-than-repositories", "healthy", model.Fail, "older.sql", "the latest commit of every branch", "boss/letters branch main")
 	// With the lowest expectations, only the repositories give it away.
 	l.drill(drill{name: "dump-from-before-a-repository", tag: "healthy", recipe: recipe, want: model.Fail, vars: vars("only-a-repository.sql", "1"),

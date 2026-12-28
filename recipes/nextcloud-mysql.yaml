@@ -4,6 +4,7 @@ vars:
   html: {help: "Nextcloud's own folder inside the backup; the one that holds config/config.php", required: true}
   data: {help: "the folder with the users' files inside the backup; often the folder above plus /data", required: true}
   dump: {help: "the database dump inside the backup, made by mariadb-dump or mysqldump; with * the newest match is used", required: true}
+  database: {help: "name of the live database; only matters for a dump of several databases, made by mariadb-dump or mysqldump with --databases or --all-databases", default: nextcloud}
   version: {help: "Nextcloud version; must match the live server exactly", default: "34.0.7"}
   image: {help: "database image to load into; the same product and major version as the live server, never older", default: "docker.io/library/mariadb:11.8.10"}
   table_prefix: {help: "dbtableprefix in config.php", default: oc_}
@@ -21,7 +22,7 @@ services:
     image: "${image}"
     env: # MariaDB's image understands these names too
       MYSQL_ROOT_PASSWORD: undisaster
-      MYSQL_DATABASE: nextcloud
+      MYSQL_DATABASE: "${database}"
     ready:
       # Over TCP: the image's first-start server, which goes away again, has only a socket.
       exec:
@@ -33,7 +34,7 @@ services:
       engine: mysql
       dump: "${dump}"
       newest: "${dump_age}"
-      database: nextcloud
+      database: "${database}"
       user: root
       password: undisaster
   - name: nextcloud
@@ -54,7 +55,7 @@ services:
         $CONFIG = [
           'dbhost' => 'database',
           'dbport' => '',
-          'dbname' => 'nextcloud',
+          'dbname' => '${database}',
           'dbuser' => 'root',
           'dbpassword' => 'undisaster',
           'dbdriveroptions' => false, # certificates; an empty list would not replace the live one

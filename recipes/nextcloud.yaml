@@ -4,6 +4,7 @@ vars:
   html: {help: "Nextcloud's own folder inside the backup; the one that holds config/config.php", required: true}
   data: {help: "the folder with the users' files inside the backup; often the folder above plus /data", required: true}
   dump: {help: "the database dump inside the backup, made by pg_dump; with * the newest match is used", required: true}
+  database: {help: "name of the live database; only matters for a dump of several databases, made by pg_dumpall", default: nextcloud}
   version: {help: "Nextcloud version; must match the live server exactly", default: "34.0.7"}
   postgres: {help: "PostgreSQL version; its first number must match the live server, never lower", default: "17.12"}
   table_prefix: {help: "dbtableprefix in config.php", default: oc_}
@@ -21,8 +22,9 @@ services:
     image: "docker.io/library/postgres:${postgres}"
     env:
       POSTGRES_PASSWORD: undisaster
+      POSTGRES_HOST_AUTH_METHOD: trust # a dump by pg_dumpall brings the live passwords along
       POSTGRES_INITDB_ARGS: "-N" # do not wait for the disk: this copy is deleted soon
-      POSTGRES_DB: nextcloud
+      POSTGRES_DB: "${database}"
     ready:
       # Over TCP: the image's first-start server, which goes away again, has only a socket.
       exec: [pg_isready, --host=127.0.0.1, --username=postgres]
@@ -31,7 +33,7 @@ services:
       engine: postgres
       dump: "${dump}"
       newest: "${dump_age}"
-      database: nextcloud
+      database: "${database}"
       user: postgres
   - name: nextcloud
     image: "docker.io/library/nextcloud:${version}-apache"
@@ -51,7 +53,7 @@ services:
         $CONFIG = [
           'dbhost' => 'database',
           'dbport' => '',
-          'dbname' => 'nextcloud',
+          'dbname' => '${database}',
           'dbuser' => 'postgres',
           'dbpassword' => 'undisaster',
           'dbreplica' => false, # an empty list would not replace the live one
