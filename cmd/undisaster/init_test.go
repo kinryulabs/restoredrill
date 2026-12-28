@@ -1,6 +1,9 @@
 package main
 
 import (
+	"context"
+	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -207,6 +210,101 @@ func (s *sandbox) tree(name string) (out []string) {
 		return nil
 	})
 	return out
+}
+
+func readOnly(t *testing.T, dir string) {
+	t.Helper()
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(dir, 0o700) })
+}
+
+const smallDump = "-- PostgreSQL database dump\n-- Dumped from database version 16.4\nCREATE TABLE public.orders (\n"
+
+func TestInitDeletesReadOnlyCopy(t *testing.T) {
+	s := newSandbox(t)
+	s.write("srv/dumps/shop.sql", smallDump)
+	readOnly(t, filepath.Join(s.dir, "srv/dumps"))
+	s.backup(time.Hour, "srv")
+	if code, out := s.init(); code != 0 || !strings.Contains(out, "shop") {
+		t.Fatalf("exit %d: %s", code, out)
+	}
+	if got := s.load()["shop"].Vars["image"]; got != "docker.io/library/postgres:16" { // so it was restored
+		t.Errorf("image %q", got)
+	}
+	if left := s.tree("tmp"); len(left) > 0 {
+		t.Errorf("left behind: %v", left)
+	}
+}
+
+func TestInitStoppedHalfway(t *testing.T) {
+	s := newSandbox(t)
+	s.write("srv/dumps/shop.sql", smallDump)
+	s.backup(time.Hour, "srv")
+	// A restore that has written something and goes on for long.
+	s.write("slow", `#!/bin/sh
+if [ "$1" != restore ]; then exec "$REAL_RESTIC" "$@"; fi
+for a; do case "$a" in --target=*) target=${a#--target=};; esac; done
+mkdir -p "$target/srv/dumps"; echo secret > "$target/srv/dumps/shop.sql"; chmod 500 "$target/srv/dumps"
+touch "$STARTED"; sleep 60
+`)
+	if err := os.Chmod(filepath.Join(s.dir, "slow"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	started := filepath.Join(s.dir, "started")
+	t.Setenv("REAL_RESTIC", s.bin)
+	t.Setenv("STARTED", started)
+	t.Setenv("RESTIC_BINARY", filepath.Join(s.dir, "slow"))
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	go func() { // what main does on Ctrl-C
+		for ctx.Err() == nil {
+			if _, err := os.Stat(started); err == nil {
+				cancel()
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}()
+	code, err := dispatch(ctx, []string{"init", "-c", s.conf, "--repo", filepath.Join(s.dir, "repo"), "--password-file", filepath.Join(s.dir, "pw")}, io.Discard, io.Discard)
+	if code != 2 || !errors.Is(err, context.Canceled) {
+		t.Errorf("exit %d, %v", code, err)
+	}
+	if _, err := os.Stat(started); err != nil {
+		t.Error("the restore never started")
+	}
+	if left := s.tree("tmp"); len(left) > 0 {
+		t.Errorf("left behind: %v", left)
+	}
+	if _, err := os.Stat(s.conf); err == nil {
+		t.Error("a config was written all the same")
+	}
+}
+
+func TestRemoveCopyDoesNotFollowLinks(t *testing.T) {
+	dir := t.TempDir()
+	outside, tmp := filepath.Join(dir, "outside"), filepath.Join(dir, "copy")
+	for _, d := range []string{outside, filepath.Join(tmp, "a")} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(outside, filepath.Join(tmp, "a/link")); err != nil {
+		t.Fatal(err)
+	}
+	readOnly(t, outside)
+	if err := os.Chmod(filepath.Join(tmp, "a"), 0o500); err != nil {
+		t.Fatal(err)
+	}
+	if err := removeCopy(tmp); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(tmp); err == nil {
+		t.Error("still there")
+	}
+	if info, err := os.Stat(outside); err != nil || info.Mode().Perm() != 0o500 {
+		t.Errorf("a link was followed: %v, %v", info, err)
+	}
 }
 
 func TestInitFolder(t *testing.T) {

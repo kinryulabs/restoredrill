@@ -430,7 +430,11 @@ func (l *looker) peek(scan *discover.Scan, snap model.Snapshot) error {
 		if err != nil {
 			return err
 		}
-		defer os.RemoveAll(tmp)
+		defer func() {
+			if err := removeCopy(tmp); err != nil {
+				l.say("undisaster: could not delete restored dumps, so delete %s yourself: %v", tmp, err)
+			}
+		}()
 		root = filepath.Join(tmp, "files")
 		var size int64
 		spec := l.spec
@@ -470,6 +474,18 @@ func (l *looker) peek(scan *discover.Scan, snap model.Snapshot) error {
 		in.Close()
 	}
 	return nil
+}
+
+// removeCopy deletes a restored folder, also when folders in it are read-only. It does not
+// follow links.
+func removeCopy(dir string) error {
+	_ = filepath.WalkDir(dir, func(p string, d os.DirEntry, _ error) error {
+		if d != nil && d.IsDir() {
+			_ = os.Chmod(p, 0o700)
+		}
+		return nil
+	})
+	return os.RemoveAll(dir)
 }
 
 // nextSteps says what was found and what to do now.
