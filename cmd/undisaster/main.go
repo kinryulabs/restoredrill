@@ -326,15 +326,24 @@ func notifyTest(ctx context.Context, cfg *model.Config, out io.Writer) (int, err
 	return 0, nil
 }
 
-// backupIsStale looks at the newest backup of a drill that is not due. A backup job
+// newestBackup looks at the newest backup of a drill that is not due. A backup job
 // that stops right after a pass would otherwise go unnoticed until the next drill.
-func backupIsStale(ctx context.Context, d model.Drill) bool {
+// Pass means that it is recent, and Error that it could not be looked up.
+func newestBackup(ctx context.Context, d model.Drill) model.Status {
 	src, err := source.New(d.Source)
 	if err != nil {
-		return true
+		return model.Error
 	}
 	snap, err := src.Latest(ctx)
-	return err != nil || time.Since(snap.Time) > d.MaxAge.D()
+	switch {
+	case errors.Is(err, source.ErrNoSnapshot):
+		return model.Fail
+	case err != nil:
+		return model.Error
+	case time.Since(snap.Time) > d.MaxAge.D():
+		return model.Fail
+	}
+	return model.Pass
 }
 
 func run(ctx context.Context, cfg *model.Config, o options, names []string, stdout, stderr io.Writer) (int, error) {
@@ -360,14 +369,14 @@ func run(ctx context.Context, cfg *model.Config, o options, names []string, stdo
 	stateOf := func(d model.Drill) report.State {
 		return states[slices.IndexFunc(states, func(s report.State) bool { return s.Drill.Name == d.Name })]
 	}
-	stale := map[string]bool{}
+	newest := map[string]model.Status{}
 	if o.due {
 		drills = slices.DeleteFunc(slices.Clone(drills), func(d model.Drill) bool {
 			if isDue(stateOf(d), time.Now()) {
 				return false
 			}
-			stale[d.Name] = backupIsStale(ctx, d)
-			return !stale[d.Name]
+			newest[d.Name] = newestBackup(ctx, d)
+			return newest[d.Name] == model.Pass
 		})
 	}
 
@@ -481,13 +490,14 @@ func run(ctx context.Context, cfg *model.Config, o options, names []string, stdo
 			if s.Last != nil { // still the latest that is known
 				code = worstCode(code, s.Last.Status)
 			}
-			if _, looked := stale[r]; o.due && !looked {
-				stale[r] = backupIsStale(ctx, s.Drill)
+			if _, looked := newest[r]; o.due && !looked {
+				newest[r] = newestBackup(ctx, s.Drill)
 			}
-			if stale[r] {
+			if newest[r] == model.Fail || newest[r] == model.Error {
+				code = worstCode(code, newest[r])
 				fmt.Fprintf(stderr, "undisaster: %s: its newest backup is too old or cannot be looked up.\n", r)
 			}
-			if s.Overdue || stale[r] {
+			if s.Overdue {
 				code = worstCode(code, model.Fail)
 			}
 		}

@@ -432,29 +432,59 @@ func unpack(ctx context.Context, src, dst string, limit int64) (d dump, err erro
 // unpacker reads what a program makes of its input. A failure of the program shows up
 // as an error at the end.
 type unpacker struct {
-	io.ReadCloser
+	cmd    *exec.Cmd
+	out    io.ReadCloser
 	cancel context.CancelFunc
+	end    error // io.EOF, or what went wrong, once the program has ended
 }
 
 func startUnpacker(ctx context.Context, tool string, in io.Reader) *unpacker {
 	ctx, cancel := context.WithCancel(ctx)
-	r, w := io.Pipe()
-	cmd := exec.CommandContext(ctx, tool, "--decompress", "--stdout", "--quiet")
-	cmd.Stdin, cmd.Stdout = in, w
-	cmd.WaitDelay = 5 * time.Second
-	go func() {
-		if err := cmd.Run(); err != nil {
-			w.CloseWithError(errors.New(tool + " cannot decompress it"))
-			return
+	u := &unpacker{cmd: exec.CommandContext(ctx, tool, "--decompress", "--stdout", "--quiet"), cancel: cancel}
+	u.cmd.Stdin = in
+	u.cmd.WaitDelay = 5 * time.Second
+	var err error
+	if u.out, err = u.cmd.StdoutPipe(); err == nil {
+		err = u.cmd.Start()
+	}
+	if err != nil {
+		u.end = errors.New(tool + " cannot be started")
+	}
+	return u
+}
+
+// Read waits for the program only after all of its output has been read. The other way
+// round, a disk that is slow for a moment would make a good dump look cut off.
+func (u *unpacker) Read(p []byte) (int, error) {
+	if u.end != nil {
+		return 0, u.end
+	}
+	n, err := u.out.Read(p)
+	if err != nil {
+		u.end = io.EOF
+		if err := errors.Join(notEOF(err), u.cmd.Wait()); err != nil && !errors.Is(err, exec.ErrWaitDelay) {
+			u.end = errors.New(filepath.Base(u.cmd.Path) + " cannot decompress it")
 		}
-		w.Close()
-	}()
-	return &unpacker{r, cancel}
+		return n, u.end
+	}
+	return n, nil
+}
+
+func notEOF(err error) error {
+	if err == io.EOF {
+		return nil
+	}
+	return err
 }
 
 func (u *unpacker) Close() error {
 	u.cancel()
-	return u.ReadCloser.Close()
+	if u.end == nil {
+		u.end = os.ErrClosed
+		u.out.Close()
+		_ = u.cmd.Wait()
+	}
+	return nil
 }
 
 // headTail keeps the first and last 4 KB written to it.

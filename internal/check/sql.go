@@ -6,9 +6,10 @@ import (
 	"crypto/rand"
 	"errors"
 	"io"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"github.com/kinryulabs/undisaster/internal/model"
@@ -46,7 +47,7 @@ var (
 	errTooLong  = errors.New("password contains a line break")
 	errBadSize  = errors.New("the second column is not a size")
 	errNotSetUp = errors.New("no database set up")
-	errRowSize  = errors.New("a row is too long")
+	errNoRoom   = errors.New("the answer could not be saved")
 	errNoAnswer = errors.New("no complete answer")
 )
 
@@ -88,7 +89,7 @@ func queryService(ctx context.Context, env *model.Env, service, query string, si
 	if mysql {
 		end, column = '\n', "\t"
 	}
-	return ask(ctx, env.Engine, id, argv, stdin, end, func(row string) (more bool, err error) {
+	return ask(ctx, env, id, argv, stdin, mark, end, func(row string) (more bool, err error) {
 		if row == mark {
 			return false, nil
 		}
@@ -107,67 +108,84 @@ func queryService(ctx context.Context, env *model.Env, service, query string, si
 	})
 }
 
-const maxRow = 64 << 20
-
-// ask runs a client and calls row for each row, until that wants no more. If the output
-// ends before, or stays away for too long, the error is errNoAnswer: whatever arrived
-// may be a part. The time that row takes does not count.
-func ask(ctx context.Context, eng model.Engine, id string, argv []string, stdin []byte, end byte, row func(string) (bool, error)) error {
+// ask runs a client and then calls row for each row, until that wants no more. Without
+// the mark as its last row, the answer may be a part, and the error is errNoAnswer.
+//
+// The answer goes to a file first. Looking at each row as it comes would keep the client
+// waiting, and an engine that has ended does not wait long for its output to be read.
+func ask(ctx context.Context, env *model.Env, id string, argv []string, stdin []byte, mark string, end byte, row func(string) (bool, error)) error {
+	f, err := os.CreateTemp(filepath.Dir(env.Root), "answer-")
+	if err != nil {
+		return errNoRoom
+	}
+	defer f.Close()
+	if err := os.Remove(f.Name()); err != nil { // it lasts until it is closed
+		return errNoRoom
+	}
 	limit := patience(ctx)
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
-	from, to := io.Pipe()
-	ended := make(chan error, 1)
-	go func() {
-		err := eng.ExecTo(ctx, id, argv, stdin, to)
-		to.Close()
-		ended <- err
-	}()
-	var silent atomic.Bool
-	timer := time.AfterFunc(limit, func() { silent.Store(true); stop() })
-	// An engine may never notice that the client has ended, so it is not waited for long.
-	finish := func() error {
-		timer.Stop()
-		defer time.AfterFunc(5*time.Second, stop).Stop()
-		_, _ = io.Copy(io.Discard, from)
-		return <-ended
-	}
-	defer finish()
-
-	in := bufio.NewReaderSize(from, 64<<10)
-	for {
+	timer := time.AfterFunc(limit, stop)
+	defer timer.Stop()
+	a := &answer{f: f, mark: mark + string(end), heard: func(all bool) {
+		if all { // an engine may never notice that the client has ended
+			limit = 5 * time.Second
+		}
 		timer.Reset(limit)
-		var text []byte
-		var err error
-		for more := true; more; {
-			var part []byte
-			part, err = in.ReadSlice(end)
-			text = append(text, part...)
-			more = errors.Is(err, bufio.ErrBufferFull)
-			if len(text) > maxRow {
-				return errRowSize
-			}
+	}}
+	err = env.Engine.ExecTo(ctx, id, argv, stdin, a)
+	switch {
+	case a.err != nil:
+		return errNoRoom
+	case a.complete: // whatever the engine says about its end
+	case err == nil, ctx.Err() != nil:
+		return errNoAnswer
+	default:
+		return err
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return errNoRoom
+	}
+	in := bufio.NewReaderSize(f, 64<<10)
+	for {
+		text, err := in.ReadString(end)
+		if err != nil {
+			return errNoRoom
 		}
-		timer.Stop()
-		if err != nil { // the client ended without the mark
-			if err = <-ended; err == nil || silent.Load() {
-				err = errNoAnswer
-			}
-			ended <- err // for finish
-			return err
-		}
-		more, err := row(string(text[:len(text)-1]))
-		if !more || err != nil {
+		if more, err := row(text[:len(text)-1]); !more || err != nil {
 			return err
 		}
 	}
 }
 
-// patience is how long a client may say nothing. There are up to three tries, and a slow
-// query on a large database needs most of the time it can get.
+// answer saves output and notices when the mark has come at its end.
+type answer struct {
+	f        *os.File
+	mark     string
+	tail     []byte
+	complete bool
+	err      error
+	heard    func(all bool)
+}
+
+func (a *answer) Write(p []byte) (int, error) {
+	n, err := a.f.Write(p)
+	if err != nil {
+		a.err = err
+		return n, err
+	}
+	a.tail = append(a.tail, p[max(0, len(p)-len(a.mark)):]...)
+	a.tail = a.tail[max(0, len(a.tail)-len(a.mark)):]
+	a.complete = string(a.tail) == a.mark
+	a.heard(a.complete)
+	return n, nil
+}
+
+// patience is how long a client may say nothing. A slow query on a large database needs
+// most of the time there is, and a lost one is asked again.
 func patience(ctx context.Context) time.Duration {
 	if until, ok := ctx.Deadline(); ok {
-		return time.Until(until) / 3
+		return time.Until(until) / 2
 	}
 	return 10 * time.Minute
 }
@@ -221,15 +239,18 @@ func queryFailed(ctx context.Context, env *model.Env, service string, err error)
 		return unproven("The second column of the query must be a file size in bytes.")
 	case errors.Is(err, errTooLong):
 		return unproven("The database password in the recipe contains a line break, which is not supported.")
-	case errors.Is(err, errRowSize):
-		return unproven("The query returned a value larger than undisaster can read.")
+	case errors.Is(err, errNoRoom):
+		return unproven("The answer to the query could not be saved in work_dir. Is the disk full?")
 	case errors.Is(err, errNotSetUp):
 		return unproven("The recipe does not set up a database for %s, so the query could not be run.", show(service))
 	case service != "" && stoppedService(ctx, env, service) != "":
 		return unproven("%s stopped running, so the query could not be run.", show(service))
 	}
+	if code, ran := model.ExitCode(err); ran && code == 137 {
+		return unproven("The database client was killed, most likely for lack of memory in the container, so the query gave no answer.")
+	}
 	if errors.Is(err, errNoAnswer) {
-		v := unproven("The database client gave no complete answer, although it was asked %d times. If the database is large, raise timeout in this drill; if not, the container engine is at fault.", tries)
+		v := unproven("The database client gave no complete answer, although it was asked %d times. Either the query in the recipe is not finished, or it needs a longer timeout in this drill, or the container engine lost the answer.", tries)
 		v.again = true
 		return v
 	}

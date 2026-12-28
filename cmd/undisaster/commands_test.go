@@ -234,3 +234,13 @@ func TestPatternInSampledFolder(t *testing.T) {
 	put(t, cfg, strings.Replace(text, "max_age: 1h", "max_age: 1h, sample: 1g", 1))
 	expect(t, 2, "plain paths", "validate", "-c", cfg)
 }
+
+// What cannot be looked up is not proven to be bad, with and without time for the drill.
+func TestUnreachableIsNotAFailure(t *testing.T) {
+	cfg, dir := folders(t, "", "gone", "good")
+	expect(t, 0, "", "run", "-c", cfg)
+	if err := os.RemoveAll(filepath.Join(dir, "gone")); err != nil {
+		t.Fatal(err)
+	}
+	expect(t, 2, "cannot be looked up", "run", "--due", "--for", "1ns", "-c", cfg)
+}

@@ -20,13 +20,14 @@ type Row struct {
 	LastPass *time.Time    `json:"last_pass"`
 	Every    float64       `json:"every_seconds"`
 	Changed  bool          `json:"settings_changed"`
+	Problem  string        `json:"problem,omitempty"` // of what another machine sent
 }
 
 // Rows prepares states for JSON.
 func Rows(states []State) []Row {
 	rows := []Row{}
 	for _, s := range states {
-		r := Row{Drill: s.Drill.Name, Overdue: s.Overdue, Last: s.Last, Every: s.Drill.Every.D().Seconds(), Changed: s.Changed}
+		r := Row{Drill: s.Drill.Name, Overdue: s.Overdue, Last: s.Last, Every: s.Drill.Every.D().Seconds(), Changed: s.Changed, Problem: s.Problem}
 		if s.LastPass != nil {
 			r.LastPass = &s.LastPass.Started
 		}
@@ -95,7 +96,7 @@ func readRows(file string) ([]Row, error) {
 			return nil, fmt.Errorf("it holds the drill %q twice", clean(r.Drill))
 		}
 		names[r.Drill] = true
-		if r.Drill == "" || r.Every <= 0 || (r.Last != nil && !known(r.Last.Status)) {
+		if r.Drill == "" || (r.Every <= 0 && r.Problem == "") || (r.Last != nil && !known(r.Last.Status)) {
 			return nil, fmt.Errorf(`it is not what this version of "undisaster status --json" prints`)
 		}
 	}
@@ -103,7 +104,10 @@ func readRows(file string) ([]Row, error) {
 }
 
 func (r Row) state(machine string, now time.Time) State {
-	s := State{Drill: model.Drill{Name: machine + ": " + r.Drill, Every: model.Duration(r.Every * float64(time.Second))}, Changed: r.Changed, Overdue: true}
+	s := State{Drill: model.Drill{Name: machine + ": " + r.Drill, Every: model.Duration(r.Every * float64(time.Second))}, Changed: r.Changed, Overdue: true, Problem: r.Problem}
+	if r.Problem != "" {
+		return s
+	}
 	if r.Last != nil {
 		s.Last = r.Last
 		s.Drill.Fingerprint = r.Last.Fingerprint
