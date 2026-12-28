@@ -24,15 +24,18 @@
 | `--dir` | instead of `--repo`: a folder with a plain copy |
 | `-c` | the file to write; `undisaster.yaml` if left out |
 
-The backup is only read. To learn the database and version, dumps of up to 200 MB and Nextcloud's `config.php` are restored from restic into the folder for temporary files (`TMPDIR`), read, and deleted at once.
+The backup is only read. To learn the database and version, dumps and SQLite databases of up to 200 MB and the apps' own settings files are restored from restic into the folder for temporary files (`TMPDIR`), read, and deleted at once.
 
 | Found by | Becomes |
 |---|---|
 | `db.sqlite3` next to `rsa_key.*` | `vaultwarden` |
 | `config/config.php` of a Nextcloud | `nextcloud` or `nextcloud-mysql`, by its `dbtype` |
 | `backups/immich-db-backup-*`, or Immich's `.immich` files | `immich` |
-| `git/repositories` and `gitea/gitea.db` | `forgejo`. Gitea looks the same |
-| `documents/originals` with `thumbnails` or `archive` | `paperless` |
+| `git/repositories` with `gitea/conf/app.ini` | `forgejo`, `forgejo-postgres`, `forgejo-mysql` or `gitea`, by its tables and `DB_TYPE` |
+| `documents/originals` with `thumbnails` or `archive` | `paperless` or `paperless-sqlite` |
+| `wp-config.php` next to `wp-content` | `wordpress` |
+| `www` folder of the linuxserver.io image with BookStack's `.env` | `bookstack` |
+| `.HA_VERSION` or other files of Home Assistant's config folder | `homeassistant` |
 | `.sql`, `.dump`, `.archive`, also compressed | the app whose tables they hold, or else `postgres`, `mysql` or `mongodb` |
 | none of these | `files`, for each folder backed up |
 
@@ -53,7 +56,6 @@ The backup is only read. To learn the database and version, dumps of up to 200 M
 | `every` | how often it should be proven; `7d` if left out. `run --due` follows it, and `status` calls a drill overdue by it |
 | `timeout` | for the whole drill, image downloads and restore included; `1h` if left out |
 | `max_shrink` | how many percent smaller than the last good one the backup may be; `50` if left out, `100` for no limit |
-
 | `sample` | how much to restore of very large folders, such as `20g`: see [below](#large-backups) |
 
 ## Large backups
