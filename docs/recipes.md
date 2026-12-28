@@ -46,7 +46,7 @@ vars:
 
 Checks that the dump loads, is recent and holds accounts; that every file the database lists for a user is on disk with the right size; that every app that is switched on is there; and that Nextcloud starts, is installed, and needs no upgrade.
 
-- For PostgreSQL only. Make the dump with `pg_dump`, in plain SQL or with `--format=custom`.
+- For PostgreSQL only. Make the dump with `pg_dump`, in plain SQL or with `--format=custom`. For one by `pg_dumpall`, set `database` to the name of the live database.
 - Best made the way Nextcloud's manual says: maintenance mode on, dump, copy the files, maintenance mode off. For a backup made while people work, raise `max_missing` a little.
 - `html` can be the whole folder, or only `config`, `custom_apps` and `themes`. Program files that are missing come from the image.
 - `config.php` still names your live database, Redis and domain. The drill does not edit it. It adds `config/zz-undisaster.config.php` to the throwaway copy, which Nextcloud reads last. That file points at the drill's own database, turns caches off, and turns maintenance mode off.
@@ -128,7 +128,7 @@ vars:
   postgres: "18.7"         # forgejo-mysql has image: docker.io/library/mariadb:11.8.10
 ```
 
-- Make the dump with `pg_dump`, `mariadb-dump` or `mysqldump`. The archive that `forgejo dump` writes does not work.
+- Make the dump with `pg_dump`, `mariadb-dump` or `mysqldump`. For one of all databases, set `database` to the name of the live one. The archive that `forgejo dump` writes does not work.
 - Best with Forgejo stopped. Otherwise dump and copy at a quiet time, or raise `max_branches_off` a little: a push in between counts as a branch that disagrees.
 - `app.ini` still names your live database. The drill replaces those settings by its own.
 
@@ -163,7 +163,7 @@ vars:
 
 Checks that the dump loads, is recent and holds accounts and documents; that the original and the archived PDF of every document are on disk; that every file matches the checksum Paperless stored for it, or is named; that the thumbnails are there; and that Paperless starts.
 
-- For PostgreSQL, the choice Paperless's installer suggests; for SQLite see below. Make the dump with `pg_dump`, in plain SQL or with `--format=custom`.
+- For PostgreSQL, the choice Paperless's installer suggests; for SQLite see below. Make the dump with `pg_dump`, in plain SQL or with `--format=custom`. For one by `pg_dumpall`, set `database` to the name of the live database.
 - A backup without the thumbnails fails, although Paperless can make them again.
 - The checksums are read before Paperless starts, since version 3 replaces those of version 2 by new ones.
 - Files that a very old version encrypted (`.gpg`) are only checked for being there.
@@ -336,6 +336,7 @@ Checks that the files match the list `pg_basebackup` made, if there is one; that
 - A copy of a running server without `backup_label` is an `ERROR`. It can be damaged in ways nobody sees. If it is an atomic filesystem snapshot, set `snapshot: "yes"`.
 - For tablespaces, put each folder in the place of the link to it in `pg_tblspc`.
 - Without checksums (`SHOW data_checksums`), a changed letter inside a row goes unnoticed. PostgreSQL 18 uses them unless told not to.
+- If a table was cut short in a copy of a running server, and has no B-tree index, the drill may only be able to say that rows may be missing: an `ERROR`.
 - Indexes other than B-trees are only covered by the checksums. A table without a B-tree index that lost its end is noticed up to PostgreSQL 17, and only if it was vacuumed or analysed since it grew.
 - The server runs with settings of its own. If the query needs a library loaded at the start, name it in `preload`.
 - Everything is read several times. For a large database, raise `timeout` in the drill.
