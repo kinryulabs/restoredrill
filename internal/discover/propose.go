@@ -42,7 +42,11 @@ type Defaults map[string]map[string]string
 // Propose returns a drill for every app that was recognised, or for the folders in roots
 // when there is none, and what else there is to say about the backup.
 func (s *Scan) Propose(roots []string, defaults Defaults) (drills []Drill, notes []string) {
+	for len(s.open) > 0 {
+		s.leave()
+	}
 	p := &proposer{Scan: s, defaults: defaults, claims: s.claimed(), kinds: map[string][]string{}}
+	p.dropRarer()
 	p.findApps()
 	for _, x := range p.kinds["vaultwarden"] {
 		p.vaultwarden(x)
@@ -60,6 +64,7 @@ func (s *Scan) Propose(roots []string, defaults Defaults) (drills []Drill, notes
 		p.paperless(x)
 	}
 	p.databases()
+	p.splitSeries()
 	if len(p.drills) == 0 {
 		p.folders(roots)
 	}
@@ -434,7 +439,7 @@ func (p *proposer) pickDump(app, x string) choice {
 		if d.head != nil && d.head.cluster {
 			note = checkThis + "made by pg_dumpall; this recipe wants a dump of one database, made by pg_dump"
 		}
-		return choice{value: w.path(), note: note, include: w.include, picked: true, more: w.note, head: d.head, newest: d.newest.ModTime, dumps: []*dump{d}}
+		return choice{value: w.path(), note: note, include: w.include, picked: true, more: strings.TrimSpace(w.note + d.rarerNote()), head: d.head, newest: d.newest.ModTime, dumps: []*dump{d}}
 	}
 	if alone && len(sure) == 1 {
 		return take(sure[0], "holds "+titles[app]+"'s tables")
@@ -524,6 +529,77 @@ func (s *Scan) sorted() []*dump {
 	return out
 }
 
+// dropRarer leaves only the most frequent of a database's dumps that are kept for longer
+// by the week or month: the others are older than dump_age on most days.
+func (p *proposer) dropRarer() {
+	families := map[string][]*dump{}
+	for _, d := range p.sorted() {
+		if key, rank := d.family(); rank >= 0 {
+			if d.head != nil {
+				key += "\n" + d.head.engine
+			}
+			families[key] = append(families[key], d)
+		}
+	}
+	for _, all := range families {
+		rank := func(d *dump) int { _, r := d.family(); return r }
+		slices.SortStableFunc(all, func(a, b *dump) int { return rank(a) - rank(b) })
+		var kept []*dump
+		for _, d := range all {
+			// On the day of the weekly one there may be no daily one. Weeks without mean that
+			// they have stopped, which is for the drills to tell.
+			i := slices.IndexFunc(kept, func(k *dump) bool {
+				return rank(k) < rank(d) && d.newest.ModTime.Sub(k.newest.ModTime) < 8*24*time.Hour
+			})
+			if i < 0 {
+				kept = append(kept, d)
+				continue
+			}
+			kept[i].rarer = append(kept[i].rarer, rotations[rank(d)])
+			delete(p.dumps, d.key)
+		}
+	}
+}
+
+func (d *dump) rarerNote() string {
+	if len(d.rarer) == 0 {
+		return ""
+	}
+	return " The " + strings.Join(slices.Compact(d.rarer), " and ") + " ones of the same database get no drill."
+}
+
+// splitSeries warns when several series look like one whose names were not understood:
+// the same tables, and dumps made one after the other rather than in the same night.
+func (p *proposer) splitSeries() {
+	alike := map[string][]*dump{}
+	for _, d := range p.sorted() {
+		if d.head != nil && len(d.head.tables)+len(d.head.collections) > 0 {
+			key := d.head.engine + "\n" + strings.Join(d.head.tables, "\n") + "\n" + strings.Join(d.head.collections, "\n")
+			alike[key] = append(alike[key], d)
+		}
+	}
+	for _, key := range slices.Sorted(maps.Keys(alike)) {
+		all := alike[key]
+		slices.SortStableFunc(all, func(a, b *dump) int { return b.newest.ModTime.Compare(a.newest.ModTime) })
+		var chain []string
+		for i, d := range all {
+			gap := func(j int) bool {
+				if j < 0 || j >= len(all) {
+					return false
+				}
+				g := all[j].newest.ModTime.Sub(d.newest.ModTime).Abs()
+				return g >= 12*time.Hour && g <= 35*24*time.Hour
+			}
+			if gap(i-1) || gap(i+1) {
+				chain = append(chain, p.show(d.newest.Path))
+			}
+		}
+		if len(chain) > 1 {
+			p.say(checkThis+"these dumps hold the same tables and were made one after the other: %s. If they are one series, keep one drill for it, and in its dump write * for the part of the name that changes.", p.few(chain))
+		}
+	}
+}
+
 // databases proposes a drill for every dump that belongs to no app with a recipe.
 func (p *proposer) databases() {
 	const most = 50
@@ -599,8 +675,8 @@ func (p *proposer) database(d *dump) {
 		out.note("It holds %s's tables.", titles[h.app])
 	}
 	p.old(out, d.newest.ModTime)
-	if w.note != "" {
-		out.note("%s", w.note)
+	if note := strings.TrimSpace(w.note + d.rarerNote()); note != "" {
+		out.note("%s", note)
 	}
 	if st := p.stats[include]; include != path.Join(d.firstDir, d.firstBase) && st != nil && st.bytes > 10<<30 {
 		out.note("Every drill restores all of %s, %s, because the dump's name changes. Keeping fewer old ones there makes it faster.", p.show(include), disk.Text(st.bytes))

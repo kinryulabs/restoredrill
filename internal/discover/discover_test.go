@@ -415,7 +415,7 @@ func TestBounded(t *testing.T) {
 		s.Add(source.Entry{Path: "z/vault/" + f, Type: "file"})
 	}
 	for i := range maxNames + maxLinks {
-		s.remember(fmt.Sprintf("n/%d.sql", i))
+		s.remember(fmt.Sprintf("n/%d.sql", i), "")
 		if i <= maxLinks {
 			s.Add(source.Entry{Path: fmt.Sprintf("l/%d", i), Type: "symlink"})
 		}
