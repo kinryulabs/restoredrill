@@ -78,7 +78,12 @@ source:
 source:
   type: command
   env_file: /etc/undisaster/kopia.env
-  time_command: [sh, -c, "kopia snapshot list /srv/app --json --max-results=1 | jq -r '.[] | .startTime + \" \" + .id'"]
+  time_command:
+    - sh
+    - -c
+    - |
+      i=$(kopia snapshot list /srv/app --json --max-results=1) || exit
+      echo "$i" | jq -r '.[] | .startTime + " " + .id'
   command: [sh, -c, 'kopia snapshot restore "$UNDISASTER_SNAPSHOT" .']
 ```
 
