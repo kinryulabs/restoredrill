@@ -30,7 +30,7 @@ ERROR  wiki could not be tested: the password in password_file does not open thi
 
 Needs Linux. Reads [restic](https://restic.net) repositories, plain folders, tar files, and through your own commands [Borg, Kopia and anything else](docs/sources.md). Recipes that start an app also need podman (rootless is best) or docker.
 
-Download a binary from [releases](https://github.com/kinryulabs/undisaster/releases), or build it with Go 1.24 or newer:
+Download a binary from [releases](https://github.com/kinryulabs/undisaster/releases), or build it with Go 1.26 or newer:
 
 ```
 go install github.com/kinryulabs/undisaster/cmd/undisaster@latest

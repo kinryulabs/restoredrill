@@ -251,7 +251,10 @@ func pick(cfg *model.Config, names []string) ([]model.Drill, error) {
 		return cfg.Drills, nil
 	}
 	var drills []model.Drill
-	for _, n := range names {
+	for k, n := range names {
+		if slices.Contains(names[:k], n) {
+			continue
+		}
 		i := slices.IndexFunc(cfg.Drills, func(d model.Drill) bool { return d.Name == n })
 		if i < 0 {
 			return nil, fmt.Errorf("no drill called %q in the config", n)
@@ -392,6 +395,9 @@ func run(ctx context.Context, cfg *model.Config, o options, names []string, stdo
 		steps, output = stderr, stderr
 	} else if isTerminal(stderr) {
 		steps = stderr
+	}
+	if o.jobs < 0 || o.jobs > config.MaxJobs {
+		return 2, fmt.Errorf("--jobs must be from 1 to %d, or left out", config.MaxJobs)
 	}
 	jobs := cmp.Or(o.jobs, cfg.Jobs)
 	if jobs == 0 {

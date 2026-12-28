@@ -24,6 +24,9 @@ const (
 	defaultEvery   = 7 * 24 * time.Hour
 )
 
+// MaxJobs is the most drills that may run at the same time.
+const MaxJobs = 32
+
 // Load reads the config file, fills in defaults, makes paths absolute, and loads
 // every drill's recipe. The error lists every problem found, one per line.
 func Load(file string) (*model.Config, error) {
@@ -67,8 +70,8 @@ func Load(file string) (*model.Config, error) {
 		p.add("engine must be podman or docker, or left out to use whichever is installed, got %q", c.Engine)
 	}
 
-	if c.Jobs < 0 || c.Jobs > 32 {
-		p.add("jobs is how many drills may run at the same time, from 1 to 32, or left out to decide by memory and processors, got %d", c.Jobs)
+	if c.Jobs < 0 || c.Jobs > MaxJobs {
+		p.add("jobs is how many drills may run at the same time, from 1 to %d, or left out to decide by memory and processors, got %d", MaxJobs, c.Jobs)
 	}
 
 	if len(c.Drills) == 0 {
