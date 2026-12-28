@@ -38,6 +38,12 @@ go install github.com/kinryulabs/undisaster/cmd/undisaster@latest
 
 The packages also bring the man page and completion for bash, zsh and fish. Otherwise `undisaster completion bash` prints it; load that from your `.bashrc`, or likewise for the others.
 
+Releases after v0.1.0 carry a signed statement from GitHub of which workflow and commit made them. To check a file you downloaded, with `gh` 2.49 or newer:
+
+```
+gh attestation verify undisaster-linux-amd64 --repo kinryulabs/undisaster --signer-workflow kinryulabs/undisaster/.github/workflows/release.yml
+```
+
 Then:
 
 ```
