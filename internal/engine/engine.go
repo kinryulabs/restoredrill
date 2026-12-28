@@ -586,7 +586,12 @@ func (c *cli) Exec(ctx context.Context, id string, argv []string, stdin []byte) 
 	}
 	failure := c.failure(ctx, "exec", errOut, err)
 	var exit *exec.ExitError
-	if ctx.Err() != nil || !errors.As(err, &exit) || c.engineFailed(exit.ExitCode(), errOut) {
+	if ctx.Err() != nil || !errors.As(err, &exit) {
+		return out, failure
+	}
+	// 126 and 127 mean that the command could not run, or says so itself. ExitCode does
+	// not count them as an answer, but its callers can tell them apart.
+	if code := exit.ExitCode(); code != 126 && code != 127 && c.engineFailed(code, errOut) {
 		return out, failure
 	}
 	// Both engines can pass off "the container is not running" as an ordinary
