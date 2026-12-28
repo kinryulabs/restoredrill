@@ -53,6 +53,11 @@ const (
 	bookOwn      // www/framework/purifier or log/bookstack
 	bookOpen     // something in www/uploads/images
 	bookSecure   // something in www/images
+	filmConfig   // Jellyfin's config/system.xml
+	filmOwn      // its config/.jellyfin-config
+	filmDB       // data/jellyfin.db
+	filmOld      // data/library.db, before 10.11
+	filmOther    // system.xml, as other images have it
 )
 
 var folderMarks = map[string]marks{"data": hasData, "upload": hasUpload, "library": hasLibrary, "profile": hasProfile}
@@ -72,7 +77,7 @@ type Scan struct {
 	absolute    bool      // paths started with a slash, as they do in restic
 	marked      map[string]marks
 	dumps       map[string]*dump
-	immich      map[string]source.Entry // newest of Immich's own dumps, by its folder
+	immich      map[string]*latest // newest of Immich's own dumps, by its folder
 	immichCount map[string]int
 	configs     map[string]settings
 	sqlite      map[string]*database // the first maxGroups that may be an app's, by path
@@ -81,8 +86,18 @@ type Scan struct {
 
 	names      map[string][]string // of all files named like dumps, by folder
 	remembered int
-	namesLost  bool     // there were more
+	namesLost  bool                // there were more
+	media      map[string][]string // folders by the name of the film in them
+	mediaKept  int
+	mediaLost  bool
 	links      []string // the first maxLinks symbolic links
+
+	loose     map[string]*loose  // what lies directly in folders with a dump or an app, or on the way to one
+	readings  map[string]reading // see untangle
+	sampled   int
+	untangled bool
+	slotLike  [][]*dump // see findSlots
+	inside    []string  // dumps among an app's own files
 
 	open []*folder // the folders that lead to the present entry, from the top
 	kept int       // folders in stats that are there because of what is next to them
@@ -98,7 +113,8 @@ type stat struct {
 // that were backed up. absolute says that paths belong below /.
 func NewScan(at time.Time, absolute bool, roots []string) *Scan {
 	s := &Scan{at: at, absolute: absolute, marked: map[string]marks{}, dumps: map[string]*dump{},
-		immich: map[string]source.Entry{}, immichCount: map[string]int{}, configs: map[string]settings{}, sqlite: map[string]*database{}, stats: map[string]*stat{}, names: map[string][]string{}}
+		immich: map[string]*latest{}, immichCount: map[string]int{}, configs: map[string]settings{}, sqlite: map[string]*database{}, stats: map[string]*stat{}, names: map[string][]string{},
+		loose: map[string]*loose{}, readings: map[string]reading{}, media: map[string][]string{}}
 	s.stats[""] = &stat{}
 	for _, r := range roots[:min(len(roots), maxStats)] {
 		s.stats[rel(r)] = &stat{}
@@ -182,6 +198,13 @@ func (s *Scan) Add(e source.Entry) {
 		if dumpName.MatchString(base) {
 			s.remember(e.Path, "")
 		}
+		if mediaName.MatchString(base) {
+			if s.mediaKept++; s.mediaKept > maxMedia {
+				s.mediaLost = true
+			} else {
+				s.media[base] = append(s.media[base], dir)
+			}
+		}
 		switch {
 		case base == "db.sqlite3":
 			s.mark(dir, vaultDB)
@@ -216,6 +239,18 @@ func (s *Scan) Add(e source.Entry) {
 			s.mark(parent(dir), pressProgram)
 		case base == ".env" && up == "www":
 			s.mark(parent(dir), bookEnv)
+		case base == "system.xml" && up == "config":
+			s.mark(parent(dir), filmConfig)
+			s.mark(dir, filmOther)
+		case base == "system.xml":
+			s.mark(dir, filmOther)
+		case base == ".jellyfin-config" && up == "config":
+			s.mark(parent(dir), filmOwn)
+		case base == "jellyfin.db" && up == "data":
+			s.mark(parent(dir), filmDB)
+			s.addSQLite(e)
+		case base == "library.db" && up == "data":
+			s.mark(parent(dir), filmOld)
 		case base == ".immich":
 			s.mark(parent(dir), immichMark)
 		case base == "pg_control" && up == "global":
@@ -227,9 +262,10 @@ func (s *Scan) Add(e source.Entry) {
 			s.mark(x, immichDump)
 			if s.marked[x]&immichDump != 0 {
 				s.immichCount[x]++
-			}
-			if old, ok := s.immich[x]; s.marked[x]&immichDump != 0 && (!ok || later(e, old)) {
-				s.immich[x] = e
+				if s.immich[x] == nil {
+					s.immich[x] = &latest{}
+				}
+				s.immich[x].add(e)
 			}
 		case dumpName.MatchString(base):
 			s.addDump(e, dir, base)
@@ -248,7 +284,7 @@ var (
 	// Such as Automatic_backup_2026.12.3_2026-12-28_04.45_00012345.tar.
 	haBackup   = regexp.MustCompile(`^(?:Automatic|Custom)_backup_20\d\d\.\d+\.\d.*\.tar$`)
 	immichName = regexp.MustCompile(`^immich-db-backup-\d.*\.sql(\.gz)?$`)
-	dumpName   = regexp.MustCompile(`(?i)\.(sql|psql|dump|pgdump|archive)([-_.]?[\d][-_.\dTZ]*)?(\.(gz|bz2|xz|zst))?$`)
+	dumpName   = regexp.MustCompile(`(?i)\.(sql|psql|dump|pgdump|archive|backup)([-_.]?[\d][-_.\dTZ]*)?(\.(gz|bz2|xz|zst))?$`)
 )
 
 func later(a, b source.Entry) bool {
@@ -296,6 +332,7 @@ type folder struct {
 	path    string
 	stat    stat
 	below   []folder
+	loose   loose
 	lost    bool // there were more below, with no stat
 	telling bool
 }
@@ -316,6 +353,9 @@ func (s *Scan) follow(e source.Entry, dir string) {
 		s.open = append(s.open, &folder{path: e.Path})
 	case "file":
 		top.stat.add(e)
+		if base := path.Base(e.Path); !dumpName.MatchString(base) || backupName.MatchString(base) {
+			top.loose.add(e, top.telling)
+		}
 	}
 }
 
@@ -327,6 +367,9 @@ func (s *Scan) leave() {
 	s.open = s.open[:len(s.open)-1]
 	if f.telling {
 		s.overflow = s.overflow || f.lost
+		if len(s.loose) < maxLoose {
+			s.loose[f.path] = &f.loose
+		}
 		for _, b := range f.below {
 			if s.stats[b.path] == nil && s.kept < maxStats {
 				s.kept++
@@ -403,6 +446,9 @@ func (s *Scan) claimed() []string {
 		if isPress(m) { // plugins put dumps elsewhere in wp-content
 			add("wp-admin", "wp-includes", "wp-content/plugins", "wp-content/themes")
 		}
+		if isFilm(m) {
+			add("data", "metadata", "plugins", "root")
+		}
 		if m&bookOwn != 0 && m&bookFiles != 0 {
 			add("www")
 		}
@@ -412,6 +458,8 @@ func (s *Scan) claimed() []string {
 }
 
 func isVault(m marks) bool { return m&vaultDB != 0 && m&vaultKey != 0 }
+
+func isFilm(m marks) bool { return m&filmDB != 0 || m&filmConfig != 0 && m&filmOwn != 0 }
 
 func isPress(m marks) bool { return m&pressConfig != 0 && m&pressContent != 0 }
 
@@ -459,6 +507,7 @@ func (s *Scan) Peek(each, total int64) []source.Entry {
 	if each == 0 {
 		each, total = math.MaxInt64, math.MaxInt64
 	}
+	s.untangle()
 	claimed := s.claimed()
 	var out []source.Entry
 	for _, x := range slices.Sorted(maps.Keys(s.marked)) {
@@ -474,8 +523,8 @@ func (s *Scan) Peek(each, total int64) []source.Entry {
 	databases := 0
 	for _, name := range slices.Sorted(maps.Keys(s.sqlite)) {
 		f, dir := s.sqlite[name].file, parent(name)
-		mine := path.Base(name) == "gitea.db" && s.marked[parent(dir)]&gitRepos != 0 || path.Base(name) == "db.sqlite3" && !isVault(s.marked[dir])
-		if !mine || below(dir, claimed) && path.Base(name) != "gitea.db" || !writable(name) || f.Size == 0 || f.Size > each || f.Size > total || databases >= 50 {
+		mine := path.Base(name) == "gitea.db" && s.marked[parent(dir)]&gitRepos != 0 || path.Base(name) == "db.sqlite3" && !isVault(s.marked[dir]) || path.Base(name) == "jellyfin.db"
+		if !mine || below(dir, claimed) && path.Base(name) == "db.sqlite3" || !writable(name) || f.Size == 0 || f.Size > each || f.Size > total || databases >= 50 {
 			continue
 		}
 		databases++
@@ -484,8 +533,12 @@ func (s *Scan) Peek(each, total int64) []source.Entry {
 	}
 	var dumps []*dump
 	for key, d := range s.dumps {
-		if within(d.newest.Path, claimed) {
+		// What lies at the top of such a folder is not from a user of the app.
+		if dir := parent(d.newest.Path); below(dir, claimed) {
 			delete(s.dumps, key)
+			if len(s.inside) < maxGroups && writable(d.newest.Path) {
+				s.inside = append(s.inside, d.newest.Path)
+			}
 		} else if d.newest.Size > 0 && writable(d.newest.Path) {
 			dumps = append(dumps, d)
 		}

@@ -235,7 +235,9 @@ func shorten(stderr string) string {
 		case strings.HasPrefix(line, "ignoring error for ") && detail == "":
 			detail = strings.TrimPrefix(line, "ignoring error for ")
 		}
-		last = line
+		if !strings.Contains(line, "Error is not recoverable") && !strings.Contains(line, "Exiting with failure status") { // tar's last words
+			last = line
+		}
 	}
 	out := last
 	if fatal != "" {
@@ -280,12 +282,16 @@ func noSnapshot(filters []string) error {
 func (r *restic) Latest(ctx context.Context) (model.Snapshot, error) {
 	args, filters := r.filters()
 	// restic tries a storage that refuses it again and again, for a quarter of an hour.
-	sctx, cancel := context.WithTimeout(ctx, answerWithin)
+	limit := answerWithin
+	if until, ok := ctx.Deadline(); ok {
+		limit = max(limit, time.Until(until)/2) // many snapshots take long on slow storage
+	}
+	sctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	out, err := r.run(sctx, "snapshots", args...)
 	var stopped *Stopped
 	if ctx.Err() == nil && errors.As(err, &stopped) {
-		return model.Snapshot{}, fmt.Errorf("the repository gave no answer within %s%s", answerWithin, stopped.said())
+		return model.Snapshot{}, fmt.Errorf("the repository gave no answer within %s%s", limit.Round(time.Second), stopped.said())
 	}
 	if err != nil {
 		return model.Snapshot{}, err
@@ -300,7 +306,7 @@ func (r *restic) Latest(ctx context.Context) (model.Snapshot, error) {
 			newest = s.Snapshot
 		}
 	}
-	if err := oneJob(all); err != nil {
+	if err := oneJob(all, len(r.spec.Tags) > 0); err != nil {
 		return model.Snapshot{}, err
 	}
 	if newest.ID == "" && r.spec.OlderThan > 0 && len(all) > 0 {
@@ -319,29 +325,45 @@ type listed struct {
 }
 
 // oneJob refuses snapshots of different machines or folders: the newest of them could
-// belong to another job, and hide that the one meant here has stopped.
-func oneJob(all []listed) error {
+// belong to another job, and hide that the one meant here has stopped. With a tag they may
+// follow each other: a container can get a new host name, and a dump a new path.
+func oneJob(all []listed, tagged bool) error {
 	type job struct {
 		host, paths string
+		oldest      time.Time
 		newest      time.Time
 	}
 	var jobs []job
 	hosts := map[string]bool{}
 	for _, s := range all {
 		sorted := slices.Sorted(slices.Values(s.Paths))
-		j := job{s.Host, strings.Join(sorted, ", "), s.Time}
+		j := job{s.Host, strings.Join(sorted, ", "), s.Time, s.Time}
 		hosts[s.Host] = true
 		i := slices.IndexFunc(jobs, func(k job) bool { return k.host == j.host && k.paths == j.paths })
 		if i < 0 {
 			jobs = append(jobs, j)
-		} else if j.newest.After(jobs[i].newest) {
+			continue
+		}
+		if j.newest.After(jobs[i].newest) {
 			jobs[i].newest = j.newest
+		}
+		if j.oldest.Before(jobs[i].oldest) {
+			jobs[i].oldest = j.oldest
 		}
 	}
 	if len(jobs) < 2 {
 		return nil
 	}
 	slices.SortFunc(jobs, func(a, b job) int { return b.newest.Compare(a.newest) })
+	if tagged {
+		inTurn := true
+		for i := range jobs[1:] {
+			inTurn = inTurn && jobs[i+1].newest.Before(jobs[i].oldest)
+		}
+		if inTurn {
+			return nil
+		}
+	}
 	const most = 5
 	var lines []string
 	for _, j := range jobs[:min(len(jobs), most)] {
@@ -356,6 +378,9 @@ func oneJob(all []listed) error {
 	advice := "Set path in the drill's source to a folder that only the right one contains"
 	if len(hosts) > 1 {
 		advice = "Set host in the drill's source, and path if one machine has several backups"
+	}
+	if tagged {
+		return fmt.Errorf("snapshots of more than one job have the tag, so it is not clear which to test: %s. %s, or give each job its own tag", strings.Join(lines, "; "), advice)
 	}
 	return fmt.Errorf("the repository holds more than one kind of backup, so it is not clear which to test: %s. %s. "+
 		"If they are one job whose folders changed over time, give its current snapshots a tag (restic tag --add NAME SNAPSHOT, and --tag NAME in the backup job) and set tags: [NAME]",

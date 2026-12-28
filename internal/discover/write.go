@@ -247,7 +247,7 @@ func MaxAge(times []time.Time) (age, note string) {
 		}
 	}
 	if len(gaps) == 0 {
-		return "2d", checkThis + "a little more than the time between two backups"
+		return "2d", CheckThis + "a little more than the time between two backups"
 	}
 	slices.Sort(gaps)
 	usual := gaps[len(gaps)/2]

@@ -27,6 +27,8 @@ The paths in a recipe's settings are those inside the backup. `restic ls latest`
     every: 30d
     max_age: 45d            # longer than older_than
     source: {type: restic, repo: /mnt/backup/restic, password_file: /etc/restic/password, older_than: 30d}
+    recipe: files
+    vars: {path: srv/photos}
 ```
 
 `archive` has it too. If the app was updated since, set the version from back then.
@@ -44,7 +46,7 @@ source:
 
 ## archive
 
-Tar files, plain or compressed, such as those of docker-volume-backup. Needs GNU tar, and `zstd` or `xz` for archives made with them. The newest match is used, dated by its file time.
+Tar files, plain or compressed, such as those of docker-volume-backup. Needs GNU tar, and `zstd` or `xz` for archives made with them. The newest match is used: by the dates in the names if all of them have one, else by file time.
 
 ```yaml
 source:

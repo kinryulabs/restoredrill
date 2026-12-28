@@ -93,3 +93,20 @@ func TestTrend(t *testing.T) {
 		t.Error(got)
 	}
 }
+
+// A machine that collects others is itself read by a third.
+func TestOthersOfOthers(t *testing.T) {
+	now := time.Now()
+	dir := t.TempDir()
+	data, err := json.Marshal(append(Rows(Others([]string{"/nowhere/nas.json"}, now)), Row{Drill: "good", Every: 60, LastPass: &now}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "hub.json"), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got := Others([]string{filepath.Join(dir, "hub.json")}, now)
+	if len(got) != 2 || got[0].Problem == "" || !got[0].Overdue || got[1].Overdue {
+		t.Errorf("%+v", got)
+	}
+}

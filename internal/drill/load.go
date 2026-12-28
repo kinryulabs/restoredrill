@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/kinryulabs/undisaster/internal/check"
+	"github.com/kinryulabs/undisaster/internal/dated"
 	"github.com/kinryulabs/undisaster/internal/disk"
 	"github.com/kinryulabs/undisaster/internal/model"
 )
@@ -101,6 +102,12 @@ func (r *Runner) load(ctx context.Context, svc model.Service, id string, p plan,
 		if age := snapshot.Sub(p.made) - 14*time.Hour; age > limit {
 			return failed("The dump is recent", "The dump says that it was made on %s, long before the backup; the limit is %s. Its file date is newer, so an old dump may be copied again and again.",
 				p.made.Format("2 Jan 2006"), human(limit))
+		}
+	}
+	if limit := l.Newest.D(); limit > 0 && !p.named.IsZero() {
+		if snapshot.Sub(dated.Latest(p.named)) > limit {
+			return failed("The dump is recent", "The newest dump has the date %s in its name, long before the backup; the limit is %s. Its file date is newer, so old dumps may be copied again and again.",
+				p.named.Format("2 Jan 2006"), human(limit))
 		}
 	}
 	if m := elsewhere.FindStringSubmatch(out); m != nil {
@@ -284,7 +291,7 @@ func newer(dumpVersion, out string) bool {
 
 // findDump unpacks the dump at pattern in the restored tree to dst.
 func findDump(ctx context.Context, root, pattern, dst string) (d dump, err error) {
-	path, err := check.Resolve(root, pattern)
+	path, named, err := check.ResolveDated(root, pattern)
 	if err != nil {
 		return dump{}, failed("The database dump is there", "The backup does not contain the database dump %s.%s", pattern, check.Nearby(root, pattern))
 	}
@@ -292,7 +299,9 @@ func findDump(ctx context.Context, root, pattern, dst string) (d dump, err error
 	if err != nil {
 		return dump{}, err
 	}
-	return unpack(ctx, path, dst, free-disk.Margin)
+	d, err = unpack(ctx, path, dst, free-disk.Margin)
+	d.named = named
+	return d, err
 }
 
 // ctxReader stops a long copy when the drill is stopped.
@@ -313,6 +322,7 @@ type dump struct {
 	custom  bool      // pg_dump's own archive format
 	version string    // major version of the PostgreSQL server it was made from, if it says so
 	made    time.Time // when, if it says so
+	named   time.Time // the date in its name
 	// unmarked: it has none of the known headers, so nothing tells whether its end is there.
 	unmarked bool
 }
@@ -381,6 +391,9 @@ func unpack(ctx context.Context, src, dst string, limit int64) (d dump, err erro
 	if errors.As(err, &pe) {
 		return dump{}, unproven(claim, "The dump could not be unpacked: %v", pe.Err)
 	}
+	if errors.Is(err, errKilled) {
+		return dump{}, unproven(claim, "The program that decompresses the dump was stopped, perhaps for lack of memory.")
+	}
 	if err != nil {
 		return dump{}, failed(claim, "The dump %s is damaged or cut off: %v", filepath.Base(src), err)
 	}
@@ -432,29 +445,68 @@ func unpack(ctx context.Context, src, dst string, limit int64) (d dump, err erro
 // unpacker reads what a program makes of its input. A failure of the program shows up
 // as an error at the end.
 type unpacker struct {
-	io.ReadCloser
+	cmd    *exec.Cmd
+	out    io.ReadCloser
 	cancel context.CancelFunc
+	end    error // io.EOF, or what went wrong, once the program has ended
 }
+
+var errKilled = errors.New("killed")
 
 func startUnpacker(ctx context.Context, tool string, in io.Reader) *unpacker {
 	ctx, cancel := context.WithCancel(ctx)
-	r, w := io.Pipe()
-	cmd := exec.CommandContext(ctx, tool, "--decompress", "--stdout", "--quiet")
-	cmd.Stdin, cmd.Stdout = in, w
-	cmd.WaitDelay = 5 * time.Second
-	go func() {
-		if err := cmd.Run(); err != nil {
-			w.CloseWithError(errors.New(tool + " cannot decompress it"))
-			return
+	args := []string{"--decompress", "--stdout", "--quiet"}
+	if tool == "zstd" {
+		args = append(args, "--long=31") // or it refuses what was made with that
+	}
+	u := &unpacker{cmd: exec.CommandContext(ctx, tool, args...), cancel: cancel}
+	u.cmd.Stdin = in
+	u.cmd.WaitDelay = 5 * time.Second
+	var err error
+	if u.out, err = u.cmd.StdoutPipe(); err == nil {
+		err = u.cmd.Start()
+	}
+	if err != nil {
+		u.end = errors.New(tool + " cannot be started")
+	}
+	return u
+}
+
+// Read waits for the program only after all of its output has been read. The other way
+// round, a disk that is slow for a moment would make a good dump look cut off.
+func (u *unpacker) Read(p []byte) (int, error) {
+	if u.end != nil {
+		return 0, u.end
+	}
+	n, err := u.out.Read(p)
+	if err != nil {
+		u.end = io.EOF
+		if err := errors.Join(notEOF(err), u.cmd.Wait()); err != nil && !errors.Is(err, exec.ErrWaitDelay) {
+			u.end = errors.New(filepath.Base(u.cmd.Path) + " cannot decompress it")
+			if u.cmd.ProcessState != nil && !u.cmd.ProcessState.Exited() {
+				u.end = errKilled
+			}
 		}
-		w.Close()
-	}()
-	return &unpacker{r, cancel}
+		return n, u.end
+	}
+	return n, nil
+}
+
+func notEOF(err error) error {
+	if err == io.EOF {
+		return nil
+	}
+	return err
 }
 
 func (u *unpacker) Close() error {
 	u.cancel()
-	return u.ReadCloser.Close()
+	if u.end == nil {
+		u.end = os.ErrClosed
+		u.out.Close()
+		_ = u.cmd.Wait()
+	}
+	return nil
 }
 
 // headTail keeps the first and last 4 KB written to it.

@@ -279,7 +279,7 @@ func TestDumps(t *testing.T) {
 		"e/wiki-2026-06-09_0200.dump": custom,
 		"e/wiki-old-2026-06-09.dump":  custom,
 		"f/m[1].archive":              mongo,
-		"g/all.sql":                   "--\n-- PostgreSQL database cluster dump\n--\n-- Dumped from database version 16.1\nCREATE DATABASE shop WITH TEMPLATE = template0;\n",
+		"g/all.sql":                   "--\n-- PostgreSQL database cluster dump\n--\n-- Dumped from database version 16.1\nCREATE DATABASE shop WITH TEMPLATE = template0;\n\\connect shop\nCREATE TABLE public.orders (\n",
 		"h/empty.sql":                 "",
 		"i/notes.sql":                 "select 1;",
 	}.propose(t, true, 1<<20, "/")
@@ -287,7 +287,7 @@ func TestDumps(t *testing.T) {
 	want(t, got, "wiki", "postgres", "/e", "dump=e/wiki-[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]_[0-9][0-9][0-9][0-9].dump", "image=docker.io/library/postgres:17.12")
 	want(t, got, "wiki-old", "postgres", "/e", "dump=e/wiki-old-*.dump")
 	want(t, got, "m-1", "mongodb", "/f/m[1].archive", "folder=f", `dump=m\[1].archive`, "database=shop", "collection="+FillIn, "version=7.0")
-	want(t, got, "g", "postgres", "/g/all.sql", "database=shop")
+	want(t, got, "shop-2", "postgres", "/g/all.sql", "database=shop")
 	want(t, got, "empty", "postgres", "/h/empty.sql")
 	contains(t, out, "/h/empty.sql, is empty", "Not used, because not made by pg_dump, mysqldump, mariadb-dump or mongodump --archive: /i/notes.sql.", "Collections in it: shop.orders.")
 

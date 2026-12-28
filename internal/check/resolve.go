@@ -1,6 +1,7 @@
 package check
 
 import (
+	"cmp"
 	"errors"
 	"io/fs"
 	"os"
@@ -9,6 +10,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/kinryulabs/undisaster/internal/dated"
 )
 
 var (
@@ -24,71 +27,102 @@ const maxLinks = 40 // as Linux does
 
 // Resolve finds pattern in the restored tree and returns its real path, with every
 // link below root already followed. Globs work per path component (no "**"), skip dot
-// files unless they ask for them, and the most recently modified match wins; equal
-// times go to the name that sorts last, which suits names with dates in them.
+// files unless they ask for them. The newest match wins: by the dates in the names if all
+// have one, then by file time, then by the name that sorts last.
 //
 // Links are followed as if root were "/", because that is what they meant on the
 // machine that was backed up. os.Root refuses absolute links outright, so it cannot be
 // used here. An error wraps ErrOutside, ErrDangling or fs.ErrNotExist when the path is
 // not in the backup; anything else means it could not be looked up.
 func Resolve(root, pattern string) (string, error) {
-	rel, err := resolveRel(root, pattern)
+	p, _, err := ResolveDated(root, pattern)
+	return p, err
+}
+
+// ResolveDated also returns the date that the name has where the pattern has a wildcard,
+// or zero.
+func ResolveDated(root, pattern string) (string, time.Time, error) {
+	rel, at, err := resolveDated(root, pattern)
 	if err != nil {
-		return "", err
+		return "", at, err
 	}
-	return filepath.Join(root, rel), nil
+	return filepath.Join(root, rel), at, nil
 }
 
 // resolveRel is Resolve, relative to root and slash-separated. "" is root itself.
 func resolveRel(root, pattern string) (string, error) {
+	rel, _, err := resolveDated(root, pattern)
+	return rel, err
+}
+
+func resolveDated(root, pattern string) (string, time.Time, error) {
+	var none time.Time
 	if pattern == "" {
-		return "", errEmptyPath
+		return "", none, errEmptyPath
 	}
 	clean, err := cleanRel(pattern)
 	if err != nil {
-		return "", err
+		return "", none, err
 	}
 	t := tree(root)
-	found := []string{""}
+	found := []hit{{}}
 	for _, part := range strings.Split(clean, "/") {
 		if part == "" {
 			continue
 		}
-		var next []string
+		var next []hit
 		var firstErr error
 		for _, at := range found {
-			hits, err := t.match(at, part)
+			hits, err := t.match(at.path, part)
 			if err != nil && (firstErr == nil || errors.Is(firstErr, fs.ErrNotExist)) {
 				firstErr = err
 			}
-			next = append(next, hits...)
+			for _, h := range hits {
+				next = append(next, hit{h.path, at.name + "/" + h.name})
+			}
 		}
 		if len(next) == 0 {
 			if firstErr == nil {
 				firstErr = fs.ErrNotExist
 			}
-			return "", firstErr
+			return "", none, firstErr
 		}
 		found = next
 	}
-	if len(found) == 1 {
-		return found[0], nil
+	var dates []time.Time
+	if dated.Times([]string{clean}) == nil { // else the pattern names a date itself
+		names := make([]string, len(found))
+		for i, f := range found {
+			names[i] = f.name
+		}
+		dates = dated.Times(names)
 	}
-	best, bestTime := "", time.Time{}
+	best, bestTime, bestDate := "", none, none
 	for i, f := range found {
-		info, err := os.Lstat(t.host(f))
+		var date time.Time
+		if dates != nil {
+			date = dates[i]
+		}
+		if len(found) == 1 {
+			return f.path, date, nil
+		}
+		info, err := os.Lstat(t.host(f.path))
 		if err != nil {
 			continue
 		}
-		if m := info.ModTime(); i == 0 || m.After(bestTime) || (m.Equal(bestTime) && f > best) {
-			best, bestTime = f, m
+		m := info.ModTime()
+		if best == "" || cmp.Or(date.Compare(bestDate), m.Compare(bestTime), strings.Compare(f.path, best)) > 0 {
+			best, bestTime, bestDate = f.path, m, date
 		}
 	}
 	if best == "" {
-		return "", fs.ErrNotExist
+		return "", none, fs.ErrNotExist
 	}
-	return best, nil
+	return best, bestDate, nil
 }
+
+// hit is a match, and what the wildcards in the pattern found on the way to it.
+type hit struct{ path, name string }
 
 // cleanRel makes p relative to the tree. Going above the top is an error.
 func cleanRel(p string) (string, error) {
@@ -108,10 +142,10 @@ type tree string
 func (t tree) host(rel string) string { return filepath.Join(string(t), rel) }
 
 // match returns what one pattern component names inside the folder at.
-func (t tree) match(at, part string) ([]string, error) {
+func (t tree) match(at, part string) ([]hit, error) {
 	p, err := t.follow(at, part)
 	if err == nil {
-		return []string{p}, nil
+		return []hit{{path: p}}, nil
 	}
 	if !strings.ContainsAny(part, `*?[\`) || !errors.Is(err, fs.ErrNotExist) {
 		return nil, err
@@ -123,7 +157,7 @@ func (t tree) match(at, part string) ([]string, error) {
 	if err != nil {
 		return nil, bare(err)
 	}
-	var hits []string
+	var hits []hit
 	var firstErr error
 	for _, e := range entries {
 		if strings.HasPrefix(e.Name(), ".") && !strings.HasPrefix(part, ".") {
@@ -134,7 +168,7 @@ func (t tree) match(at, part string) ([]string, error) {
 		}
 		p, err := t.follow(at, e.Name())
 		if err == nil {
-			hits = append(hits, p)
+			hits = append(hits, hit{p, e.Name()})
 		} else if firstErr == nil {
 			firstErr = err
 		}

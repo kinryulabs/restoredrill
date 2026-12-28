@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"time"
 
+	"github.com/kinryulabs/undisaster/internal/dated"
 	"github.com/kinryulabs/undisaster/internal/model"
 )
 
@@ -26,7 +27,7 @@ func urlHost(raw string) string {
 var archiveName = regexp.MustCompile(`(?i)\.(tar|tgz|tbz2|txz|tzst|zip|7z|tar\.[a-z0-9]+)$`)
 
 func files(ctx context.Context, env *model.Env, c model.Check) verdict {
-	start, err := Resolve(env.Root, c.Path)
+	start, named, err := ResolveDated(env.Root, c.Path)
 	if err != nil {
 		return missingPath(env.Root, c.Path, err)
 	}
@@ -41,6 +42,10 @@ func files(ctx context.Context, env *model.Env, c model.Check) verdict {
 	needTime := c.Newest > 0
 	if needTime && env.Snapshot.Time.IsZero() {
 		return unproven("The time of the backup is not known, so the age of the files cannot be judged.")
+	}
+	if needTime && !named.IsZero() && env.Snapshot.Time.Sub(dated.Latest(named)) > c.Newest.D() {
+		return fail("The newest has the date %s in its name, long before the backup; the limit is %s. Its file date may be newer, as old files get when they are copied again and again.",
+			named.Format("2 Jan 2006"), span(c.Newest.D()))
 	}
 	// The app may already be running on this copy and writing to it. A file changed
 	// after the snapshot cannot show how recent the backup is.

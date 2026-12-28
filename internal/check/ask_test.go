@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -129,4 +131,27 @@ func TestLongAnswer(t *testing.T) {
 		return err
 	}}
 	want(t, Run(context.Background(), env, model.Check{Type: "files_match", Service: "pg", Query: "SELECT path", Root: "."}), model.Fail, "1,000,000 of 1,000,000 files")
+}
+
+// A real process that has ended does not wait for rows to be looked at one by one.
+func TestSlowLookups(t *testing.T) {
+	env := newEnv(t)
+	env.Engine = &flaky{do: func(ctx context.Context, _ int, mark string, w io.Writer) error {
+		cmd := exec.CommandContext(ctx, "sh", "-c", `i=0; while [ $i -lt 3000 ]; do echo "photos/$i.jpg"; i=$((i+1)); done; echo "$1"`, "sh", mark)
+		cmd.Stdout = w
+		cmd.WaitDelay = 50 * time.Millisecond
+		return cmd.Run()
+	}}
+	n := 0
+	err := queryService(context.Background(), env, "my", "SELECT path", false, func(value) bool {
+		time.Sleep(200 * time.Microsecond)
+		n++
+		return true
+	})
+	if err != nil || n != 3000 {
+		t.Errorf("%d rows, %v", n, err)
+	}
+	if left, _ := filepath.Glob(filepath.Join(filepath.Dir(env.Root), "answer-*")); len(left) > 0 {
+		t.Errorf("left behind: %v", left)
+	}
 }

@@ -9,7 +9,7 @@ import (
 )
 
 const (
-	clock    = `(?:[-_.T ]*[0-2]\d[-_.:h]?[0-5]\d(?:[-_.:m]?[0-5]\d)?(?:[-_.]?\d{3,9})?(?:[ms]\b)?)?Z?`
+	clock    = `(?:[-_.T ]*[0-2]\d[-_.:h]?[0-5]\d(?:[-_.:m]?[0-5]\d)?(?:[-_.]?\d{3,9})?(?:[ms]\b)?|[-_.T ][0-2]\d[hZ]?\b)?Z?`
 	dayNames = `monday|tuesday|wednesday|thursday|friday|saturday|sunday|mon|tue|wed|thu|fri|sat|sun`
 	months   = `january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|oct|nov|dec`
 )
@@ -41,7 +41,10 @@ type undated struct {
 // whole tells whether the name was nothing but a date.
 func (u undated) whole() bool { return (u.full || u.month) && u.loose == "*" }
 
-func undate(name string) undated {
+func undate(name string) undated { return undateAs(name, false) }
+
+// undateAs leaves a number behind the date where it is if it is part of the name.
+func undateAs(name string, isName bool) undated {
 	// \b takes _ for a letter; most names of dumps do not.
 	plain := strings.ReplaceAll(name, "_", "-")
 	u := undated{}
@@ -57,6 +60,10 @@ func undate(name string) undated {
 	for _, m := range at {
 		from, to := m[0], m[1]
 		if u.full {
+			if isName {
+				to = from + beforeNumber(plain[from:to])
+				m[1] = to
+			}
 			from, to = widen(plain, last, from, to)
 		}
 		between := globEscape.Replace(name[last:from])
@@ -206,6 +213,9 @@ func seriesKey(p string) string {
 	}
 	return strings.Join(parts, "/")
 }
+
+// Undated returns p with a * for every date in it.
+func Undated(p string) string { return unescape.Replace(seriesKey(p)) }
 
 // Many backup programs keep some of their dumps for longer, in folders or under names
 // with these words. The most frequent come first.
