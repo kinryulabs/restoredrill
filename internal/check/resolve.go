@@ -90,12 +90,13 @@ func resolveDated(root, pattern string) (string, time.Time, error) {
 		found = next
 	}
 	var dates []time.Time
-	if dated.Times([]string{clean}) == nil { // else the pattern names a date itself
+	calendar := false
+	if own, _ := dated.Times([]string{clean}); own == nil { // else the pattern names a date itself
 		names := make([]string, len(found))
 		for i, f := range found {
 			names[i] = f.name
 		}
-		dates = dated.Times(names)
+		dates, calendar = dated.Times(names)
 	}
 	best, bestTime, bestDate := "", none, none
 	for i, f := range found {
@@ -104,6 +105,9 @@ func resolveDated(root, pattern string) (string, time.Time, error) {
 			date = dates[i]
 		}
 		if len(found) == 1 {
+			if !calendar {
+				date = none
+			}
 			return f.path, date, nil
 		}
 		info, err := os.Lstat(t.host(f.path))
@@ -117,6 +121,9 @@ func resolveDated(root, pattern string) (string, time.Time, error) {
 	}
 	if best == "" {
 		return "", none, fs.ErrNotExist
+	}
+	if !calendar { // good enough to put them in order, but not to tell their age
+		bestDate = none
 	}
 	return best, bestDate, nil
 }

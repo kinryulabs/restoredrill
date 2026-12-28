@@ -6,6 +6,7 @@ vars:
   min_users: {help: "fewest user accounts you would expect", default: "1"}
   min_repos: {help: "fewest repositories you would expect, all owners together", default: "1"}
   used_within: {help: "someone logged in, pushed or commented at most this long before the backup; empty to skip", default: "30d"}
+  secret_key_elsewhere: {help: "yes if app.ini on the live server has no SECRET_KEY, because it is in the environment", default: "no"}
   max_branches_off: {help: "branches that may be at another commit than the database says, or repositories it does not know, for backups made while people were working", default: "0"}
   max_missing: {help: "attachments, LFS files and packages that may be missing or have the wrong size", default: "0"}
 services:
@@ -24,12 +25,21 @@ services:
       GITEA__cache__ADAPTER: memory
       GITEA__session__PROVIDER: memory
       GITEA__queue__TYPE: channel
+      GITEA__indexer__ISSUE_INDEXER_TYPE: db # needs no search server, and no index from the backup
+      GITEA__indexer__REPO_INDEXER_ENABLED: "false"
+    # Looks at the settings before the image and Gitea add to them.
+    command:
+      - sh
+      - -c
+      - |
+        grep -qE '^[[:space:]]*SECRET_KEY(_URI)?[[:space:]]*=' /data/gitea/conf/app.ini 2>/dev/null && touch /has-secret-key
+        exec /usr/bin/s6-svscan /etc/s6
     ready:
       http: {url: "http://gitea:3000/api/healthz"}
       timeout: 10m # a newer version first brings the database up to date
 checks:
   - type: files
-    name: Gitea's settings and keys are in the backup
+    name: Gitea's settings are in the backup
     path: "${data}/gitea/conf/app.ini"
     min_bytes: 1
   - type: sqlite
@@ -63,6 +73,18 @@ checks:
     root: "${data}"
     min: 0 # a server without any is fine
     max_missing: "${max_missing}"
+  - type: exec
+    name: The settings hold the key for stored passwords and second factors
+    service: gitea
+    show: true
+    # An empty SECRET_KEY is fine: the image writes that when it is set up without the
+    # web page, and Gitea then uses a built-in key. Only a lost line is a loss.
+    command:
+      - sh
+      - -c
+      - '[ -f /has-secret-key ] || [ "$1" = yes ] || { echo "app.ini has no line for SECRET_KEY"; exit 1; }'
+      - sh
+      - "${secret_key_elsewhere}"
   - type: http
     name: Gitea runs on the restored data
     http: {url: "http://gitea:3000/api/healthz", contains: '"status": "pass"'} # also asks the database
@@ -135,6 +157,7 @@ checks:
         for repo in /data/git/repositories/*/*.git; do
           [ -d "$repo" ] || continue
           out=$(git -C "$repo" fsck --full --no-dangling --no-progress 2>&1) && continue
+          [ $? -le 128 ] || { echo "git was killed, perhaps for lack of memory"; exit 126; }
           echo "$out" | grep -qvE '^((error|warning) in |notice: |warning: )' && bad=1 && echo "$${repo#/data/git/repositories/}"
         done
         exit $bad

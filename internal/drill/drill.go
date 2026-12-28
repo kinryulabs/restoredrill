@@ -374,6 +374,9 @@ func (r *Runner) run(ctx context.Context, d model.Drill, runDir string, res *mod
 			c.Detail = "The newest backup is dated in the future, so its age cannot be judged. Check this machine's clock, and for a plain folder look for a file with a wrong date."
 		case age > limit:
 			c.Status = model.Fail
+		case snap.OldByName(limit):
+			c.Status = model.Error
+			c.Detail = fmt.Sprintf("The newest backup has the date %s in its name, but its file is new; the limit is %s. Old backups may be copied again and again. If the date means something else, name the file without *.", snap.Named.Format("2 Jan 2006"), human(limit))
 		}
 		add(res, c)
 	}

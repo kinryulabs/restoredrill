@@ -7,6 +7,8 @@ import (
 	"io"
 	"io/fs"
 	"time"
+
+	"github.com/kinryulabs/undisaster/internal/dated"
 )
 
 // Status is the outcome of a check or a whole drill.
@@ -229,6 +231,13 @@ type Check struct {
 type Snapshot struct {
 	ID   string    `json:"id"`
 	Time time.Time `json:"time"`
+	// Named is the date in the name, if that is where the time was not taken from.
+	Named time.Time `json:"-"`
+}
+
+// OldByName tells that a snapshot which looks recent has an old date in its name.
+func (s Snapshot) OldByName(limit time.Duration) bool {
+	return !s.Named.IsZero() && time.Since(dated.Latest(s.Named)) > limit
 }
 
 // Source reads backups. Implementations must never write to the backup.

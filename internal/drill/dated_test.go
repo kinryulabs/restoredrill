@@ -15,7 +15,7 @@ import (
 // The dump job has died, but the folder is copied every night with new file times.
 func TestOldDumpWithNewFileTime(t *testing.T) {
 	for name, want := range map[string]model.Status{
-		"app/shop-" + time.Now().AddDate(0, 0, -41).Format("2006-01-02") + ".sql": model.Fail,
+		"app/shop-" + time.Now().AddDate(0, 0, -41).Format("2006-01-02") + ".sql": model.Error,
 		"app/shop-" + time.Now().Format("2006-01-02") + ".sql":                    model.Pass,
 	} {
 		d := appDrill()
@@ -27,7 +27,7 @@ func TestOldDumpWithNewFileTime(t *testing.T) {
 		src := good()
 		src.files = map[string]string{name: "-- PostgreSQL database dump\n--\n-- PostgreSQL database dump complete\n--\n"}
 		res := (&Runner{WorkDir: t.TempDir(), Source: src, Engine: &fakeEngine{running: true}}).Run(context.Background(), d)
-		if res.Status != want || (want == model.Fail && !strings.Contains(res.Summary, "in its name")) {
+		if res.Status != want || (want == model.Error && !strings.Contains(res.Summary, "in its name")) {
 			t.Errorf("%s: %s", name, res.Summary)
 		}
 	}

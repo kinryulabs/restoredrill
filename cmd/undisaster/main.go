@@ -277,6 +277,9 @@ func preflight(ctx context.Context, cfg *model.Config, names []string, out io.Wr
 			if age := time.Since(snap.Time); age > d.MaxAge.D() {
 				return "", fmt.Errorf("the newest backup is from %s, which is older than max_age allows", snap.Time.Local().Format("2 Jan 2006, 15:04"))
 			}
+			if snap.OldByName(d.MaxAge.D()) {
+				return "", fmt.Errorf("the newest backup has the date %s in its name, which is older than max_age allows", snap.Named.Format("2 Jan 2006"))
+			}
 			size, err := src.Size(ctx, snap)
 			if err != nil {
 				return "", err
@@ -342,6 +345,8 @@ func newestBackup(ctx context.Context, d model.Drill) model.Status {
 		return model.Error
 	case time.Since(snap.Time) > d.MaxAge.D():
 		return model.Fail
+	case snap.OldByName(d.MaxAge.D()):
+		return model.Error
 	}
 	return model.Pass
 }

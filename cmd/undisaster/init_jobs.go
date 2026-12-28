@@ -2,11 +2,11 @@ package main
 
 import (
 	"fmt"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/kinryulabs/undisaster/internal/dated"
 	"github.com/kinryulabs/undisaster/internal/discover"
 	"github.com/kinryulabs/undisaster/internal/model"
 	"github.com/kinryulabs/undisaster/internal/source"
@@ -20,26 +20,15 @@ type unit struct {
 	newHost, newPaths bool
 }
 
-// madeUpHost matches the names that Docker, Podman and Kubernetes give to containers.
-var madeUpHost = regexp.MustCompile(`^(?:[0-9a-f]{12}|(.+)-\d{8,10}-[0-9a-z]{5}|(.+)-[0-9a-f]{8,10}-[0-9a-z]{5})$`)
-
-func steadyHost(host string) (string, bool) {
-	m := madeUpHost.FindStringSubmatch(host)
-	if m == nil {
-		return host, false
-	}
-	return m[1] + m[2] + "-*", true
-}
-
 // units puts together the jobs that differ only by a made-up host or a date in a path.
 func units(jobs []source.Job) (out []unit) {
 	groups := map[string][]int{}
 	var keys []string
 	for i, j := range jobs {
-		host, _ := steadyHost(j.Host)
+		host, _ := source.SteadyHost(j.Host)
 		parts := []string{host}
 		for _, p := range j.Paths {
-			parts = append(parts, discover.Undated(p))
+			parts = append(parts, dated.Strip(p))
 		}
 		key := strings.Join(parts, "\x00")
 		if groups[key] == nil {
@@ -97,10 +86,10 @@ func pickUnit(spec model.SourceSpec, jobs []source.Job, u unit) (out model.Sourc
 		if sourceNotes == nil {
 			sourceNotes = map[string]string{}
 		}
-		if discover.Undated(out.Path) != out.Path {
+		if dated.Strip(out.Path) != out.Path {
 			sourceNotes["path"] = discover.CheckThis + "it has a date in it. If the next backup has another, give the job a --tag, and name that here under tags"
 		}
-		if _, madeUp := steadyHost(u.Host); madeUp && out.Host != "" {
+		if _, madeUp := source.SteadyHost(u.Host); madeUp && out.Host != "" {
 			sourceNotes["host"] = discover.CheckThis + "looks made up for a container. If the next backup comes from another, give the job a fixed --host"
 		}
 		return out, sourceNotes, notes
@@ -137,7 +126,7 @@ func (u unit) title() string {
 	paths := slices.Clone(u.Paths[:min(len(u.Paths), 5)])
 	if u.newPaths {
 		for i, p := range paths {
-			paths[i] = discover.Undated(p)
+			paths[i] = dated.Strip(p)
 		}
 	}
 	host := "host " + u.Host

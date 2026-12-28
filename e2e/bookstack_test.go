@@ -96,11 +96,15 @@ func TestBookStack(t *testing.T) {
 	upload("attachments", "file", "notes.txt", map[string]string{"name": "Notes", "uploaded_to": bread}, []byte("Dear gran"))
 	post("attachments", map[string]string{"name": "A link", "uploaded_to": bread, "link": "https://example.com"})
 
+	sql(`INSERT INTO images (name, url, path, type, created_by, updated_by, uploaded_to, created_at, updated_at) VALUES ('logo.jpg',
+		'https://wiki.example.com/uploads/images/system/2026-01/logo.jpg', '/uploads/images/system/2026-01/logo.jpg', 'system', 1, 1, 0, now(), now())`)
 	dump("dumps/good.sql", "livedb")
 	sql("CREATE DATABASE nothing")
 	dump("dumps/empty-database.sql", "nothing")
 	l.stop(app)
 	// Settings that only fit the live server's surroundings.
+	l.asRoot(`cd bookstack/www; mkdir -p uploads/images/system/2026-01
+		cp "$(find uploads/images/gallery -name '*.jpg' | head -n 1)" uploads/images/system/2026-01/logo.jpg`)
 	l.asRoot(`cat >> bookstack/www/.env <<'END'
 DATABASE_URL=mysql://liveuser:not-a-real-password@live-db.example/livedb
 MYSQL_ATTR_SSL_CA=/certs/live-ca.pem
@@ -108,6 +112,9 @@ CACHE_DRIVER=redis
 SESSION_DRIVER=redis
 REDIS_SERVERS=live-redis.example:6379:0
 END`)
+	sql("UPDATE activities SET created_at = created_at + INTERVAL 8 HOUR; UPDATE entities SET updated_at = updated_at + INTERVAL 8 HOUR")
+	dump("dumps/time-zone.sql", "livedb")
+	sql("UPDATE activities SET created_at = created_at - INTERVAL 8 HOUR; UPDATE entities SET updated_at = updated_at - INTERVAL 8 HOUR")
 	sql(`UPDATE activities SET created_at = created_at - INTERVAL 60 DAY;
 		UPDATE entities SET created_at = created_at - INTERVAL 60 DAY, updated_at = updated_at - INTERVAL 60 DAY`)
 	dump("dumps/stale.sql", "livedb")
@@ -130,7 +137,9 @@ END`)
 	}
 	const image = `f=$(find uploads/images/gallery -name '*.jpg' -not -path '*thumbs-*' -not -path '*scaled-*'); [ -f "$f" ]; `
 	const letter = `f=$(find files -name '*-pdf'); [ -f "$f" ]; `
-	broken("secure-images", "mv uploads/images/* images/")
+	broken("secure-images", "for d in uploads/images/*; do [ $d = uploads/images/system ] || mv $d images/; done")
+	broken("logo-lost", "rm -r uploads/images/system")
+	broken("files-are-error-pages", `find uploads files -type f -size +0 -exec sh -c 'echo "<!DOCTYPE html><html><body>502 Bad Gateway</body></html>" > "$1"' sh {} ';'`)
 	broken("thumbnails-lost", "find uploads -type d -name 'thumbs-*' -prune -exec rm -r {} +; find uploads -type d -name 'scaled-*' -prune -exec rm -r {} +")
 	broken("one-image-lost", image+`rm "$f"`)
 	broken("one-image-cut-off", image+`truncate -s $(($(wc -c < "$f") - 100)) "$f"`)
@@ -150,6 +159,9 @@ END`)
 	}
 	run("healthy", "healthy", model.Pass, "good.sql", "Every attachment", "All 2 files")
 	run("secure-images", "secure-images", model.Pass, "good.sql", "Every uploaded image")
+	run("time-zone", "healthy", model.Pass, "time-zone.sql", "BookStack was in use")
+	run("logo-lost", "logo-lost", model.Fail, "good.sql", "The logo and icons", "missing")
+	run("files-are-error-pages", "files-are-error-pages", model.Fail, "good.sql", "cut off or scrambled", "-pdf")
 	run("thumbnails-lost", "thumbnails-lost", model.Pass, "good.sql", "Every uploaded image")
 	run("uploads-left-out", "uploads-left-out", model.Fail, "good.sql", "Every uploaded image", "is not in the backup")
 	run("attachments-left-out", "attachments-left-out", model.Fail, "good.sql", "Every attachment", "is not in the backup")

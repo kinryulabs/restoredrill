@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kinryulabs/undisaster/internal/dated"
 	"github.com/kinryulabs/undisaster/internal/model"
 )
 
@@ -235,6 +236,9 @@ func shorten(stderr string) string {
 		case strings.HasPrefix(line, "ignoring error for ") && detail == "":
 			detail = strings.TrimPrefix(line, "ignoring error for ")
 		}
+		if mark := strings.ToLower(line); detail == "" && (strings.Contains(mark, "integrity error") || strings.Contains(mark, "checksum mismatch")) { // borg says more after it
+			detail = line
+		}
 		if !strings.Contains(line, "Error is not recoverable") && !strings.Contains(line, "Exiting with failure status") { // tar's last words
 			last = line
 		}
@@ -357,10 +361,15 @@ func oneJob(all []listed, tagged bool) error {
 	slices.SortFunc(jobs, func(a, b job) int { return b.newest.Compare(a.newest) })
 	if tagged {
 		inTurn := true
+		kinds := map[string]bool{}
+		for _, j := range jobs { // two ordinary hosts are two jobs, of which one may have stopped
+			host, _ := SteadyHost(j.host)
+			kinds[host+" "+dated.Strip(j.paths)] = true
+		}
 		for i := range jobs[1:] {
 			inTurn = inTurn && jobs[i+1].newest.Before(jobs[i].oldest)
 		}
-		if inTurn {
+		if inTurn && len(kinds) == 1 {
 			return nil
 		}
 	}
@@ -462,4 +471,16 @@ func (r *restic) restore(ctx context.Context, s model.Snapshot, dest string, inc
 		}
 	}
 	return nil
+}
+
+// madeUpHost matches the names that Docker, Podman and Kubernetes give to containers.
+var madeUpHost = regexp.MustCompile(`^(?:[0-9a-f]{12}|(.+)-\d{8,10}-[0-9a-z]{5}|(.+)-[0-9a-f]{8,10}-[0-9a-z]{5})$`)
+
+// SteadyHost returns the part of a made-up host name that stays, if it is one.
+func SteadyHost(host string) (string, bool) {
+	m := madeUpHost.FindStringSubmatch(host)
+	if m == nil {
+		return host, false
+	}
+	return m[1] + m[2] + "-*", true
 }

@@ -87,17 +87,26 @@ checks:
   - type: sql
     name: BookStack was in use shortly before the backup
     service: database
+    # In the time zone of APP_TIMEZONE, which is not stored.
     query: >-
-      SELECT unix_timestamp(max(t)) FROM (SELECT max(created_at) AS t FROM activities
+      SELECT max(t) FROM (SELECT max(created_at) AS t FROM activities
       UNION ALL SELECT max(updated_at) FROM entities) AS uses
     newest: "${used_within}"
   - type: files_match
     name: Every uploaded image is there
     service: database
-    query: SELECT path FROM images
+    query: SELECT path FROM images WHERE type <> 'system'
     root: "${data}/${images}"
     strip_prefix: /uploads/images/
     min: 0 # a server without any is fine
+    max_missing: "${max_missing}"
+  - type: files_match
+    name: The logo and icons are there
+    service: database
+    query: SELECT path FROM images WHERE type = 'system'
+    root: "${data}/www/uploads/images" # whatever STORAGE_TYPE says
+    strip_prefix: /uploads/images/
+    min: 0
     max_missing: "${max_missing}"
   - type: files_match
     name: Every attachment is there
@@ -121,20 +130,6 @@ checks:
       - |
         error_reporting(0);
         function stop($code, $why) { echo $why, "\n"; exit($code); }
-        try {
-          require "/app/www/vendor/autoload.php";
-          $app = require "/app/www/bootstrap/app.php";
-          $app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
-          $db = $app->make("db");
-          $admin = $db->table("role_user")->join("roles", "roles.id", "=", "role_id")->where("system_name", "admin")->min("user_id");
-          if (!$admin) stop(126, "there is no administrator to ask as");
-          $id = bin2hex(random_bytes(16));
-          $secret = bin2hex(random_bytes(16));
-          $db->table("api_tokens")->insert(["name" => "undisaster", "token_id" => $id, "user_id" => $admin,
-            "secret" => password_hash($secret, PASSWORD_BCRYPT), "expires_at" => "2100-01-01"]);
-        } catch (Throwable $e) {
-          stop(126, "no access token could be made");
-        }
         function ask($path) {
           global $id, $secret;
           $c = curl_init("http://127.0.0.1/api/" . $path);
@@ -145,9 +140,23 @@ checks:
           if ($status != 200) stop(1, "BookStack answered with HTTP status $status");
           return $body;
         }
-        $list = ask("pages?count=1&sort=-updated_at");
-        if ($list["total"] < $argv[1]) stop(1, "it shows $list[total] pages, and at least $argv[1] were expected");
-        if ($list["total"] > 0 && !isset(ask("pages/" . $list["data"][0]["id"])["html"])) stop(1, "the newest page does not open");
+        try {
+          require "/app/www/vendor/autoload.php";
+          $app = require "/app/www/bootstrap/app.php";
+          $app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
+          $db = $app->make("db");
+          $admin = $db->table("role_user")->join("roles", "roles.id", "=", "role_id")->where("system_name", "admin")->min("user_id");
+          if (!$admin) stop(1, "nobody is an administrator"); // BookStack never lets the last one go
+          $id = bin2hex(random_bytes(16));
+          $secret = bin2hex(random_bytes(16));
+          $db->table("api_tokens")->insert(["name" => "undisaster", "token_id" => $id, "user_id" => $admin,
+            "secret" => password_hash($secret, PASSWORD_BCRYPT), "expires_at" => "2100-01-01"]);
+          $list = ask("pages?count=1&sort=-updated_at");
+          if ($list["total"] < $argv[1]) stop(1, "it shows $list[total] pages, and at least $argv[1] were expected");
+          if ($list["total"] > 0 && !isset(ask("pages/" . $list["data"][0]["id"])["html"])) stop(1, "the newest page does not open");
+        } catch (Throwable $e) {
+          stop(126, "the check itself failed: " . get_class($e));
+        }
       - "${min_pages}"
   - type: exec
     name: No image, PDF or office file is cut off or scrambled
@@ -160,15 +169,18 @@ checks:
       - memory_limit=1G
       - -r
       - |
+        set_exception_handler(function ($e) { echo "the check itself failed: ", get_class($e), "\n"; exit(126); });
+        register_shutdown_function(function () { if ((error_get_last()["type"] ?? 0) & E_ERROR) exit(126); });
         function cut($file) {
           $size = filesize($file);
-          $head = file_get_contents($file, false, null, 0, 12);
+          $head = file_get_contents($file, false, null, 0, 300);
           $tail = file_get_contents($file, false, null, max(0, $size - 70000));
           if (str_starts_with($head, "\x89PNG")) return !str_contains($tail, "IEND");
           if (str_starts_with($head, "%PDF-")) return !str_contains($tail, "%%EOF");
           if (str_starts_with($head, "PK\x03\x04")) return !str_contains($tail, "PK\x05\x06");
-          if (str_starts_with($head, "RIFF")) return unpack("V", $head, 4)[1] + 8 > $size;
-          if (str_starts_with($head, "\xff\xd8\xff") && $size < 200000000) {
+          if (str_starts_with($head, "RIFF")) return substr($head, 8, 4) === "WEBP" && unpack("V", $head, 4)[1] + 8 > $size;
+          if (str_starts_with($head, "\xff\xd8\xff")) {
+            if ($size > 200000000) return false; // too large to read whole
             // The end must come after the start of the last picture: the first can be a preview.
             $all = file_get_contents($file);
             $last = preg_match_all('/\xff\xda\x00[\x08\x0a\x0c\x0e][\x01-\x04]/', $all, $m, PREG_OFFSET_CAPTURE) ? end($m[0])[1] : 0;
@@ -177,8 +189,9 @@ checks:
           // Attachments are called something-pdf. Text and other known kinds are left alone: they were
           // called that on the live server too. An office file with a password starts like an old one.
           if (preg_match('/^(?:....ftyp|GIF8|BM|II\*|MM\x00|\xd0\xcf\x11\xe0|Rar!|7z|\x1f\x8b)/s', $head)) return false;
-          return preg_match('/[-.](pdf|png|jpe?g|webp|zip|docx|xlsx|pptx|odt|ods|odp|epub)$/i', $file)
-            && ($size == 0 || preg_match('/[\x00-\x08]/', $head . substr($tail, 0, 1000)));
+          if (!preg_match('/[-.](pdf|png|jpe?g|webp|zip|docx|xlsx|pptx|odt|ods|odp|epub)$/i', $file)) return false;
+          // An error page saved in place of the file, or scrambled data. Other text is left alone.
+          return $size == 0 || preg_match('/^\s*<(!doctype html|html)/i', $head) || preg_match('/[\x00-\x08]/', $head . substr($tail, 0, 1000));
         }
         $bad = [];
         foreach (["files", "uploads", "images"] as $folder) {
