@@ -234,6 +234,23 @@ checks:
     min: 0 # a site without any is fine
     max_missing: "${max_missing}"
   - type: exec
+    name: The database has all tables of WordPress itself
+    service: wordpress
+    show: true
+    # WordPress gets by without some of them, and just shows less.
+    command:
+      - php
+      - -r
+      - |
+        require "/checks.php";
+        $have = array_map("strtolower", array_column($db->query("SHOW TABLES")->fetch_all(), 0));
+        $lost = [];
+        foreach (["commentmeta", "comments", "links", "options", "postmeta", "posts", "term_relationships", "term_taxonomy", "termmeta", "terms", "usermeta", "users"] as $table) {
+          if (!in_array(strtolower($argv[1] . $table), $have)) $lost[] = "$argv[1]$table is missing\n";
+        }
+        if ($lost) { echo implode($lost); exit(1); }
+      - "${table_prefix}"
+  - type: exec
     name: The theme and all active plugins are in the backup
     service: wordpress
     show: true
