@@ -65,13 +65,28 @@ services:
         # itself breaks, that says nothing about the backup: 126.
         cat > /checks.php <<'END'
         <?php
-        set_exception_handler(function ($e) { echo "the check itself failed: ", get_class($e), "\n"; exit(126); });
-        register_shutdown_function(function () { if ((error_get_last()["type"] ?? 0) & (E_ERROR | E_PARSE | E_COMPILE_ERROR)) exit(126); });
+        register_shutdown_function(function () { # set_exception_handler does nothing under "php -r"
+          $e = error_get_last();
+          if (!$e || !($e["type"] & (E_ERROR | E_PARSE | E_COMPILE_ERROR))) return;
+          echo "the check itself failed: ", preg_match('/^Uncaught ([\w\\\\]+)/', $e["message"], $m) ? $m[1] : "a PHP error", "\n";
+          exit(126);
+        });
         mysqli_report(MYSQLI_REPORT_ERROR | MYSQLI_REPORT_STRICT);
         $db = new mysqli("database", "root", "undisaster", "${database}");
         $db->set_charset("utf8mb4");
+        $table = $db->query("SELECT table_name FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name LIKE '%usermeta'
+          ORDER BY table_name <> '${table_prefix}usermeta', length(table_name) LIMIT 1")->fetch_row()[0] ?? '${table_prefix}usermeta';
+        if ($table !== '${table_prefix}usermeta') {
+          echo "the tables in the database begin with ", substr($table, 0, -8), ": set table_prefix to that\n";
+          exit(126);
+        }
         function option($prefix, $name) {
           return $GLOBALS["db"]->query("SELECT option_value FROM $${prefix}options WHERE option_name = '$name'")->fetch_row()[0] ?? "";
+        }
+        # Very old entries hold the full path on the live server.
+        function upload($file) {
+          $at = strpos($file, '/${uploads}/');
+          return $at === false ? $file : substr($file, $at + strlen('/${uploads}/'));
         }
         END
         cd /var/www/html
@@ -159,7 +174,12 @@ checks:
   - type: sql
     name: The database has WordPress's tables in it
     service: database
-    query: SELECT count(*) FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = '${table_prefix}users'
+    # Tables that all have another prefix are no fault of the backup. The queries below then
+    # end in an error, and a later check says which prefix it is.
+    query: >-
+      SELECT count(*) FROM information_schema.tables WHERE table_schema = DATABASE() AND (table_name = '${table_prefix}users'
+      OR table_name LIKE '%usermeta' AND NOT EXISTS (SELECT 1 FROM information_schema.tables own
+      WHERE own.table_schema = DATABASE() AND own.table_name IN ('${table_prefix}usermeta', '${table_prefix}options', '${table_prefix}posts')))
     min: 1
   - type: sql
     name: The user accounts are there
@@ -200,15 +220,16 @@ checks:
     name: Every upload is there
     service: database
     # Many sites shrink images and PDFs afterwards without telling WordPress, so for
-    # those the size it noted means little. Below they are checked in another way.
+    # those the size it noted means little. Below they are checked in another way. Some
+    # plugins list pictures on other servers, and very old entries hold the full path.
     query: >-
-      SELECT f.meta_value, CASE WHEN p.post_mime_type NOT LIKE 'image/%' AND p.post_mime_type <> 'application/pdf'
+      SELECT substring_index(f.meta_value, '/${uploads}/', -1), CASE WHEN p.post_mime_type NOT LIKE 'image/%' AND p.post_mime_type <> 'application/pdf'
         AND m.meta_value LIKE '%"filesize";i:%' AND m.meta_value NOT LIKE '%"sizes";a:%'
         THEN CAST(substring_index(substring_index(m.meta_value, '"filesize";i:', -1), ';', 1) AS UNSIGNED) END
       FROM ${table_prefix}posts p
       JOIN ${table_prefix}postmeta f ON f.post_id = p.ID AND f.meta_key = '_wp_attached_file'
       LEFT JOIN ${table_prefix}postmeta m ON m.post_id = p.ID AND m.meta_key = '_wp_attachment_metadata'
-      WHERE p.post_type = 'attachment'
+      WHERE p.post_type = 'attachment' AND f.meta_value NOT LIKE '%://%'
     root: "${html}/${uploads}"
     min: 0 # a site without any is fine
     max_missing: "${max_missing}"
@@ -262,7 +283,8 @@ checks:
           WHERE f.meta_key = '_wp_attached_file'", MYSQLI_USE_RESULT);
         while ([$file, $about] = $rows->fetch_row()) {
           $about = @unserialize($about, ["allowed_classes" => false]);
-          if (!is_array($about)) continue;
+          if (!is_array($about) || strpos($file, "://")) continue;
+          $file = upload($file);
           $names = array_column((array) ($about["sizes"] ?? []), "file");
           if (isset($about["original_image"])) $names[] = $about["original_image"];
           foreach (array_unique($names) as $name) {
@@ -294,6 +316,7 @@ checks:
           ON m.post_id = f.post_id AND m.meta_key IN ('_wp_attachment_metadata', '_wp_attachment_backup_sizes')
           WHERE f.meta_key = '_wp_attached_file'", MYSQLI_USE_RESULT);
         while ($row = $rows->fetch_row()) {
+          $row[0] = upload($row[0]);
           $known[stem($row[0])] = true;
           $about = @unserialize((string) $row[1], ["allowed_classes" => false]);
           if (is_array($about)) array_walk_recursive($about, function ($name, $key) use (&$known, $row) {
@@ -393,6 +416,8 @@ checks:
             ]) . ')\(/', $fatal, $m)
             || preg_match('/(could not find driver)/', $fatal, $m))
             return "PHP in this image lacks something the site uses ($m[1]): another PHP version may have it, see version";
+          // What plugins for a site under construction answer.
+          if ($status == 503 && !$fatal) return "the site says that it is closed for now (HTTP status 503)";
           return "";
         }
         // Asks as if at the live address, so that the site does not send us there.

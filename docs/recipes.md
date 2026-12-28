@@ -222,7 +222,7 @@ Checks that the dump loads, is recent and holds accounts, an administrator and p
 
 - `html` can be the whole folder, or only `wp-config.php`, `.htaccess` and `wp-content`. Program files that are missing come from the image.
 - `wp-config.php` is not edited. The drill defines its own database in a file that PHP runs first. It also deletes `object-cache.php` and `advanced-cache.php` from the throwaway copy: they need a cache server, or answer with saved pages.
-- The site is asked for under its own address, with `https` if that has it. A password in `.htaccess` is lifted. It is an error, and not a failure, if the site needs an Apache module or a PHP extension that the image does not have, or more than 512 MB of memory.
+- The site is asked for under its own address, with `https` if that has it. A password in `.htaccess` is lifted. It is an error, and not a failure, if the site needs an Apache module or a PHP extension that the image does not have, or more than 512 MB of memory, or if it answers that it is under construction.
 - A site served by nginx has no `.htaccess`, so the drill uses WordPress's own when there is none, and does not report a lost one.
 - If the newest page only leads to another site, that counts as an answer.
 - The two examples of a new site, "Hello world!" and "Sample Page", only count as pages once somebody has edited them.

@@ -42,7 +42,7 @@ func TestWordPress(t *testing.T) {
 	// A theme and a plugin of the owner's, an add-on for a cache server that is not
 	// there, and a firewall that starts before WordPress, as Wordfence does.
 	l.asRoot(`cd wordpress/wp-content
-		mkdir -p themes/mine plugins/teapot plugins/bell plugins/links plugins/soap
+		mkdir -p themes/mine plugins/teapot plugins/bell plugins/links plugins/soap plugins/soon
 		printf '/*\nTheme Name: Mine\nVersion: 1.0\n*/\n' > themes/mine/style.css
 		cat > themes/mine/index.php <<'END'
 <!DOCTYPE html><html><head><?php wp_head(); ?></head><body><?php while (have_posts()) { the_post(); the_title(); the_content(); } wp_footer(); ?></body></html>
@@ -53,6 +53,7 @@ END
 		printf '<?php\n/* Plugin Name: Bell */\n' > plugins/bell/bell.php
 		printf '<?php\n/* Plugin Name: Soap */\nadd_action("init", function () { new SoapClient(null, ["location" => "http://x/", "uri" => "x"]); });\n' > plugins/soap/soap.php
 		printf '<?php\n/* Plugin Name: Links */\nadd_action("template_redirect", function () { if (is_singular()) { wp_redirect("https://shop.example.net/things/"); exit; } });\n' > plugins/links/links.php
+		printf '<?php\n/* Plugin Name: Soon */\nadd_action("template_redirect", function () { status_header(503); echo "<!doctype html><html><body>Under construction</body></html>"; exit; });\n' > plugins/soon/soon.php
 		chown -R --reference=. themes/mine plugins`)
 	php(`switch_theme("mine"); ok(activate_plugin("teapot/teapot.php") === null);
 		update_option("permalink_structure", "/%postname%/"); global $wp_rewrite; $wp_rewrite->init(); flush_rewrite_rules();
@@ -104,6 +105,13 @@ END
 	variant("plugin-deleted.sql", `UPDATE blog_options SET option_value = 'a:2:{i:0;s:17:"teapot/teapot.php";i:1;s:19:"hello-old/hello.php";}' WHERE option_name = 'active_plugins'`)
 	variant("links.sql", `UPDATE blog_options SET option_value = 'a:1:{i:0;s:15:"links/links.php";}' WHERE option_name = 'active_plugins'`)
 	variant("soap.sql", `UPDATE blog_options SET option_value = 'a:1:{i:0;s:13:"soap/soap.php";}' WHERE option_name = 'active_plugins'`)
+	variant("soon.sql", `UPDATE blog_options SET option_value = 'a:1:{i:0;s:13:"soon/soon.php";}' WHERE option_name = 'active_plugins'`)
+	// A plugin that uses pictures on other servers, and an entry as very old versions wrote them.
+	variant("odd-uploads.sql", `CREATE TEMPORARY TABLE one AS SELECT * FROM blog_posts WHERE post_type = 'attachment' LIMIT 1; UPDATE one SET ID = 77777;
+		INSERT INTO blog_posts SELECT * FROM one;
+		INSERT INTO blog_postmeta (post_id, meta_key, meta_value) VALUES (77777, '_wp_attached_file', 'https://cdn.example.net/a.jpg');
+		UPDATE blog_postmeta SET meta_value = concat('/home/me/public_html/wp-content/uploads/', meta_value)
+		WHERE meta_key = '_wp_attached_file' AND (meta_value LIKE '%letter.pdf' OR meta_value LIKE '%bread%')`)
 	variant("no-administrator.sql", "TRUNCATE blog_usermeta")
 	variant("upload-path.sql", "UPDATE blog_options SET option_value = 'files' WHERE option_name = 'upload_path'")
 	// The tables have hardly changed since, and an older WordPress refuses newer ones.
@@ -209,6 +217,9 @@ END`)
 	run("nginx", "nginx", model.Pass, "good.sql", "Visitors see the site")
 	run("newest-page-elsewhere", "healthy", model.Pass, "links.sql", "Visitors see the site")
 	run("php-extension-missing", "healthy", model.Error, "soap.sql", "could not be tested", "SoapClient")
+	run("under-construction", "healthy", model.Error, "soon.sql", "could not be tested", "closed for now")
+	run("odd-uploads", "healthy", model.Pass, "odd-uploads.sql", "Every upload", "All 15 files")
+	with("another-prefix", "healthy", model.Error, "good.sql", map[string]string{"table_prefix": "wp_"}, "could not be tested", "begin with blog_")
 	run("plugin-file-lost", "plugin-file-lost", model.Fail, "good.sql", "Visitors see the site", "HTTP status 500")
 	run("network", "network", model.Pass, "network.sql", "all active plugins")
 	run("network-plugin-lost", "network-plugin-lost", model.Fail, "network.sql", "all active plugins", "bell/bell.php is missing")
