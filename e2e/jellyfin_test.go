@@ -79,7 +79,7 @@ func testJellyfin(t *testing.T, live release) {
 	l.backup("log-left-out", "--exclude=jellyfin.db-wal", "--exclude=jellyfin.db-shm")
 	// Posters come from the films themselves; nothing is looked up on the internet.
 	call("POST", "/Library/VirtualFolders?name=Films&collectionType=movies&refreshLibrary=true",
-		map[string]any{"LibraryOptions": map[string]any{
+		map[string]any{"LibraryOptions": map[string]any{"SaveSubtitlesWithMedia": false,
 			"PathInfos":   []any{map[string]string{"Path": media}},
 			"TypeOptions": []any{map[string]any{"Type": "Movie", "MetadataFetchers": []string{}, "ImageFetchers": []string{"Screen Grabber"}}}}}, nil)
 	var films []item
@@ -95,6 +95,15 @@ func testJellyfin(t *testing.T, live release) {
 	call("POST", "/Collections?name=Favourites&ids="+films[0].ID+","+films[1].ID, nil, nil)
 	call("POST", "/Playlists", map[string]any{"Name": "Evening", "Ids": []string{films[0].ID, films[1].ID}, "UserId": login.User.ID, "MediaType": "Video"}, nil)
 	call("POST", "/UserPlayedItems/"+films[0].ID+"?userId="+login.User.ID, nil, nil)
+	call("POST", "/Videos/"+films[0].ID+"/Subtitles", map[string]any{"Language": "eng", "Format": "srt", "IsForced": false, "IsHearingImpaired": false,
+		"Data": "MQowMDowMDowMSwwMDAgLS0+IDAwOjAwOjAyLDAwMApCcmVhZAo="}, nil)
+	l.wait("the subtitle is known", func() error {
+		out, err := request("GET", url+"/Items/"+films[0].ID+"?userId="+login.User.ID, map[string]string{"Authorization": auth}, nil)
+		if err == nil && !strings.Contains(out, `"Type":"Subtitle"`) {
+			err = fmt.Errorf("not yet")
+		}
+		return err
+	})
 	time.Sleep(5 * time.Second) // it saves pictures a moment after it lists them
 	l.backup("live")
 	l.stop(app)
@@ -109,7 +118,11 @@ func testJellyfin(t *testing.T, live release) {
   <InternalHttpPort>8097</InternalHttpPort>
   <LocalNetworkAddresses><string>192.0.2.10</string></LocalNetworkAddresses>
 </NetworkConfiguration>
-END`)
+END
+		sed -i 's|</ServerConfiguration>|<CachePath>/mnt/live/cache</CachePath>&|' jellyfin/config/system.xml
+		sed -i -e "/<HardwareAccelerationType>/d" -e "/<VaapiDevice/d" -e "/<TranscodingTempPath/d" jellyfin/config/encoding.xml
+sed -i 's|</EncodingOptions>|<TranscodingTempPath>/mnt/live/transcodes</TranscodingTempPath><HardwareAccelerationType>vaapi</HardwareAccelerationType><VaapiDevice>/dev/dri/renderD128</VaapiDevice>&|' jellyfin/config/encoding.xml
+		grep -q /mnt/live jellyfin/config/system.xml && grep -q /mnt/live jellyfin/config/encoding.xml`)
 
 	l.backup("healthy")
 	l.backup("films-left-out", "--exclude="+l.live+"/Bob's films")
@@ -129,6 +142,7 @@ END`)
 	broken("one-picture-lost", poster+`rm "$f"`)
 	broken("one-picture-cut-off", poster+`truncate -s $(($(wc -c < "$f") - 100)) "$f"`)
 	broken("one-picture-scrambled", poster+`s=$(wc -c < "$f"); head -c $s /dev/urandom > "$f"`)
+	broken("subtitles-lost", `f=$(find jellyfin Bob* -name '*.srt'); echo "$f" | grep -q ^jellyfin/; rm "$f"`)
 	broken("one-film-lost", "rm Bob*/Bread*")
 	broken("one-film-cut-off", "truncate -s 5000 Bob*/Bread*")
 	broken("database-overwritten", "dd if=/dev/zero of=jellyfin/data/jellyfin.db bs=4096 seek=12 count=20 conv=notrunc 2>/dev/null")
@@ -159,6 +173,7 @@ END`)
 	run("one-picture-lost", model.Fail, "Every poster", "missing", "poster.jpg")
 	run("one-picture-cut-off", model.Fail, "No picture is cut off", "poster.jpg")
 	run("one-picture-scrambled", model.Fail, "cut off or scrambled", "poster.jpg")
+	run("subtitles-lost", model.Fail, "Every poster", "missing", ".srt")
 	run("one-film-lost", model.Fail, "Every film", "1 of 3 files", "missing")
 	run("one-film-cut-off", model.Fail, "Every film", "1 of 3 files", "wrong size")
 	run("database-overwritten", model.Fail, "database is damaged")

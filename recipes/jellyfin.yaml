@@ -8,7 +8,7 @@ vars:
   min_users: {help: "fewest accounts you would expect", default: "1"}
   min_items: {help: "fewest films, episodes, songs, books and photos you would expect in the libraries, all together", default: "1"}
   used_within: {help: "someone used the server at most this long before the backup; empty to skip", default: "30d"}
-  max_missing: {help: "pictures, and again films and songs, that may be missing or have the wrong size", default: "0"}
+  max_missing: {help: "pictures and subtitles, and again films and songs, that may be missing or have the wrong size", default: "0"}
   max_cut_off: {help: "pictures that may be cut off or scrambled, if some are like that on the live server too", default: "0"}
 services:
   # Readies the throwaway copy before Jellyfin starts: adds a key to ask it questions with.
@@ -86,13 +86,15 @@ checks:
     min: 0
     max_missing: "${max_missing}"
   - type: files_match
-    name: Every poster and other picture that Jellyfin keeps is there
+    name: Every poster, other picture and subtitle that Jellyfin keeps is there
     path: "${config}/data/jellyfin.db"
     # The others lie beside the films, or are made again when needed.
     query: >-
       SELECT replace(Path, '%MetadataPath%', '/config/metadata') FROM BaseItemImageInfos
       WHERE Path LIKE '/config/metadata/%' OR Path LIKE '\%MetadataPath\%/%' ESCAPE '\'
       UNION SELECT Path FROM ImageInfos WHERE Path LIKE '/config/%'
+      UNION SELECT replace(replace(Path, '%MetadataPath%', '/config/metadata'), '%AppDataPath%', '/config/data') FROM MediaStreamInfos
+      WHERE IsExternal AND (Path LIKE '/config/%' OR Path LIKE '\%MetadataPath\%/%' ESCAPE '\' OR Path LIKE '\%AppDataPath\%/%' ESCAPE '\')
     root: "${config}"
     strip_prefix: /config/
     min: 0

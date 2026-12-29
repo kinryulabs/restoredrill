@@ -248,7 +248,7 @@ vars:
   media_path: /media             # where Jellyfin sees that folder
 ```
 
-Checks that the database is undamaged, has accounts and library items, and was in use shortly before the backup; that the libraries' settings, collections, playlists and the pictures Jellyfin keeps are there; and that Jellyfin starts and shows its accounts and items. With `media`, also that every film, episode and song is there with the right size.
+Checks that the database is undamaged, has accounts and library items, and was in use shortly before the backup; that the libraries' settings, collections, playlists, and the pictures and subtitles Jellyfin keeps are there; and that Jellyfin starts and shows its accounts and items. With `media`, also that every film, episode and song is there with the right size.
 
 - For the official image and Jellyfin 10.11 or newer, which keeps everything in `jellyfin.db`. The linuxserver.io image lays out its folders differently.
 - Stopping Jellyfin during the backup is safest. If you copy the folder while it runs, include `jellyfin.db-wal`: the newest changes are in there. A few lost hours are not noticed.
@@ -256,7 +256,7 @@ Checks that the database is undamaged, has accounts and library items, and was i
 - Jellyfin can fetch most pictures again. If you leave out `metadata` on purpose, raise `max_missing`.
 - `config/network.xml` is deleted from the throwaway copy, as the live server's address and certificate are of no use in a drill.
 - Films and songs are compared by size only, not opened. Of a disc kept as a folder, with `VIDEO_TS` or `BDMV`, only the folder is looked for.
-- Not checked: plugins, subtitles and preview images for seeking.
+- Not checked: plugins and their settings, of which the database has no list, and preview images for seeking, which Jellyfin makes again.
 
 ### homeassistant
 
