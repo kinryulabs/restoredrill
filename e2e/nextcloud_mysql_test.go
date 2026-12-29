@@ -69,7 +69,10 @@ func testNextcloudMySQL(t *testing.T, image, version string, encrypted bool) {
 			php occ saml:config:create
 			php occ saml:config:set 1 --general-uid_mapping uid --idp-entityId https://idp.example.com --idp-singleSignOnService.url https://idp.example.com/sso --idp-x509cert MIIB`)
 	}
-	web("php occ user:add --password-from-env someone")
+	web(`php occ user:add --password-from-env someone
+		php occ app:install groupfolders
+		php occ groupfolders:group "$(php occ groupfolders:create Family | tail -n 1)" admin read write`)
+	l.request("PUT", "http://admin:"+fakePassword+"@"+strings.TrimPrefix(url, "http://")+"/remote.php/dav/files/admin/Family/tree.txt", nil, strings.NewReader("Gran, mum, me"))
 	upload := func(method, path, body string) {
 		l.Helper()
 		l.request(method, "http://someone:"+fakePassword+"@"+strings.TrimPrefix(url, "http://")+"/remote.php/dav/files/someone/"+path, nil, strings.NewReader(body))
@@ -115,6 +118,7 @@ func testNextcloudMySQL(t *testing.T, image, version string, encrypted bool) {
 	}
 	with := func(more string) []string { return append(small[:len(small):len(small)], "--exclude="+more) }
 	l.backup("healthy", small...)
+	l.backup("group-folders-left-out", with("__groupfolders")...)
 	l.backup("files-left-out", with(l.live+"/nextcloud/html/data/someone/files")...)
 	l.asRoot("mv nextcloud/html/custom_apps nextcloud/html/apps-extra")
 	l.backup("apps-in-another-folder", small...)
@@ -135,6 +139,7 @@ func testNextcloudMySQL(t *testing.T, image, version string, encrypted bool) {
 	if encrypted {
 		l.backup("keys-left-out", with("files_encryption")...)
 		l.backup("master-key-left-out", with(l.live+"/nextcloud/html/data/files_encryption")...)
+		l.backup("public-master-key-left-out", with("master_*.publicKey")...)
 	}
 
 	run := func(name, tag string, want model.Status, dump string, says ...string) {
@@ -143,6 +148,7 @@ func testNextcloudMySQL(t *testing.T, image, version string, encrypted bool) {
 			"image": image, "html": "nextcloud/html", "data": "nextcloud/html/data", "dump": "nextcloud/" + dump, "min_users": "2", "min_files": "3", "version": version}})
 	}
 	run("healthy", "healthy", model.Pass, "dump.sql", "Every file the users stored")
+	run("group-folders-left-out", "group-folders-left-out", model.Fail, "dump.sql", "missing", "__groupfolders/1/")
 	if version != recipeDefault(t, "nextcloud-mysql", "version") {
 		run("one-file-lost", "one-file-lost", model.Fail, "dump.sql", "missing", notes)
 		l.drill(drill{name: "another-version", tag: "healthy", recipe: "nextcloud-mysql", want: model.Error, says: []string{"Nextcloud runs", "set version to " + version}, vars: map[string]string{
@@ -155,7 +161,8 @@ func testNextcloudMySQL(t *testing.T, image, version string, encrypted bool) {
 	run("one-file-zeroed", "one-file-zeroed", model.Fail, "dump.sql", "only zeros", notes)
 	if encrypted {
 		run("keys-left-out", "keys-left-out", model.Fail, "dump.sql", "Every file the users stored", "missing", "files_encryption")
-		run("master-key-left-out", "master-key-left-out", model.Fail, "dump.sql", "its master key is there")
+		run("master-key-left-out", "master-key-left-out", model.Fail, "dump.sql", "its master key are there", "2 of 2")
+		run("public-master-key-left-out", "public-master-key-left-out", model.Fail, "dump.sql", "its master key are there", "1 of 2", ".publicKey")
 		return
 	}
 	run("healthy-apps-in-another-folder", "apps-in-another-folder", model.Pass, "dump.sql")
