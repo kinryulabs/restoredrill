@@ -254,7 +254,7 @@ Checks that the database is undamaged, has accounts and library items, and was i
 - For the official image and Jellyfin 10.11 or newer, which keeps everything in `jellyfin.db`. The linuxserver.io image lays out its folders differently.
 - Stopping Jellyfin during the backup is safest. If you copy the folder while it runs, include `jellyfin.db-wal`: the newest changes are in there. A few lost hours are not noticed.
 - **Without `media`, nothing is said about the films and songs themselves.** The database, with what everybody watched, does come back without them.
-- Jellyfin can fetch most pictures again. If you leave out `metadata` on purpose, raise `max_missing`.
+- Jellyfin can fetch most pictures again. If you leave out `metadata` on purpose, raise `max_missing`. If you have set another folder for metadata in Jellyfin, the check fails.
 - `config/network.xml` is deleted from the throwaway copy, as the live server's address and certificate are of no use in a drill.
 - Films and songs are compared by size only, not opened. Of a disc kept as a folder, with `VIDEO_TS` or `BDMV`, only the folder is looked for.
 - Not checked: plugins and their settings, of which the database has no list, and preview images for seeking, which Jellyfin makes again.
