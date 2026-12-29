@@ -35,6 +35,7 @@ homeassistant:
   latitude: !env_var LIVE_LATITUDE 52.1
 automation: !include automations.yaml
 script: !include scripts.yaml
+template: !include_dir_merge_list sensors
 http:
   # A comment
   ip_ban_enabled: true
@@ -49,7 +50,8 @@ input_boolean:
     name: !secret guests
 END
 		echo 'guests: Guests are here' > secrets.yaml
-		mkdir packages
+		mkdir packages sensors
+		printf -- '- sensor:\n    - name: Power total\n      unique_id: power-total\n      state: "{{ 40 + 2 }}"\n' > sensors/power.yaml
 		cat > packages/web.yaml <<'END'
 automation:
   - id: "1003"
@@ -281,6 +283,7 @@ END
 	broken("automations-emptied", ": > automations.yaml")
 	broken("blueprint-lost", "rm -r blueprints/automation/someone")
 	broken("variable-unknown", "sed -i 's/ 52.1$//' configuration.yaml; grep -q 'LATITUDE$' configuration.yaml")
+	broken("sensors-lost", "rm -r sensors")
 	broken("helper-lost", `sed -i '/^input_boolean:/,/secret guests/d' configuration.yaml`)
 	broken("pictures-lost", "rm -r image")
 	broken("cards-lost", "rm -r www")
@@ -297,8 +300,8 @@ END
 		l.Helper()
 		l.drill(drill{name: name, recipe: "homeassistant", want: want, says: says, vars: map[string]string{"config": "homeassistant", "min_entities": "5"}})
 	}
-	run("healthy", model.Pass, "No automation, script, scene or helper got lost")
-	run("live", model.Pass, "No automation, script, scene or helper got lost")
+	run("healthy", model.Pass, "No automation, script, scene, helper or template sensor got lost")
+	run("live", model.Pass, "No automation, script, scene, helper or template sensor got lost")
 	run("stale", model.Fail, "running shortly before", "60 days")
 	run("log-left-out", model.Fail, "The history is undamaged")
 	run("hidden-folder-left-out", model.Fail, "are there and whole", "auth is missing")
@@ -320,6 +323,7 @@ END
 	run("automations-emptied", model.Fail, "got lost", "automation.morning", "automation.evening")
 	run("blueprint-lost", model.Fail, "got lost", "blueprints/automation/someone/noon.yaml")
 	run("variable-unknown", model.Error, "recovery mode", "the environment variable LIVE_LATITUDE")
+	run("sensors-lost", model.Fail, "got lost", "sensor.power_total")
 	run("helper-lost", model.Fail, "got lost", "input_boolean.guests")
 	run("pictures-lost", model.Fail, "The files that dashboards", "image/0123456789abcdef0123456789abcdef")
 	run("cards-lost", model.Fail, "The files that dashboards", "www/community/clock/clock.js", "www/ground floor.png")

@@ -63,7 +63,8 @@ Checks that the dump loads, is recent and holds accounts; that every file the da
 - A file of the right size that holds only zeros counts as damaged, as after a power cut. If one is like that on the live server too, raise `max_missing`.
 - What `config.php` names outside the backup does not matter: log files, temporary folders, caches, certificates, a proxy.
 - Of Nextcloud's own program files, only those that the login page needs are tested. The same version has them all.
-- Not checked: files in the trash, old versions, users' pictures and other files in `appdata_*`, a theme of your own, external storage, and group folders if the path of the live data folder is very long. With object storage as the main storage the drill fails. With server-side encryption, the keys must be in the backup too: `data/files_encryption` and the folder of the same name in each user's folder. Then it is not noticed if a file lost less than 8 KB at its end, or if the keys of encrypted group folders are gone.
+- With more than one user, set `min_users`. It is what notices a dump of another Nextcloud.
+- Not checked: whether tables are missing from the dump, such as those with contacts and calendars; files in the trash, old versions, users' pictures and other files in `appdata_*`, a theme of your own, external storage, and group folders if the path of the live data folder is very long. With object storage as the main storage the drill fails. With server-side encryption, the keys must be in the backup too: `data/files_encryption` and the folder of the same name in each user's folder. Then it is not noticed if a file lost less than 8 KB at its end, or if the keys of encrypted group folders are gone.
 
 ### nextcloud-mysql
 
@@ -214,6 +215,7 @@ vars:
 Checks that the dump loads, is recent and holds accounts and pages; that every image and attachment the database lists is on disk, and not cut off; that no table is missing; and that BookStack starts and opens its newest page.
 
 - For the linuxserver.io image and BookStack 24.02 or newer. Make the dump with `mariadb-dump` or `mysqldump`, with `--single-transaction`.
+- Add `--default-character-set=utf8mb4` to a `mysqldump` of MySQL 5.7 or older. Without it, each emoji becomes a `?` in the dump, and the drill cannot see that.
 - With `STORAGE_TYPE` set to `local_secure` or `local_secure_restricted`, set `images` to `www/images`. The logo and icons are always looked for in `www/uploads/images`. For files kept in S3 the check fails.
 - BookStack does not store file sizes. A cut-off file is noticed if it is a JPEG, PNG or WebP image, a PDF, or a zip or office file. An empty file is noticed unless its name says that it is text, or says nothing, as BookStack takes empty files too. Smaller copies of images may be missing, as BookStack makes them again.
 - `used_within` looks at the last login or change. Raise it for a wiki that is rarely used. BookStack stores these times without their time zone, so a result close to the limit is an error.
@@ -235,6 +237,7 @@ vars:
 Checks that the dump loads, is recent and holds accounts, an administrator and published pages; that every upload is on disk, with the other sizes of each image, and not empty or, for JPEG, PNG, WebP, PDF, zip and new office files, cut off; that no table of WordPress itself is missing; that the dump and the uploads belong together; that the theme and all active plugins are in the backup; and that the front page and the newest page open.
 
 - `html` can be the whole folder, or only `wp-config.php`, `.htaccess` and `wp-content`. Program files that are missing come from the image.
+- Add `--default-character-set=utf8mb4` to a `mysqldump` of MySQL 5.7 or older. Without it, each emoji becomes a `?` in the dump, and the drill cannot see that.
 - `wp-config.php` is not edited. The drill defines its own database in a file that PHP runs first. It also deletes `object-cache.php` and `advanced-cache.php` from the throwaway copy: they need a cache server, or answer with saved pages.
 - The site is asked for under its own address, with `https` if that has it. A password in `.htaccess` is lifted. It is an error, and not a failure, if the site needs an Apache module or a PHP extension that the image does not have, more than 512 MB of memory or a file from outside `html`, or if it answers that it is under construction.
 - A site served by nginx has no `.htaccess`, so the drill uses WordPress's own when there is none, and does not report a lost one.
@@ -279,15 +282,16 @@ vars:
   min_entities: "50"
 ```
 
-Checks that the history is undamaged and recent; that the files in `.storage` with accounts, devices and integrations are there and whole; that Home Assistant starts with its own settings and not in recovery mode; that no automation, script, scene or helper got lost, nor a blueprint that they use; that the pictures, cards and YAML files of dashboards are there, and the database of Zigbee devices (ZHA); and that integrations added by hand, as with HACS, are in the backup.
+Checks that the history is undamaged and recent; that the files in `.storage` with accounts, devices and integrations are there and whole; that Home Assistant starts with its own settings and not in recovery mode; that no automation, script, scene, helper or template sensor got lost, nor a blueprint that they use; that the pictures, cards and YAML files of dashboards are there, and the database of Zigbee devices (ZHA); and that integrations added by hand, as with HACS, are in the backup.
 
 - For the container image and the default SQLite history. Not for the `.tar` files that Home Assistant's own backup writes, and not for a history kept in MariaDB or PostgreSQL.
 - `.storage` starts with a dot. Backup jobs that copy `*` leave it out, and with it every account and device.
 - Stopping Home Assistant during the backup is safest. If you copy the folder while it runs, include `home-assistant_v2.db-wal`: the newest history is in there. Without it, the drill only fails if more than `used_within` is lost.
 - The restored copy cannot reach your devices, so they show up as unavailable. That is expected and not a failure.
+- Only template sensors with a unique ID are looked for.
 - An automation counts as lost if it last worked according to the history, and is gone after the restore. If your history leaves out automations, this is not noticed.
 - A missing integration that is only set up in `configuration.yaml` is noticed if one of its entities still worked when the backup was made. If its entities have no unique ID, that takes `home-assistant.log` in the backup. Whether single files of an integration are missing is not checked.
-- An integration does not count as lost if nothing of it worked any more when the backup was made, such as one that Home Assistant has dropped. One that you added yourself still counts if `home-assistant.log` in the backup names it.
+- An integration does not count as lost if nothing of it worked any more when the backup was made, such as one that Home Assistant has dropped. One that you added yourself still counts if `home-assistant.log` in the backup names it, so do not leave out `*.log`.
 - If it reports an integration that you deleted from `custom_components` long ago, remove its entry on the live server, or raise `max_missing`.
 - The live server's port, address and certificate, under `http`, are taken out of the throwaway copy, also in packages and included files.
 - Folders outside `/config` that the settings name, as in `allowlist_external_dirs` and `media_dirs`, are made for the drill, and stay empty. If the settings include a file from outside `/config`, or an `!env_var` without a default, Home Assistant cannot start normally, and the drill ends in an error that names it. Give the variable a default: `!env_var NAME something`.
@@ -380,6 +384,7 @@ vars:
 ```
 
 - The default image is MySQL. For MariaDB, set `image`: dumps of one are not made for the other.
+- Add `--default-character-set=utf8mb4` to a `mysqldump` of MySQL 5.7 or older. Without it, each emoji becomes a `?` in the dump, and the drill cannot see that.
 - For a dump made with `--databases` or `--all-databases`, set `database` to the name inside it.
 - Do not use `--skip-comments` or `--compact`. They leave out the last line of the dump, by which a cut-off one is recognised.
 - Use the official images, `mysql` and `mariadb`, of the version that your live server has; others may set up their users differently.

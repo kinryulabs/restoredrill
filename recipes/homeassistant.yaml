@@ -87,7 +87,7 @@ services:
                 seen.add(e["platform"])
                 if row[0] != "unavailable": busy.add(e["platform"]) # what was removed long ago stays listed, as unavailable
                 kind = e["entity_id"].split(".")[0]
-                if kind in ("automation", "script") + helpers and e["platform"] == kind or kind == "scene" and e["platform"] == "homeassistant":
+                if kind in ("automation", "script") + helpers and e["platform"] == kind or kind == "scene" and e["platform"] == "homeassistant" or e["platform"] == "template": # sensors worked out from others need no network
                     found["states"][e["entity_id"]] = row[0]
                     found["ids"][f"{e['platform']} {e['unique_id']}"] = row[0]
             db.close()
@@ -357,7 +357,7 @@ checks:
     show: true
     command: [python3, -I, /config/.undisaster.py, entities, "${min_entities}"]
   - type: exec
-    name: No automation, script, scene or helper got lost
+    name: No automation, script, scene, helper or template sensor got lost
     service: homeassistant
     show: true
     command: [python3, -I, /config/.undisaster.py, automations, "${max_missing}"]

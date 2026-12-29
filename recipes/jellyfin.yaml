@@ -76,6 +76,30 @@ checks:
     query: SELECT Path || '/options.xml' FROM BaseItems WHERE Type LIKE '%.CollectionFolder' AND Path LIKE '/config/%'
     root: "${config}"
     strip_prefix: /config/
+  - type: exec
+    name: The settings of the server, the libraries, collections and playlists are whole
+    service: tools
+    show: true
+    # Jellyfin goes on with default settings when it cannot read such a file.
+    command:
+      - python3
+      - -I
+      - -c
+      - |
+        import os, sys
+        from xml.parsers import expat
+        bad = []
+        for top in ("config", "root/default", "data/collections", "data/playlists"):
+            for folder, _, names in os.walk("/config/" + top):
+                for name in names:
+                    path = os.path.join(folder, name)
+                    if not name.endswith(".xml") or not os.path.isfile(path): continue
+                    try:
+                        with open(path, "rb") as f: expat.ParserCreate().ParseFile(f)
+                    except expat.ExpatError: bad.append(path[len("/config/"):])
+        if bad:
+            print("\n".join(bad))
+            sys.exit(1)
   - type: files_match
     name: Every collection and playlist is there
     path: "${config}/data/jellyfin.db"

@@ -138,6 +138,7 @@ sed -i 's|</EncodingOptions>|<TranscodingTempPath>/mnt/live/transcodes</Transcod
 		l.asRoot("rm -r jellyfin \"Bob's films\"; mv good jellyfin; mv good-films \"Bob's films\"")
 	}
 	const poster = `f=$(find jellyfin/metadata/library -name 'poster.jpg' | head -n 1); [ -f "$f" ]; `
+	broken("library-settings-cut-off", "truncate -s 200 jellyfin/root/default/Films/options.xml")
 	broken("collections-lost", "rm -r jellyfin/data/collections jellyfin/data/playlists")
 	broken("pictures-are-error-pages", `find jellyfin/metadata -name '*.jpg' -exec sh -c 'echo "<!DOCTYPE html><html><body>502 Bad Gateway</body></html>" > "$1"' sh {} ';'`)
 	broken("one-picture-lost", poster+`rm "$f"`)
@@ -176,6 +177,7 @@ sed -i 's|</EncodingOptions>|<TranscodingTempPath>/mnt/live/transcodes</Transcod
 	run("settings-left-out", model.Fail, "does not contain", "system.xml")
 	run("libraries-left-out", model.Fail, "settings of every library", "missing")
 	run("pictures-left-out", model.Fail, "Every poster", "missing")
+	run("library-settings-cut-off", model.Fail, "are whole", "root/default/Films/options.xml")
 	run("collections-lost", model.Fail, "Every collection and playlist", "3 of 3 files", "missing")
 	run("pictures-are-error-pages", model.Fail, "cut off or scrambled", "poster.jpg")
 	run("one-picture-lost", model.Fail, "Every poster", "missing", "poster.jpg")
