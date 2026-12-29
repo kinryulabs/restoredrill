@@ -59,6 +59,10 @@ services:
       exec: [curl, --silent, --output, /dev/null, "http://127.0.0.1/status"]
       timeout: 10m # a newer version first brings the database up to date
 checks:
+  - type: files
+    name: BookStack's settings are in the backup
+    path: "${data}/www/.env"
+    min_bytes: 1
   - type: file_types
     name: Images, PDFs and the like hold what their names say
     path: "${data}/www"
@@ -142,6 +146,8 @@ checks:
           // Pages have been in these two tables since version 25.11.
           $pages = $db->getSchemaBuilder()->hasTable("entity_page_data")
             ? $db->table("entities")->join("entity_page_data", "page_id", "=", "id")->where("type", "page") : $db->table("pages");
+          $theme = $app->make("config")->get("view.theme"); // BookStack says nothing if its folder is not there
+          if ($theme && !is_dir("/config/www/themes/$theme")) stop(1, "the theme is missing: www/themes/$theme");
           $full = $pages->whereNull("deleted_at")->where("draft", 0)->where("html", "<>", "")->count();
           if ($full < $argv[1]) stop(1, "the database has $full pages with text in them, and at least $argv[1] were expected");
           $id = bin2hex(random_bytes(16));
@@ -155,6 +161,28 @@ checks:
           stop(126, "the check itself failed: " . get_class($e));
         }
       - "${min_pages}"
+  - type: exec
+    name: The database has all tables of BookStack itself
+    service: bookstack
+    show: true
+    # BookStack gets by without some of them, and just shows less. To know which there have to
+    # be in this version, it sets up an empty database beside the restored one.
+    command:
+      - sh
+      - -c
+      - |
+        cd /app/www
+        php -r '(new PDO("mysql:host=database", "root", "undisaster"))->exec("CREATE DATABASE undisaster_new");' &&
+          DATABASE_URL=mysql://root:undisaster@database:3306/undisaster_new DB_DATABASE=undisaster_new php artisan migrate --force > /dev/null 2>&1 ||
+          { echo "BookStack could not set up an empty database"; exit 126; }
+        php -r '
+          $db = new PDO("mysql:host=database", "root", "undisaster");
+          $tables = fn($name) => array_map("strtolower", $db->query("SHOW TABLES FROM `$name`")->fetchAll(PDO::FETCH_COLUMN));
+          $lost = array_diff($tables("undisaster_new"), $tables($argv[1]));
+          foreach ($lost as $table) echo "$table is missing\n";
+          exit($lost ? 1 : 0);' "$1"
+      - sh
+      - "${database}"
   - type: exec
     name: No image, PDF or office file is cut off or scrambled
     service: bookstack

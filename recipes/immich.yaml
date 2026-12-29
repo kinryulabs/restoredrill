@@ -10,7 +10,7 @@ vars:
   min_users: {help: "fewest accounts you would expect", default: "1"}
   min_files: {help: "fewest photos and videos you would expect, all users together, without external libraries", default: "1"}
   used_within: {help: "someone used Immich or added a photo at most this long before the backup; empty to skip", default: "30d"}
-  max_missing: {help: "originals that may be missing, for backups made while people were working", default: "0"}
+  max_missing: {help: "originals, and again profile pictures and .xmp files, that may be missing, for backups made while people were working", default: "0"}
   dump_age: {help: "the dump was written at most this long before the backup; empty to skip", default: "2d"}
 sample:
   paths: ["${upload}/library", "${upload}/upload"]
@@ -116,6 +116,24 @@ checks:
     root: "${upload}"
     min: "${min_files}"
     max_missing: "${max_missing}"
+  - type: files_match
+    name: Every profile picture is there, and every file with changed descriptions and dates
+    service: database
+    # Immich writes what people change about a photo into a file beside it, ending in .xmp.
+    # Newer versions list it in asset_file, older ones in a column of asset.
+    query: >-
+      SELECT CASE WHEN starts_with(p.path, m.folder) THEN substr(p.path, length(m.folder) + 1)
+      WHEN starts_with(p.path, 'upload/') THEN substr(p.path, 8) ELSE p.path END
+      FROM (SELECT "profileImagePath" AS path FROM "user" WHERE "deletedAt" IS NULL
+      UNION SELECT coalesce(f.path, to_jsonb(a) ->> 'sidecarPath') FROM asset a
+      LEFT JOIN asset_file f ON f."assetId" = a.id AND f.type::text = 'sidecar'
+      WHERE NOT a."isExternal" AND NOT a."isOffline" AND a.status <> 'deleted') p
+      CROSS JOIN (SELECT coalesce((SELECT rtrim(value->>'location', '/') FROM system_metadata
+      WHERE key = 'MediaLocation'), '/data') || '/' AS folder) m
+      WHERE p.path <> ''
+    root: "${upload}"
+    min: 0
+    max_missing: "${max_missing}"
   - type: http
     name: Immich runs and knows its administrator
     http: {url: "http://immich:2283/api/server/config", contains: '"isInitialized":true'} # asks the database
@@ -136,3 +154,20 @@ checks:
         # In a sample, files with the sticky bit were not restored but only looked up.
         while IFS= read -r line; do [ -k "$${line:42}" ] || printf '%s\n' "$line"; done < /tmp/sums > /tmp/opened
         [ ! -s /tmp/opened ] || sha1sum --check --quiet --ignore-missing /tmp/opened 2>/dev/null
+  - type: exec
+    name: The database has all tables of Immich itself
+    service: immich
+    show: true
+    # Immich gets by without some of them until somebody opens an album. Its program files
+    # tell which there have to be in this version.
+    command:
+      - bash
+      - -c
+      - |
+        export PGHOST=database PGUSER=postgres PGDATABASE="$DB_DATABASE_NAME"
+        cd /usr/src/app; [ ! -d server/dist ] || cd server
+        cat dist/schema/tables/*.js | tr '\n' ' ' | grep -oE "Table\)?\( *(\{ *name: *)?'[a-z_]+'" | grep -oE "'[a-z_]+'" | tr -d "'" | sort -u > /tmp/tables
+        psql -XAtq --set=ON_ERROR_STOP=1 -c "SELECT tablename FROM pg_catalog.pg_tables" | sort -u > /tmp/there
+        [ -s /tmp/tables ] && [ -s /tmp/there ] || exit 126 # nothing was tested
+        lost=$(comm -23 /tmp/tables /tmp/there)
+        [ -z "$lost" ] || { echo "$lost" | sed 's/$/ is missing/'; exit 1; }

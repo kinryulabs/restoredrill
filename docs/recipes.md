@@ -24,13 +24,13 @@ vars:
   version: 1.38.0
 ```
 
-Checks that the database is undamaged, has users and saved items, and was in use shortly before the backup; that every attachment in the database is on disk with the right size; and that Vaultwarden runs on the data.
+Checks that the database is undamaged, has users and saved items, and was in use shortly before the backup; that every attachment and every file in a Send is on disk with the right size; and that Vaultwarden runs on the data.
 
 - For the default SQLite database only.
 - If you copy the folder while Vaultwarden runs, include `db.sqlite3-wal`. The newest changes are in there. Stopping Vaultwarden during the backup is safer.
 - `used_within` looks at the last time any device logged in or synced. Raise it for a vault that is rarely opened.
 - An upload that was broken off can leave an attachment in the database without a file. If the drill reports one that is also missing on the live server, delete it there, or raise `max_missing`.
-- Not checked: files sent with Bitwarden Send, and `rsa_key.pem`. Without that key everybody has to log in again, but nothing is lost.
+- Not checked: whether `config.json` is there, which holds what you set in the admin panel, and `rsa_key.pem`. Without that key everybody has to log in again, but nothing is lost.
 
 ### nextcloud
 
@@ -86,7 +86,7 @@ vars:
   postgres: 19-vectorchord1.5.0   # the tag in your compose file
 ```
 
-Checks that the dump loads with its extensions, is recent and holds accounts; that every original the database lists is on disk with the right size and the checksum Immich stored for it; and that the server starts and finds its administrator.
+Checks that the dump loads with its extensions, is recent and holds accounts; that every original the database lists is on disk with the right size and the checksum Immich stored for it; that profile pictures and `.xmp` files are there; that no table is missing; and that the server starts and finds its administrator.
 
 - Immich writes a dump into `backups` every night by itself, and the example uses those. One made with `pg_dump` or `pg_dumpall` works too. If your `DB_DATABASE_NAME` is not `immich`, set `database` for one made with `pg_dumpall`. Before version 2.5, Immich made its own that way.
 - For Immich 1.136 or newer. If the drill says that Immich did not start, look at `postgres` first: Immich stops when the VectorChord version in it is too old or too new.
@@ -96,7 +96,7 @@ Checks that the dump loads with its extensions, is recent and holds accounts; th
 - Every original is read once to compute its checksum. For a large library, raise `timeout` in the drill.
 - `used_within` looks at the last use by a logged-in device and the last photo added.
 - Machine learning is not started, and neither are Immich's background jobs.
-- Not checked: profile pictures, and the sidecar files with edited details, which are in the database as well.
+- Immich writes changed descriptions and dates into `.xmp` files beside the photos. They are in the database as well, so if you leave them out on purpose, raise `max_missing`.
 
 ### forgejo
 
@@ -144,14 +144,15 @@ vars:
   version: 28.5.0
 ```
 
-Checks the same as `forgejo`, and also that Gitea lists the repositories for an administrator.
+Checks the same as `forgejo`, and also that uploaded avatars and the files and logs of Actions are there, and that Gitea lists the repositories for an administrator.
 
 - For the default SQLite database and the normal image only, not the rootless one, whose folders are laid out differently.
 - Stopping Gitea during the backup is safest. If you copy the folder while it runs, include `gitea.db-wal` or `gitea.db-journal` when there is one: changes are in there. For a backup made while people push, raise `max_branches_off` a little.
 - If the drill reports branches that disagree although nobody pushed, run "Sync missed branches from git data to databases" under *Site administration*. If it reports a repository that is not in the database, look for it there under "Unadopted Repositories", and adopt or delete it.
 - Without `SECRET_KEY`, nobody with a second factor can log in, and stored passwords of mirrors are lost. If you give it to Gitea in the environment or, with `SECRET_KEY_URI`, in a file outside the data folder, keep it safe yourself and set `secret_key_elsewhere` to `"yes"`. A line without a value is fine: that is how the image sets Gitea up without the web page.
 - `git fsck` reads every object. With many large repositories, raise `timeout` in the drill.
-- Not checked: avatars, the files and logs of Actions, and storage moved elsewhere in `app.ini`, such as S3. For attachments, LFS files or packages kept elsewhere the check fails.
+- For attachments, LFS files, packages, avatars or files of Actions kept elsewhere, such as in S3, the check fails.
+- Not checked: whether a wiki that is gone was ever there; the `hooks` in the repositories and `git/.ssh/authorized_keys`, which Gitea writes anew when asked to under *Site administration*; and the SSH host keys in `ssh`. Without those keys, `git` warns that the server has changed, but nothing is lost.
 
 ### paperless
 
@@ -201,12 +202,13 @@ vars:
   image: docker.io/library/mariadb:11.8.10
 ```
 
-Checks that the dump loads, is recent and holds accounts and pages; that every image and attachment the database lists is on disk, and not cut off; and that BookStack starts and opens its newest page.
+Checks that the dump loads, is recent and holds accounts and pages; that every image and attachment the database lists is on disk, and not cut off; that no table is missing; and that BookStack starts and opens its newest page.
 
 - For the linuxserver.io image and BookStack 24.02 or newer. Make the dump with `mariadb-dump` or `mysqldump`, with `--single-transaction`.
 - With `STORAGE_TYPE` set to `local_secure` or `local_secure_restricted`, set `images` to `www/images`. The logo and icons are always looked for in `www/uploads/images`. For files kept in S3 the check fails.
 - BookStack does not store file sizes. A cut-off file is noticed if it is a JPEG, PNG or WebP image, a PDF, or a zip or office file. An empty file is noticed unless its name says that it is text, or says nothing, as BookStack takes empty files too. Smaller copies of images may be missing, as BookStack makes them again.
 - `used_within` looks at the last login or change. Raise it for a wiki that is rarely used. BookStack stores these times without their time zone, so a result close to the limit is an error.
+- A lost theme is noticed if `APP_THEME` is in `www/.env`. Not checked: what you changed in `nginx` and `php`, and the certificate in `keys`, which the image makes anew.
 - Keep `APP_KEY` too. It is often only in your compose file, and the drill cannot check it. Without it, people who log in with a second factor have to set that up again.
 
 ### wordpress
@@ -221,11 +223,11 @@ vars:
   table_prefix: wp_
 ```
 
-Checks that the dump loads, is recent and holds accounts, an administrator and published pages; that every upload is on disk, with the other sizes of each image, and not cut off; that the dump and the uploads belong together; that the theme and all active plugins are in the backup; and that the front page and the newest page open.
+Checks that the dump loads, is recent and holds accounts, an administrator and published pages; that every upload is on disk, with the other sizes of each image, and not cut off; that no table of WordPress itself is missing; that the dump and the uploads belong together; that the theme and all active plugins are in the backup; and that the front page and the newest page open.
 
 - `html` can be the whole folder, or only `wp-config.php`, `.htaccess` and `wp-content`. Program files that are missing come from the image.
 - `wp-config.php` is not edited. The drill defines its own database in a file that PHP runs first. It also deletes `object-cache.php` and `advanced-cache.php` from the throwaway copy: they need a cache server, or answer with saved pages.
-- The site is asked for under its own address, with `https` if that has it. A password in `.htaccess` is lifted. It is an error, and not a failure, if the site needs an Apache module or a PHP extension that the image does not have, or more than 512 MB of memory, or if it answers that it is under construction.
+- The site is asked for under its own address, with `https` if that has it. A password in `.htaccess` is lifted. It is an error, and not a failure, if the site needs an Apache module or a PHP extension that the image does not have, more than 512 MB of memory or a file from outside `html`, or if it answers that it is under construction.
 - A site served by nginx has no `.htaccess`, so the drill uses WordPress's own when there is none, and does not report a lost one.
 - If the newest page only leads to another site, that counts as an answer.
 - The two examples of a new site, "Hello world!" and "Sample Page", only count as pages once somebody has edited them.
@@ -234,7 +236,7 @@ Checks that the dump loads, is recent and holds accounts, an administrator and p
 - If it reports a plugin whose files somebody deleted by hand on the live server, open the *Plugins* page there, which drops it from the list, or raise `max_plugins_missing`.
 - If the drill reports files that are also missing or broken on the live server, raise `max_missing` or `max_cut_off`.
 - Plugins that shrink images do not tell WordPress the new size. So a cut-off image or PDF is recognised by its missing end, and only other files by their size.
-- Not checked: must-use plugins (`mu-plugins`), of which the database has no list; the tables and files of single plugins, the other sites of a multisite network, and a `wp-content` moved with `WP_CONTENT_DIR`. If the option `upload_path`, as on some old sites, or the constant `UPLOADS` names another folder for uploads, set `uploads`. If uploads are kept elsewhere, such as in S3, the check fails.
+- Not checked: must-use plugins (`mu-plugins`), of which the database has no list; plugins and themes that are not active; translations in `languages`, which WordPress can fetch again; files in the uploads folder that the media library does not list; the tables and files of single plugins, the other sites of a multisite network, and a `wp-content` moved with `WP_CONTENT_DIR`. If the option `upload_path`, as on some old sites, or the constant `UPLOADS` names another folder for uploads, set `uploads`. If uploads are kept elsewhere, such as in S3, the check fails.
 
 ### jellyfin
 
@@ -247,15 +249,15 @@ vars:
   media_path: /media             # where Jellyfin sees that folder
 ```
 
-Checks that the database is undamaged, has accounts and library items, and was in use shortly before the backup; that the libraries' settings, collections, playlists and the pictures Jellyfin keeps are there; and that Jellyfin starts and shows its accounts and items. With `media`, also that every film, episode and song is there with the right size.
+Checks that the database is undamaged, has accounts and library items, and was in use shortly before the backup; that the libraries' settings, collections, playlists, and the pictures and subtitles Jellyfin keeps are there; and that Jellyfin starts and shows its accounts and items. With `media`, also that every film, episode and song is there with the right size.
 
 - For the official image and Jellyfin 10.11 or newer, which keeps everything in `jellyfin.db`. The linuxserver.io image lays out its folders differently.
 - Stopping Jellyfin during the backup is safest. If you copy the folder while it runs, include `jellyfin.db-wal`: the newest changes are in there. A few lost hours are not noticed.
 - **Without `media`, nothing is said about the films and songs themselves.** The database, with what everybody watched, does come back without them.
-- Jellyfin can fetch most pictures again. If you leave out `metadata` on purpose, raise `max_missing`.
+- Jellyfin can fetch most pictures again. If you leave out `metadata` on purpose, raise `max_missing`. If you have set another folder for metadata in Jellyfin, the check fails.
 - `config/network.xml` is deleted from the throwaway copy, as the live server's address and certificate are of no use in a drill.
 - Films and songs are compared by size only, not opened. Of a disc kept as a folder, with `VIDEO_TS` or `BDMV`, only the folder is looked for.
-- Not checked: plugins, subtitles and preview images for seeking.
+- Not checked: plugins and their settings, of which the database has no list, and preview images for seeking, which Jellyfin makes again.
 
 ### homeassistant
 
@@ -267,7 +269,7 @@ vars:
   min_entities: "50"
 ```
 
-Checks that the history is undamaged and recent; that the files in `.storage` with accounts, devices and integrations are there and whole; that Home Assistant starts with its own settings and not in recovery mode; that no automation, script or scene got lost; and that integrations added by hand, as with HACS, are in the backup.
+Checks that the history is undamaged and recent; that the files in `.storage` with accounts, devices and integrations are there and whole; that Home Assistant starts with its own settings and not in recovery mode; that no automation, script, scene or helper got lost, nor a blueprint that they use; that the pictures, cards and YAML files of dashboards are there, and the database of Zigbee devices (ZHA); and that integrations added by hand, as with HACS, are in the backup.
 
 - For the container image and the default SQLite history. Not for the `.tar` files that Home Assistant's own backup writes, and not for a history kept in MariaDB or PostgreSQL.
 - `.storage` starts with a dot. Backup jobs that copy `*` leave it out, and with it every account and device.
@@ -277,7 +279,9 @@ Checks that the history is undamaged and recent; that the files in `.storage` wi
 - A missing integration that is only set up in `configuration.yaml` is noticed if one of its entities still worked when the backup was made.
 - If it reports an integration that you deleted from `custom_components` long ago, remove its entry on the live server, or raise `max_missing`.
 - The live server's port, address and certificate, under `http`, are taken out of the throwaway copy, also in packages and included files.
-- Not checked: folders outside `/config`, such as `/media` and `/ssl`, and add-ons, which only exist in Home Assistant OS.
+- Folders outside `/config` that the settings name, as in `allowlist_external_dirs` and `media_dirs`, are made for the drill, and stay empty. If the settings include a file from outside `/config`, or an `!env_var` without a default, Home Assistant cannot start normally, and the drill ends in an error that names it. Give the variable a default: `!env_var NAME something`.
+- Pictures and cards count as lost if more than half of those that the dashboards name are missing from `www`, or from `image`.
+- Not checked: folders outside `/config`, such as `/media` and `/ssl`; themes; single files in `.storage` that only hold settings, such as one dashboard; and add-ons, which only exist in Home Assistant OS.
 
 ### mongodb
 

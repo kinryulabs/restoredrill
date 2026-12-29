@@ -90,6 +90,22 @@ func (v *vault) attach(item string, size int) {
 	v.request("POST", v.url+"/api/ciphers/"+item+"/attachment/"+slot.ID, headers, &body)
 }
 
+// sendFile makes a Send with a file in it.
+func (v *vault) sendFile(size int) {
+	v.Helper()
+	var made struct{ URL string }
+	v.must(json.Unmarshal([]byte(v.post("/api/sends/file/v2", map[string]any{"type": 1, "authType": 2, "key": sealed, "name": sealed, "disabled": false, "hideEmail": false,
+		"deletionDate": time.Now().AddDate(0, 0, 20).UTC().Format(time.RFC3339), "file": map[string]any{"fileName": sealed}, "fileLength": size})), &made))
+	var body bytes.Buffer
+	form := multipart.NewWriter(&body)
+	part, err := form.CreateFormFile("data", sealed)
+	v.must(err)
+	_, err = part.Write(bytes.Repeat([]byte("x"), size))
+	v.must(err)
+	v.must(form.Close())
+	v.request("POST", v.url+"/api"+made.URL, map[string]string{"Content-Type": form.FormDataContentType(), "Authorization": v.auth["Authorization"]}, &body)
+}
+
 func TestVaultwarden(t *testing.T) { testVaultwarden(t, release{}) }
 
 func TestVaultwardenOlder(t *testing.T) {
@@ -113,12 +129,13 @@ func testVaultwarden(t *testing.T, live release) {
 	for _, size := range []int{5000, 70000, 1} {
 		v.attach(item, size)
 	}
+	v.sendFile(3000)
 	// Copied while the app runs, with and without the log that holds the newest changes.
 	l.backup("live")
 	l.backup("log-left-out", "--exclude=db.sqlite3-wal", "--exclude=db.sqlite3-shm")
 	l.stop(app)
 	// What the admin panel saves wins over the settings of the container.
-	l.asRoot(`printf '{\n  "domain": "https://example.com/vault",\n  "signups_allowed": false\n}' > vaultwarden/data/config.json`)
+	l.asRoot(`printf '{\n  "domain": "https://example.com/vault",\n  "signups_allowed": false,\n  "use_sendmail": true,\n  "sendmail_command": "/opt/mail/send",\n  "smtp_from": "vault@example.com"\n}' > vaultwarden/data/config.json`)
 
 	l.backup("healthy")
 	l.backup("stale", "--time="+time.Now().AddDate(0, 0, 60).Format(time.DateTime))
@@ -130,6 +147,7 @@ func testVaultwarden(t *testing.T, live release) {
 		l.asRoot("rm -r vaultwarden; mv good vaultwarden")
 	}
 	first := `f=$(find attachments -type f -size +10k); `
+	broken("sends-lost", "rm -r sends")
 	broken("one-attachment-lost", first+`rm "$f"`)
 	broken("one-attachment-cut-off", first+`truncate -s 60000 "$f"`)
 	broken("one-attachment-emptied", first+`: > "$f"`)
@@ -143,19 +161,20 @@ func testVaultwarden(t *testing.T, live release) {
 		l.drill(drill{name: name, recipe: "vaultwarden", want: want, says: says,
 			vars: map[string]string{"data": "vaultwarden/data"}})
 	}
-	run("healthy", model.Pass, "All 3 files")
+	run("healthy", model.Pass, "All 4 files")
 	l.drill(drill{name: "healthy-under-a-path", tag: "healthy", recipe: "vaultwarden", want: model.Pass,
 		vars: map[string]string{"data": "vaultwarden/data", "web_path": "/vault"}})
-	run("live", model.Pass, "All 3 files")
+	run("live", model.Pass, "All 4 files")
 	run("no-attachments-yet", model.Pass, "no files")
 	run("no-users", model.Fail, "user accounts", "returned 0")
 	run("no-items", model.Fail, "saved items", "returned 0")
 	run("log-left-out", model.Fail, "returned 0")
-	run("attachments-left-out", model.Fail, "attachments", "is not in the backup")
+	run("attachments-left-out", model.Fail, "Every attachment", "3 of 4 files", "missing")
 	run("database-left-out", model.Fail, "does not contain", "db.sqlite3")
-	run("one-attachment-lost", model.Fail, "1 of 3 files", "missing")
-	run("one-attachment-cut-off", model.Fail, "1 of 3 files", "cut off")
-	run("one-attachment-emptied", model.Fail, "1 of 3 files", "cut off")
+	run("sends-lost", model.Fail, "1 of 4 files", "missing", "sends/")
+	run("one-attachment-lost", model.Fail, "1 of 4 files", "missing")
+	run("one-attachment-cut-off", model.Fail, "1 of 4 files", "cut off")
+	run("one-attachment-emptied", model.Fail, "1 of 4 files", "cut off")
 	run("database-overwritten", model.Fail, "database is damaged")
 	run("database-header-lost", model.Fail, "damaged")
 	run("database-cut-off", model.Fail, "damaged")

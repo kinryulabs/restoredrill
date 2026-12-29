@@ -63,6 +63,10 @@ func testGitea(t *testing.T, live release) {
 	f.attach("Letters", 5000)
 	f.attach("Letters", 70000)
 	f.send("PUT", "/api/packages/Boss/generic/tool/1.0/tool.bin", "application/octet-stream", bytes.Repeat([]byte("p"), 9000))
+	f.post("/repos/Boss/Letters/releases", map[string]any{"tag_name": "v1", "name": "One"})
+	avatar := map[string]any{"image": "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAFklEQVR42mNQaDhAEmIY1TCqYfhqAACClmAQSAPgaAAAAABJRU5ErkJggg=="}
+	f.post("/user/avatar", avatar)
+	f.post("/repos/Boss/Letters/avatar", avatar)
 	video := bytes.Repeat([]byte("v"), 8000)
 	sum := sha256.Sum256(video)
 	f.send("PUT", fmt.Sprintf("/Boss/Letters.git/info/lfs/objects/%s/%d", hex.EncodeToString(sum[:]), len(video)), "application/octet-stream", video)
@@ -81,13 +85,21 @@ func testGitea(t *testing.T, live release) {
 	l.backup("live", "--exclude=git-before")
 	l.backup("log-left-out", "--exclude=git-before", "--exclude=gitea.db-wal", "--exclude=gitea.db-shm")
 	l.stop(app)
+	// As after a run of Actions, which would need a runner.
+	l.asRoot(`cd gitea/gitea; mkdir -p actions_artifacts/1/1 actions_log/boss/letters/01; echo x > actions_artifacts/1/1/1.chunk; echo x > actions_log/boss/letters/01/1.log.zst
+		python3 -I -c 'import sqlite3
+db = sqlite3.connect("gitea.db")
+db.execute("INSERT INTO action_artifact (repo_id, storage_path, status) VALUES (1, ?, 2), (1, ?, 4)", ("1/1/1.chunk", "expired"))
+db.execute("INSERT INTO action_task (repo_id, log_filename, log_in_storage, log_expired, status) VALUES (1, ?, 1, 0, 1), (1, ?, 1, 1, 1), (1, ?, 0, 0, 6)",
+    ("boss/letters/01/1.log.zst", "expired", "running"))
+db.commit()'`)
 	// The live server's surroundings must not matter to the drill.
 	l.asRoot(`sed -i -e 's/^HTTP_PORT .*/HTTP_PORT = 443\nPROTOCOL = https\nCERT_FILE = \/certs\/live.pem/' \
 		-e 's/^ROOT_URL .*/ROOT_URL = https:\/\/git.example.com\/\nUSE_PROXY_PROTOCOL = true\nSTART_SSH_SERVER = true/' gitea/gitea/conf/app.ini
 		sed -i -e '/^RUN_USER/d' -e '1i RUN_USER = live' gitea/gitea/conf/app.ini
 		grep -q live.pem gitea/gitea/conf/app.ini
 		grep -q USE_PROXY gitea/gitea/conf/app.ini
-		printf '\n[cache]\nADAPTER = redis\nHOST = redis://live-redis.example:6379/0\n[queue]\nTYPE = redis\nCONN_STR = redis://live-redis.example:6379/0\n[queue.push_update]\nTYPE = redis\n[indexer]\nISSUE_INDEXER_TYPE = elasticsearch\nISSUE_INDEXER_CONN_STR = http://live-search.example:9200\n' >> gitea/gitea/conf/app.ini`)
+		printf '\n[cache]\nADAPTER = redis\nHOST = redis://live-redis.example:6379/0\n[queue]\nTYPE = redis\nCONN_STR = redis://live-redis.example:6379/0\n[queue.push_update]\nTYPE = redis\n[indexer]\nISSUE_INDEXER_TYPE = elasticsearch\nISSUE_INDEXER_CONN_STR = http://live-search.example:9200\n[git]\nHOME_PATH = /mnt/live/home\n[repo-archive]\nPATH = /mnt/live/archives\n[repository.upload]\nTEMP_PATH = /mnt/live/tmp\n[mailer]\nENABLED = true\nPROTOCOL = smtp\nSMTP_ADDR = live-mail.example\nFROM = git@example.com\n' >> gitea/gitea/conf/app.ini`)
 
 	healthy := func(tag string, extra ...string) { l.Helper(); l.backup(tag, append(extra, "--exclude=git-before")...) }
 	healthy("healthy")
@@ -111,6 +123,10 @@ func testGitea(t *testing.T, live release) {
 	broken("one-object-cut-off", largest+`truncate -s 20 "$f"`)
 	broken("one-object-damaged", largest+`printf XX | dd of="$f" bs=1 seek=20 conv=notrunc 2>/dev/null`)
 	broken("branches-lost", letters+"rm -r refs/heads/* packed-refs 2>/dev/null || true")
+	broken("tags-lost", letters+"rm -r refs/tags; ! grep -s refs/tags packed-refs")
+	broken("repository-settings-lost", letters+"mv config config.old")
+	broken("avatars-lost", "rm -r gitea/avatars gitea/repo-avatars")
+	broken("actions-lost", "rm -r gitea/actions_artifacts gitea/actions_log")
 	broken("repositories-older-than-database", "rm -r git; cp -a ../git-before git")
 	broken("one-attachment-lost", `rm "$(find gitea/attachments -type f -size +20k)"`)
 	broken("one-attachment-cut-off", `truncate -s 60000 "$(find gitea/attachments -type f -size +20k)"`)
@@ -124,8 +140,8 @@ func testGitea(t *testing.T, live release) {
 		l.drill(drill{name: name, recipe: "gitea", want: want, says: says,
 			vars: map[string]string{"data": "gitea", "min_users": "2", "min_repos": "3"}})
 	}
-	run("healthy", model.Pass, "All 4 files")
-	run("live", model.Pass, "All 4 files")
+	run("healthy", model.Pass, "All 8 files")
+	run("live", model.Pass, "All 6 files") // without those of Actions
 	l.drill(drill{name: "only-a-repository", recipe: "gitea", want: model.Pass, vars: map[string]string{"data": "gitea"}})
 	// With the lowest expectations, only the repositories give it away.
 	l.drill(drill{name: "early-log-left-out", recipe: "gitea", want: model.Fail, vars: map[string]string{"data": "gitea"},
@@ -135,7 +151,7 @@ func testGitea(t *testing.T, live release) {
 	run("no-repositories", model.Fail, "Every repository", "lists no files")
 	run("log-left-out", model.Fail, "the latest commit of every branch")
 	run("repositories-left-out", model.Fail, "Every repository", "is not in the backup")
-	run("attachments-left-out", model.Fail, "Every attachment", "2 of 4 files", "missing")
+	run("attachments-left-out", model.Fail, "Every attachment", "2 of 8 files", "missing")
 	run("database-left-out", model.Fail, "does not contain", "gitea.db")
 	run("settings-left-out", model.Fail, "does not contain", "app.ini")
 	run("keys-lost", model.Fail, "The settings hold the key", "app.ini has no SECRET_KEY")
@@ -148,11 +164,15 @@ func testGitea(t *testing.T, live release) {
 	run("one-object-cut-off", model.Fail, "No repository or wiki is damaged")
 	run("one-object-damaged", model.Fail, "No repository or wiki is damaged")
 	run("branches-lost", model.Fail, "the latest commit of every branch")
+	run("tags-lost", model.Fail, "and every tag", "boss/letters tag v1")
+	run("repository-settings-lost", model.Fail, "No repository or wiki is damaged", "boss/letters.git has no config")
+	run("avatars-lost", model.Fail, "Every attachment", "2 of 8 files", "missing")
+	run("actions-lost", model.Fail, "Every attachment", "2 of 8 files", "missing")
 	run("repositories-older-than-database", model.Fail, "the latest commit of every branch")
-	run("one-attachment-lost", model.Fail, "Every attachment", "1 of 4 files", "missing")
-	run("one-attachment-cut-off", model.Fail, "Every attachment", "1 of 4 files", "wrong size")
-	run("lfs-file-lost", model.Fail, "Every attachment", "1 of 4 files", "missing")
-	run("package-cut-off", model.Fail, "Every attachment", "1 of 4 files", "wrong size")
+	run("one-attachment-lost", model.Fail, "Every attachment", "1 of 8 files", "missing")
+	run("one-attachment-cut-off", model.Fail, "Every attachment", "1 of 8 files", "wrong size")
+	run("lfs-file-lost", model.Fail, "Every attachment", "1 of 8 files", "missing")
+	run("package-cut-off", model.Fail, "Every attachment", "1 of 8 files", "wrong size")
 	run("database-overwritten", model.Fail, "database is damaged")
 	run("database-emptied", model.Fail, "empty file")
 }

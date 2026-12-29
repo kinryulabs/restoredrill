@@ -247,6 +247,8 @@ checks:
         $lost = [];
         foreach (["commentmeta", "comments", "links", "options", "postmeta", "posts", "term_relationships", "term_taxonomy", "termmeta", "terms", "usermeta", "users"] as $table) {
           if (!in_array(strtolower($argv[1] . $table), $have)) $lost[] = "$argv[1]$table is missing\n";
+          // WordPress does not let the last category go.
+          elseif (in_array($table, ["terms", "term_taxonomy"]) && !$db->query("SELECT 1 FROM $argv[1]$table LIMIT 1")->num_rows) $lost[] = "$argv[1]$table is empty\n";
         }
         if ($lost) { echo implode($lost); exit(1); }
       - "${table_prefix}"
@@ -421,6 +423,8 @@ checks:
           // The first is the cause. Warnings about something missing are common, and harmless.
           $fatal = preg_match("/PHP Fatal error:.*/", $log, $m) ? $m[0] : "";
           if (strpos($fatal, "Allowed memory size of")) return "PHP ran out of memory";
+          // The site's own files are found, unless they are listed with their full path on the live server.
+          if (preg_match("~Failed opening required '(/[^']+)'~", $fatal, $m) && strpos($m[1], "/var/www/html/") !== 0) return "the site needs a file from outside its folder: $m[1]";
           // Only names that belong to PHP itself, and mostly those that a script uses first.
           // Any other may be in a file that got lost.
           if (preg_match('/Class ["\'](Soap(?:Client|Server|Fault|Header|Param|Var)|XSLTProcessor|tidy|Redis|RedisCluster|Memcached?|Gmagick)["\'] not found/i', $fatal, $m)

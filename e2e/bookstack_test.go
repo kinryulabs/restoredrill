@@ -124,7 +124,14 @@ MYSQL_ATTR_SSL_CA=/certs/live-ca.pem
 CACHE_DRIVER=redis
 SESSION_DRIVER=redis
 REDIS_SERVERS=live-redis.example:6379:0
-END`)
+AUTH_METHOD=ldap
+LDAP_SERVER=live-ldap.example:389
+APP_THEME=house
+END
+		mkdir bookstack/www/themes/house; echo '<?php' > bookstack/www/themes/house/functions.php`)
+	sql("RENAME TABLE page_revisions TO kept; CREATE DATABASE aside; RENAME TABLE kept TO aside.kept")
+	dump("dumps/table-lost.sql", "livedb")
+	sql("RENAME TABLE aside.kept TO page_revisions")
 	sql("UPDATE activities SET created_at = created_at + INTERVAL 8 HOUR")
 	dump("dumps/time-zone.sql", "livedb")
 	sql("UPDATE activities SET created_at = created_at - INTERVAL 8 HOUR")
@@ -151,6 +158,8 @@ END`)
 	const letter = `f=$(find files -name '*-pdf'); [ -f "$f" ]; `
 	broken("secure-images", "for d in uploads/images/*; do [ $d = uploads/images/system ] || mv $d images/; done")
 	broken("only-www", "cd ..; find . -mindepth 1 -maxdepth 1 -not -name www -exec rm -r {} +")
+	broken("settings-lost", "rm .env")
+	broken("theme-lost", "rm -r themes/house")
 	broken("logo-lost", "rm -r uploads/images/system")
 	broken("files-are-error-pages", `find uploads files -type f -size +0 -exec sh -c 'echo "<!DOCTYPE html><html><body>502 Bad Gateway</body></html>" > "$1"' sh {} ';'`)
 	broken("thumbnails-lost", "find uploads -type d -name 'thumbs-*' -prune -exec rm -r {} +; find uploads -type d -name 'scaled-*' -prune -exec rm -r {} +")
@@ -179,6 +188,8 @@ END`)
 	run("secure-images", "secure-images", model.Pass, "good.sql", "Every uploaded image")
 	run("time-zone", "healthy", model.Pass, "time-zone.sql", "BookStack was in use")
 	run("only-www", "only-www", model.Pass, "good.sql", "BookStack shows them")
+	run("settings-lost", "settings-lost", model.Fail, "good.sql", "does not contain", ".env")
+	run("theme-lost", "theme-lost", model.Fail, "good.sql", "pages are there", "www/themes/house")
 	run("logo-lost", "logo-lost", model.Fail, "good.sql", "The logo and icons", "missing")
 	run("files-are-error-pages", "files-are-error-pages", model.Fail, "good.sql", "cut off or scrambled", "-pdf")
 	run("thumbnails-lost", "thumbnails-lost", model.Pass, "good.sql", "Every uploaded image")
@@ -197,6 +208,7 @@ END`)
 	run("dump-cut-off", "healthy", model.Fail, "cut.sql", "stops before its end")
 	run("dump-job-stopped", "healthy", model.Fail, "old.sql", "shortly before the backup", "30 days")
 	run("old-data-in-a-new-dump", "healthy", model.Fail, "stale.sql", "BookStack was in use", "60 days")
+	run("table-lost", "healthy", model.Fail, "table-lost.sql", "all tables of BookStack", "page_revisions is missing")
 	run("no-pages", "healthy", model.Fail, "no-pages.sql", "pages are there", "has 0 pages")
 	run("no-users", "healthy", model.Fail, "no-users.sql", "user accounts", "returned 0")
 	run("empty-database", "healthy", model.Fail, "empty-database.sql", "has BookStack's tables in it", "returned 0")
