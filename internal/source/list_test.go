@@ -148,3 +148,31 @@ func TestLineWriter(t *testing.T) {
 		}
 	}
 }
+
+// With one_job, a * stands for the folder that has another name in every backup.
+func TestListOneJob(t *testing.T) {
+	r := newRepo(t)
+	put(t, r.data, "files/a", "abc", 0o600, old)
+	put(t, r.data, "other/b", "abc", 0o600, old)
+	r.backup(old)
+	for _, tc := range []struct {
+		include string
+		found   bool
+	}{{"files", true}, {"gone", false}} {
+		spec := r.spec
+		spec.OneJob, spec.Include = true, []string{filepath.Join(filepath.Dir(r.data), "*", tc.include)}
+		src := newSource(t, spec)
+		snap, err := src.Latest(t.Context())
+		must(t, err)
+		var files []string
+		err = src.(Lister).List(t.Context(), snap, func(e Entry) error {
+			if e.Type == "file" {
+				files = append(files, e.Path)
+			}
+			return nil
+		})
+		if tc.found && (err != nil || len(files) != 1 || filepath.Base(files[0]) != "a") || !tc.found && err == nil {
+			t.Errorf("%s: %q, %v", tc.include, files, err)
+		}
+	}
+}

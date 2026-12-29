@@ -218,6 +218,7 @@ var queryProblems = []struct {
 	match *regexp.Regexp
 	say   string
 }{
+	{regexp.MustCompile(`(?i)no such (collation|function|tokenizer)|unknown tokenizer`), "The query or an index of this database needs a function, sort order or tokenizer that undisaster's SQLite does not have. If the app brings its own, check the database with an exec check in the app's image instead."},
 	// Specific wordings first: a table may well be called "password" or "connection".
 	{regexp.MustCompile(`(?i)(relation|column|table|function) .*(does not|doesn't) exist|unknown column|unknown table|no such (table|column|function)`), "The query uses a table, column or function this database does not have. Check the query for typing errors, and that the app's version matches the recipe."},
 	{regexp.MustCompile(`(?i)syntax`), "The query in the recipe is not valid for this database."},

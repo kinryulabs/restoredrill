@@ -414,7 +414,9 @@ func TestUnpack(t *testing.T) {
 
 func TestDumpEnd(t *testing.T) {
 	const head, end = "-- PostgreSQL database dump\n", "--\n-- PostgreSQL database dump complete\n--\n"
-	const my = "-- MySQL dump 10.13\n"
+	const my, myEnd = "-- MySQL dump 10.13\n", "-- Dump completed on 2026-01-02  3:04:05\n"
+	const roles, rolesEnd = "-- PostgreSQL database cluster dump\n", "--\n-- PostgreSQL database cluster dump complete\n--\n"
+	long := strings.Repeat("INSERT INTO t VALUES (1);\n", 5000)
 	for _, c := range []struct {
 		name, body string
 		whole      bool // not failed
@@ -427,6 +429,12 @@ func TestDumpEnd(t *testing.T) {
 		{"more after it", head + end + "COPY t FROM stdin;\n1\n", false, false},
 		{"mysql", my + "x\n-- Dump completed on 2026-01-02  3:04:05\n", true, false},
 		{"no header", "CREATE TABLE t (x int);\n", true, true},
+		{"roles, then a database", roles + long + rolesEnd + head + long + end, true, false},
+		{"a database, then roles", head + long + end + roles + long + rolesEnd, true, false},
+		{"a whole server, cut off after a database", roles + long + head + long + end, false, false},
+		{"a database cut off, then roles", head + long + roles + long + rolesEnd, false, false},
+		{"two by mysqldump", my + long + myEnd + my + long + myEnd, true, false},
+		{"two by mysqldump, the first cut off", my + long + my + long + myEnd, false, false},
 	} {
 		dir := t.TempDir()
 		src := filepath.Join(dir, "src")
@@ -446,7 +454,7 @@ func TestDumpEnd(t *testing.T) {
 // Only what a dump tries to drop may be missing.
 func TestCleanDump(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "dump")
-	body := "ALTER TABLE ONLY public.a DROP CONSTRAINT a_pkey;\nDROP TABLE public.a;\n" + strings.Repeat("x", 100_000) + "\nINSERT INTO b VALUES (1);\n"
+	body := "ALTER TABLE ONLY public.a DROP CONSTRAINT a_pkey;\nDROP TABLE public.a;\n" + strings.Repeat("x", 100_000) + "\nINSERT INTO b VALUES (1);\nSELECT pg_catalog.lo_unlink('16611');\n"
 	if err := os.WriteFile(file, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -454,6 +462,9 @@ func TestCleanDump(t *testing.T) {
 	const at = "psql:/tmp/x:%d: ERROR:  relation \"public.a\" does not exist\n"
 	if err := judgeLoad(fmt.Sprintf(at+at+"\nexit=0\n", 1, 2), "", drops); err != nil {
 		t.Errorf("drops: %v", err)
+	}
+	if err := judgeLoad("psql:/tmp/x:5: ERROR:  large object 16611 does not exist\n\nexit=0\n", "", drops); err != nil {
+		t.Errorf("large object: %v", err)
 	}
 	if got := statusOf(t, judgeLoad(fmt.Sprintf(at+at+"\nexit=0\n", 2, 4), "", drops)); got != model.Fail {
 		t.Errorf("insert: %s", got)

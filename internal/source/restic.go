@@ -513,13 +513,17 @@ func (r *restic) restore(ctx context.Context, s model.Snapshot, dest string, inc
 	// restic is content when an include matches nothing.
 	for _, inc := range include {
 		if _, err := os.Lstat(filepath.Join(dest, path.Join("/", inc))); errors.Is(err, os.ErrNotExist) {
-			if strings.Contains(inc, "*") {
-				return fmt.Errorf("the snapshot has no %s, which include asks for. A * there only works with one_job, for a folder that was itself given to restic backup; else write the folder's full name", inc)
-			}
-			return explain(ErrNotInBackup, "the snapshot has no %s, which include asks for", inc)
+			return notInSnapshot(inc)
 		}
 	}
 	return nil
+}
+
+func notInSnapshot(inc string) error {
+	if strings.Contains(inc, "*") {
+		return fmt.Errorf("the snapshot has no %s, which include asks for. A * there only works with one_job, for a folder that was itself given to restic backup; else write the folder's full name", inc)
+	}
+	return explain(ErrNotInBackup, "the snapshot has no %s, which include asks for", inc)
 }
 
 // madeUpHost matches the names that Docker, Podman and Kubernetes give to containers.

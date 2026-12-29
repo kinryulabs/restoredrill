@@ -182,7 +182,7 @@ var (
 	mysqlMade   = regexp.MustCompile(`(?m)^-- Dump completed on (\d{4}-\d\d-\d\d)`)
 	psqlLine    = regexp.MustCompile(`^psql:[^:]*:(\d+): ERROR: .* does not exist$`)
 	// A dump made with --clean first drops what is not there yet in the drill's empty database.
-	dropping = regexp.MustCompile(`^(?:DROP |ALTER TABLE .* DROP (?:CONSTRAINT|IDENTITY) |ALTER TABLE .* ALTER COLUMN .* DROP DEFAULT;)`)
+	dropping = regexp.MustCompile(`^(?:DROP |SELECT pg_catalog\.lo_unlink\(|ALTER TABLE .* DROP (?:CONSTRAINT|IDENTITY) |ALTER TABLE .* ALTER COLUMN .* DROP DEFAULT;)`)
 )
 
 // dropLines picks from the numbered lines of a dump those that only remove something.
@@ -460,8 +460,8 @@ func unpack(ctx context.Context, src, dst string, limit int64) (d dump, err erro
 		return dump{}, err
 	}
 	defer out.Close()
-	ends := &headTail{}
-	n, err := io.Copy(io.MultiWriter(out, ends), io.LimitReader(rd, max(limit, 0)+1))
+	ends, marks := &headTail{}, &markLines{}
+	n, err := io.Copy(io.MultiWriter(out, ends, marks), io.LimitReader(rd, max(limit, 0)+1))
 	if ctx.Err() != nil {
 		return dump{}, ctx.Err()
 	}
@@ -490,14 +490,23 @@ func unpack(ctx context.Context, src, dst string, limit int64) (d dump, err erro
 	}
 	d.unmarked = true
 	for _, m := range [][2]string{
-		{"-- PostgreSQL database cluster dump", "--\n-- PostgreSQL database cluster dump complete"},
-		{"-- PostgreSQL database dump", "--\n-- PostgreSQL database dump complete"},
+		{"-- PostgreSQL database cluster dump", clusterEnd},
+		{"-- PostgreSQL database dump", databaseEnd},
 		{"-- MySQL dump", "-- Dump completed"},
 		{"-- MariaDB dump", "-- Dump completed"},
 	} {
 		if bytes.Contains(ends.head, []byte(m[0])) {
 			d.unmarked = false
-			if !endsWith(ends.tail, m[1]) {
+			complete := endsWith(ends.tail, m[1])
+			switch m[1] { // several dumps can be in one file
+			case clusterEnd:
+				complete = complete || marks.clusterEnded && endsWith(ends.tail, databaseEnd)
+			case databaseEnd:
+				complete = complete || marks.databaseEnded && endsWith(ends.tail, clusterEnd)
+			default:
+				complete = complete && !marks.brokeOff
+			}
+			if !complete {
 				return dump{}, failed(claim, "The dump %s stops before its end, so data is missing from it.", filepath.Base(src))
 			}
 			break
@@ -594,6 +603,50 @@ func (u *unpacker) Close() error {
 }
 
 // headTail keeps the first and last 4 KB written to it.
+const (
+	clusterEnd  = "--\n-- PostgreSQL database cluster dump complete"
+	databaseEnd = "--\n-- PostgreSQL database dump complete"
+)
+
+// markLines looks for the first and last lines of dumps inside a file.
+type markLines struct {
+	line                        []byte // the start of the current one
+	clusterEnded, databaseEnded bool
+	open, brokeOff              bool // a dump by mysqldump began before the one before it had ended
+}
+
+func (m *markLines) Write(p []byte) (int, error) {
+	const longest = 64
+	for rest := p; len(rest) > 0; {
+		part, more, ended := bytes.Cut(rest, []byte("\n"))
+		if room := longest - len(m.line); room > 0 {
+			m.line = append(m.line, part[:min(len(part), room)]...)
+		}
+		if ended {
+			if bytes.HasPrefix(m.line, []byte("-- ")) {
+				m.look(string(bytes.TrimRight(m.line, "\r")))
+			}
+			m.line = m.line[:0]
+		}
+		rest = more
+	}
+	return len(p), nil
+}
+
+func (m *markLines) look(line string) {
+	switch {
+	case "--\n"+line == clusterEnd:
+		m.clusterEnded = true
+	case "--\n"+line == databaseEnd:
+		m.databaseEnded = true
+	case strings.HasPrefix(line, "-- MySQL dump "), strings.HasPrefix(line, "-- MariaDB dump "):
+		m.brokeOff = m.brokeOff || m.open
+		m.open = true
+	case strings.HasPrefix(line, "-- Dump completed"):
+		m.open = false
+	}
+}
+
 type headTail struct{ head, tail []byte }
 
 func (h *headTail) Write(p []byte) (int, error) {

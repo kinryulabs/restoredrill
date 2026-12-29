@@ -122,3 +122,14 @@ func TestEarlyEndIsReported(t *testing.T) {
 		t.Errorf("status sent %q", got)
 	}
 }
+
+func TestNullIsNoTerminal(t *testing.T) {
+	f, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if isTerminal(f) {
+		t.Error("a run with 2>/dev/null would tell nobody that it ended early")
+	}
+}

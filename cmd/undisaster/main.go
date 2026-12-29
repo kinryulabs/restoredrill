@@ -489,7 +489,7 @@ func run(ctx context.Context, cfg *model.Config, o options, names []string, stdo
 			code = worstCode(code, model.Error)
 		}
 		if !o.json {
-			report.Text(stdout, res, isTerminal(stdout))
+			report.Text(stdout, res, isTerminal(stdout) && colourful())
 			if res.Status == model.Fail && stateOf(d).LastPass == nil {
 				fmt.Fprintln(stdout, "       This drill has never passed with these settings, so check them first: paths, host, versions.\n       \"restic ls latest\" shows the paths in a restic backup.")
 			}
@@ -722,11 +722,19 @@ func writeFile(path string, mode os.FileMode, write func(io.Writer) error) error
 	return os.Rename(f.Name(), path)
 }
 
+func colourful() bool {
+	return os.Getenv("NO_COLOR") == "" && !strings.EqualFold(os.Getenv("TERM"), "dumb")
+}
+
 func isTerminal(w io.Writer) bool {
 	f, ok := w.(*os.File)
-	if !ok || os.Getenv("NO_COLOR") != "" || strings.EqualFold(os.Getenv("TERM"), "dumb") {
+	if !ok {
 		return false
 	}
 	i, err := f.Stat()
-	return err == nil && i.Mode()&os.ModeCharDevice != 0
+	if err != nil || i.Mode()&os.ModeCharDevice == 0 {
+		return false
+	}
+	null, err := os.Stat(os.DevNull) // it is a character device too
+	return err != nil || !os.SameFile(i, null)
 }

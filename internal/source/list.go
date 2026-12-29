@@ -45,7 +45,8 @@ func (r *restic) List(ctx context.Context, s model.Snapshot, each func(Entry) er
 	}
 	args := []string{"--json"}
 	missing := map[string]bool{}
-	for _, inc := range r.spec.Include {
+	include := r.include(s)
+	for _, inc := range include {
 		missing[strings.TrimPrefix(path.Join("/", inc), "/")] = true
 	}
 	all := len(missing) == 0 || missing[""]
@@ -90,9 +91,9 @@ func (r *restic) List(ctx context.Context, s model.Snapshot, each func(Entry) er
 	if err != nil {
 		return err
 	}
-	for _, inc := range r.spec.Include {
+	for _, inc := range include {
 		if !all && missing[strings.TrimPrefix(path.Join("/", inc), "/")] {
-			return explain(ErrNotInBackup, "the snapshot has no %s, which include asks for", inc)
+			return notInSnapshot(inc)
 		}
 	}
 	return nil

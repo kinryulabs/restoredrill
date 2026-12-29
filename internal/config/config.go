@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -117,7 +118,6 @@ func Load(file string) (*model.Config, error) {
 			p.add("%s: max_shrink is a percentage from 1 to 100, where 100 allows anything, got %d", where, *d.MaxShrink)
 		}
 		validateSource(p, where, &d.Source, base)
-		keepApart(p, where, c, d.Source)
 		if d.Loaded, err = LoadRecipe(d.Recipe, base, d.Vars); err != nil {
 			p.add("%s: %w", where, err)
 			continue
@@ -126,6 +126,21 @@ func Load(file string) (*model.Config, error) {
 		if d.Fingerprint, err = fingerprint(d); err != nil {
 			p.add("%s: %w", where, err)
 		}
+	}
+	// All at once, as each disk that does not answer takes a while.
+	var asked sync.WaitGroup
+	for _, d := range c.Drills {
+		if at := location(d.Source); filepath.IsAbs(at) {
+			asked.Go(func() { _ = disk.Answers(at) })
+		}
+	}
+	asked.Wait()
+	for i, d := range c.Drills {
+		where := fmt.Sprintf("drill %q", d.Name)
+		if d.Name == "" {
+			where = fmt.Sprintf("drill number %d", i+1)
+		}
+		keepApart(p, where, c, d.Source)
 	}
 	var usable []model.Notify
 	for i := range c.Notify {
@@ -312,16 +327,21 @@ func validateSource(p *problems, where string, s *model.SourceSpec, base string)
 	}
 }
 
+// location is the folder a source reads from, or the address of a repository elsewhere.
+func location(s model.SourceSpec) string {
+	switch s.Type {
+	case "restic":
+		return s.Repo
+	case "archive":
+		return filepath.Dir(s.Path)
+	}
+	return s.Path
+}
+
 // keepApart refuses settings that would have undisaster write into a backup, or
 // delete one while clearing its work folder.
 func keepApart(p *problems, where string, c *model.Config, s model.SourceSpec) {
-	backup := s.Path
-	switch s.Type {
-	case "restic":
-		backup = s.Repo
-	case "archive":
-		backup = filepath.Dir(s.Path)
-	}
+	backup := location(s)
 	if !filepath.IsAbs(backup) {
 		return
 	}
