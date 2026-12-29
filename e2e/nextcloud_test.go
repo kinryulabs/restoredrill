@@ -116,6 +116,13 @@ func testNextcloud(t *testing.T, version string) {
 	// Too much for a sample of 1 MB.
 	l.asRoot("for n in 1 2 3; do head -c 900000 /dev/urandom > nextcloud/html/data/filler$n; done")
 	l.backup("healthy")
+	// Sends visitors without encryption away, and wants an encrypted connection to its database.
+	l.asRoot(`cd nextcloud; cp -p html/.htaccess html/config/config.php .
+		{ echo 'RewriteEngine On'; echo 'RewriteCond %{HTTPS} off'; echo 'RewriteRule ^ https://%{HTTP_HOST}%{REQUEST_URI} [L,R=301]'; cat .htaccess; } > html/.htaccess
+		sed -i "s/^.CONFIG = array *(/&\n'pgsql_ssl' => array('mode' => 'verify-full'),/" html/config/config.php
+		grep -q pgsql_ssl html/config/config.php`)
+	l.backup("encrypted-connections")
+	l.asRoot("cd nextcloud; mv .htaccess html/; mv config.php html/config/")
 	// The rest of the drills need no program files. Leaving them out is also a
 	// supported way to back up, and much faster.
 	var small []string
@@ -168,6 +175,7 @@ func testNextcloud(t *testing.T, version string) {
 	run("healthy-without-program-files", "small", model.Pass, "dump.sql")
 	l.drill(drill{name: "healthy-all-databases", tag: "small", recipe: "nextcloud", want: model.Pass, vars: map[string]string{
 		"html": "nextcloud/html", "data": "nextcloud/html/data", "dump": "nextcloud/all.sql", "database": "livecloud", "min_users": "2", "min_files": "3"}})
+	run("healthy-encrypted-connections", "encrypted-connections", model.Pass, "dump.sql")
 	run("healthy-apps-in-another-folder", "apps-in-another-folder", model.Pass, "dump.sql")
 	run("healthy-ldap", "ldap", model.Pass, "ldap.sql")
 	run("ldap-folder-lost", "small", model.Fail, "ldap.sql", "Every file the users stored", "people/jdoe/files/")

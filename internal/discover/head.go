@@ -205,7 +205,8 @@ var (
 	pgConnects  = regexp.MustCompile(`^\\connect (?:-reuse-previous=on "dbname='(.+)'"|"((?:[^"]|"")+)"|([^\s"]+))\s*$`)
 	pgRows      = regexp.MustCompile(`^COPY .* FROM stdin;\s*$`)
 	backslashed = regexp.MustCompile(`\\(.)`)
-	myServer    = regexp.MustCompile(`(?m)^-- Server version\s+(\d+\.\d+)`)
+	myServer    = regexp.MustCompile(`(?m)^-- Server version\s+(?:5\.5\.5-)?(\d+\.\d+)`)
+	myProduct   = regexp.MustCompile(`(?m)^-- Server version\s+(\S+)`)
 	myCreates   = regexp.MustCompile("^USE (?:`((?:[^`]|``)+)`|([^`;\\s]+));\\s*$")
 	createTable = regexp.MustCompile("CREATE (?:UNLOGGED )?TABLE (?:IF NOT EXISTS )?(?:\"?[\\w$-]+\"?\\.)?[`\"]?([\\w$-]{1,64})[`\"]?\\s*\\(")
 	tableLine   = regexp.MustCompile("(?m)^" + createTable.String())
@@ -241,8 +242,11 @@ func parseHeader(b []byte) *header {
 		h.database = strings.ReplaceAll(find(pgCreates, b), `""`, `"`)
 	case bytes.Contains(first, []byte("-- MySQL dump")), bytes.Contains(first, []byte("-- MariaDB dump")):
 		h.engine = "mysql"
-		h.mariaDB = bytes.Contains(first, []byte("MariaDB"))
 		h.server = find(myServer, first)
+		h.mariaDB = bytes.Contains(first, []byte("MariaDB"))
+		if m := myProduct.FindSubmatch(first); m != nil { // the client can be of the other product
+			h.mariaDB = bytes.Contains(m[1], []byte("MariaDB"))
+		}
 		h.name = find(myName, first)
 	case bytes.HasPrefix(b, []byte{0x6d, 0xe2, 0x99, 0x81}):
 		h.engine = "mongodb"

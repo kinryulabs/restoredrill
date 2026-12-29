@@ -109,10 +109,14 @@ checks:
     # A disc is a folder, listed with the size of all its files. The folder names are in
     # double quotes, which SQLite reads as text too: names with an apostrophe are common.
     # Jellyfin keeps the old size if a tag editor leaves the file's time alone.
+    # Version 10.11 keeps what was in a folder that is no longer part of a library.
     query: >-
+      WITH place AS MATERIALIZED (SELECT rtrim(j.value, '/') || '/' AS path FROM BaseItems c, json_each(c.Data, '$.PhysicalLocationsList') j
+      WHERE c.Type LIKE '%.CollectionFolder' AND json_valid(c.Data) AND j.value NOT LIKE '/config/root/%')
       SELECT substr(Path, length(rtrim("${media_path}", '/')) + 2), CASE WHEN Data LIKE '%"VideoType":"Dvd"%' OR Data LIKE '%"VideoType":"BluRay"%' THEN NULL ELSE '>=' || nullif(Size, 0) END
       FROM BaseItems WHERE "./${media}" <> './' AND NOT IsFolder AND NOT IsVirtualItem
       AND MediaType IN ('Video', 'Audio', 'Book', 'Photo') AND substr(Path, 1, length(rtrim("${media_path}", '/')) + 1) = rtrim("${media_path}", '/') || '/'
+      AND (NOT EXISTS (SELECT 1 FROM place) OR EXISTS (SELECT 1 FROM place WHERE substr(BaseItems.Path, 1, length(place.path)) = place.path))
     root: "./${media}" # an empty path is refused
     min: 0
     max_missing: "${max_missing}"
@@ -139,6 +143,7 @@ checks:
         try:
             db = sqlite3.connect("file:/config/data/jellyfin.db?mode=ro", uri=True)
             for path, in db.execute("SELECT Path FROM BaseItems WHERE NOT IsFolder AND NOT IsVirtualItem AND MediaType IN ('Video', 'Audio', 'Book', 'Photo') AND Path LIKE '/%' AND Path NOT LIKE '/config/%'"):
+                if places and not any(path.startswith(p) for p in places): continue # version 10.11 keeps what was in a folder that is gone
                 if not any(path.startswith(k) for k in known):
                     lost.add(max((p for p in places if path.startswith(p)), key=len, default=os.path.dirname(path) + "/"))
         except sqlite3.Error: sys.exit(126)

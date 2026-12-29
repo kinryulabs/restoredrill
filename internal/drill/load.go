@@ -66,11 +66,11 @@ if head -n 200 ` + dumpInContainer + ` | grep -aq 'database cluster dump\|^CREAT
 		localedef --no-archive -i "${l%.*}" -f UTF-8 "$l"
 	done
 fi >/dev/null 2>&1
-# Single columns can be sorted in the way of another language than their database.
-languages=$({ if head -c 5 ` + dumpInContainer + ` | grep -aq PGDMP; then pg_restore -s -f /dev/stdout ` + dumpInContainer + `; else cat ` + dumpInContainer + `; fi; } |
-	grep -aoE "(COLLATE pg_catalog\.\"|^CREATE COLLATION .*locale = ')[a-z]{2,3}_[A-Z]{2}\.[Uu][Tt][Ff]-?8" | sed "s/.*[\"']//" | sort -u | head -n 50) 2>/dev/null
+# Single columns, indexes and views can be sorted in the way of another language than their database.
+languages=; ! command -v localedef >/dev/null || languages=$({ if head -c 5 ` + dumpInContainer + ` | grep -aq PGDMP; then pg_restore -s -f /dev/stdout ` + dumpInContainer + `; else cat ` + dumpInContainer + `; fi; } |
+	grep -aoE "COLLATE (pg_catalog\.)?\"[a-z]{2,3}_[A-Z]{2}(\.[Uu][Tt][Ff]-?8)?\"|^CREATE COLLATION .*locale = '[a-z]{2,3}_[A-Z]{2}\.[Uu][Tt][Ff]-?8'" | sed "s/.$//; s/.*[\"']//" | sort -u | head -n 50) 2>/dev/null
 if [ -n "$languages" ]; then
-	for l in $languages; do localedef --no-archive -i "${l%.*}" -f UTF-8 "$l"; done
+	for l in $languages; do case $l in *.*) ;; *) l=$l.utf8;; esac; localedef --no-archive -i "${l%.*}" -f UTF-8 "$l"; done
 	# Databases that the dump makes are copies of the templates.
 	psql -X -q -U "$1" -d "$2" -c "ALTER DATABASE template0 ALLOW_CONNECTIONS true"
 	for db in "$2" template0 template1; do psql -X -q -U "$1" -d "$db" -c "SELECT pg_import_system_collations('pg_catalog')"; done
@@ -243,7 +243,7 @@ var (
 	// The dump needs something that this server was not built with.
 	noExtension = regexp.MustCompile(`(?:extension "([\w-]+)" is not available|could not open extension control file ".*/([\w-]+)\.control"|could not access file "(?:\$libdir/)?([\w./-]+)")`)
 	// A sort order of the operating system.
-	noLocale = regexp.MustCompile(`could not create locale "([^"]+)"|collation "pg_catalog\.([^"]+)" for encoding "[^"]*" does not exist`)
+	noLocale = regexp.MustCompile(`could not create locale "([^"]+)"|collation "(?:pg_catalog\.([^"]+)|([a-z]{2,3}_[A-Z]{2}(?:\.[\w-]+)?))" for encoding "[^"]*" does not exist`)
 	// The dump refers to a database that is not in it.
 	elseWant = regexp.MustCompile(`^ERROR (?:1049 .*Unknown database '([^']+)'|1146 .*Table '([^'.]+)\..*' doesn't exist)`)
 	// Encryption, whose key is not in a dump, and folders of the live server.
@@ -331,7 +331,7 @@ func judgeLoad(out, dumpVersion string, drops func(map[int]bool) (map[int]bool, 
 				foreign++
 			}
 			if m := noLocale.FindStringSubmatch(line); m != nil && locale == "" {
-				locale = m[1] + m[2]
+				locale = m[1] + m[2] + m[3]
 			}
 			if m := elseWant.FindStringSubmatch(line); m != nil && !strings.Contains(out[:cut], "\nhas="+m[1]+m[2]+"\n") {
 				database = m[1] + m[2]

@@ -103,9 +103,10 @@ func TestPostgres(t *testing.T) {
 		CREATE FUNCTION same(text, text) RETURNS boolean LANGUAGE sql AS 'SELECT $1 = $2'; CREATE OPERATOR === (LEFTARG = text, RIGHTARG = text, FUNCTION = same)`)
 	dump("clean.sql", "pg_dump -U postgres --clean shop")
 	// The drill's server does not have this language, by which only one column is sorted.
-	l.sh("", "podman", "exec", db, "localedef", "--no-archive", "-i", "de_DE", "-f", "UTF-8", "de_DE.utf8")
+	l.sh("", "podman", "exec", db, "sh", "-ec", "for l in de_DE fr_FR it_IT; do localedef --no-archive -i $l -f UTF-8 $l.utf8; done")
 	sql("postgres", "CREATE DATABASE german")
-	sql("german", `SELECT pg_import_system_collations('pg_catalog'); CREATE TABLE a (b text COLLATE "de_DE.utf8"); INSERT INTO a VALUES ('Straße')`)
+	sql("german", `SELECT pg_import_system_collations('pg_catalog'); CREATE TABLE a (b text COLLATE "de_DE.utf8"); INSERT INTO a VALUES ('Straße');
+		CREATE INDEX ON a (b COLLATE "fr_FR"); CREATE VIEW sorted AS SELECT b FROM a ORDER BY b COLLATE "it_IT.utf8"`)
 	dump("german.sql", "pg_dump -U postgres --create german")
 	dump("german.custom", "pg_dump -U postgres -Fc german")
 	sql("postgres", "DROP DATABASE german")

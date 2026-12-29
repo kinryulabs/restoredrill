@@ -519,6 +519,7 @@ func TestJudgeLoad(t *testing.T) {
 		{name: "library not loaded, and its comment", out: "server=18.1\nERROR:  pgaudit must be loaded via shared_preload_libraries\nERROR:  extension \"pgaudit\" does not exist\n\nexit=0\n", want: model.Error, version: "18"},
 		{name: "schema of the image", out: "server=18.1\nERROR:  schema \"tiger\" already exists\n\nexit=0\n", want: model.Pass, version: "18"},
 		{name: "a language is missing", out: "server=17.1\nERROR:  could not create locale \"de_DE.utf8\": No such file or directory\nERROR:  collation \"public.german\" does not exist\n\nexit=0\n", want: model.Error, version: "17"},
+		{name: "a language is missing for an index", out: "server=17.1\nERROR:  collation \"en_US\" for encoding \"UTF8\" does not exist\n\nexit=0\n", want: model.Error, version: "17"},
 		{name: "a sort order is lost", out: "server=17.1\nERROR:  collation \"public.german\" for encoding \"UTF8\" does not exist\n\nexit=0\n", want: model.Fail, version: "17"},
 		{name: "rows of another server", out: "server=17.1\nERROR:  could not connect to server \"far\"\nDETAIL:  connection to server at \"10.0.0.9\", port 5432 failed: FATAL:  no\n\nexit=0\n", want: model.Pass, version: "17"},
 		{name: "a view of another database", out: "ERROR 1146 (42S02) at line 9: Table 'other.cust' doesn't exist\nserver=11.8.9-MariaDB\nhas=shop\n\nexit=1\n", want: model.Error, version: "MariaDB 11.8"},

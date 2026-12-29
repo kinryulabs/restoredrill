@@ -3,6 +3,7 @@ package discover
 import (
 	"bytes"
 	"compress/gzip"
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -446,5 +447,16 @@ func TestBounded(t *testing.T) {
 	}
 	if !isVault(s.marked["z/vault"]) {
 		t.Error("common names crowded out an app")
+	}
+}
+
+func TestDumpByAnotherClient(t *testing.T) {
+	for server, want := range map[string]string{"8.0.46": "docker.io/library/mysql:8.0", "11.4.2-MariaDB-log": "docker.io/library/mariadb:11.4", "5.5.5-10.6.9-MariaDB": "docker.io/library/mariadb:10.6"} {
+		h := parse(context.Background(), strings.NewReader("-- MariaDB dump 10.19  Distrib 10.11.6-MariaDB\n-- Host: db    Database: shop\n-- Server version\t"+server+"\n"))
+		var d Drill
+		(&proposer{}).mysqlImage(&d, h)
+		if got := fmt.Sprint(d); !strings.Contains(got, want) {
+			t.Errorf("%s: %s", server, got)
+		}
 	}
 }

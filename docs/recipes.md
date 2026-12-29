@@ -58,6 +58,7 @@ Checks that the dump loads, is recent and holds accounts; that every file the da
 - With LDAP, folders named by a "home folder naming rule" are found if they are inside the data folder.
 - With a single sign-on, the login page is opened with `?direct=1`, which shows Nextcloud's own.
 - An app that is switched on and missing from `html` fails the drill. If it is missing on the live server too, switch it off there with `occ app:disable`, or raise `max_apps_missing`.
+- A file of the right size that holds only zeros counts as damaged, as after a power cut. If one is like that on the live server too, raise `max_missing`.
 - What `config.php` names outside the backup does not matter: log files, temporary folders, caches, certificates, a proxy.
 - Of Nextcloud's own program files, only those that the login page needs are tested. The same version has them all.
 - Not checked: files in the trash, old versions, users' pictures and other files in `appdata_*`, a theme of your own, external storage, and group folders if the path of the live data folder is very long. With object storage as the main storage the drill fails. With server-side encryption, the keys must be in the backup too: `data/files_encryption` and the folder of the same name in each user's folder. Then it is not noticed if a file lost less than 8 KB at its end, or if the keys of encrypted group folders are gone.
@@ -378,7 +379,8 @@ vars:
 - The default image is MySQL. For MariaDB, set `image`: dumps of one are not made for the other.
 - For a dump made with `--databases` or `--all-databases`, set `database` to the name inside it.
 - Do not use `--skip-comments` or `--compact`. They leave out the last line of the dump, by which a cut-off one is recognised.
-- Leave out `--system=all` of `mariadb-dump`: such a dump does not load on a new server.
+- Use the official images, `mysql` and `mariadb`, of the version that your live server has; others may set up their users differently.
+- Leave out `--system=all` and `--system=users` of `mariadb-dump`: such a dump does not load on a new server.
 
 ### files
 
