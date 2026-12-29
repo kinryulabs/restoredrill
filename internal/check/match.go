@@ -133,6 +133,8 @@ func filesMatch(ctx context.Context, env *model.Env, c model.Check) verdict {
 		return unproven("%s of %s the database lists could not be looked up, because undisaster may not read them or their folders.", count(unreadable), files)
 	case empty == listed && listed > 1:
 		return fail("%s the database lists are in the backup, but all of them are empty.", files)
+	case empty > 1 && empty > listed/2:
+		return unproven("%s of %s the database lists are empty, as after a crash. If they are meant to be, this check does not suit the app.", count(empty), files)
 	case missing+wrong+blank > 0:
 		return pass("%s, within the %s the recipe allows.", strings.Join(bad, ", and "), count(int64(c.MaxMissing)))
 	case listed == 1:

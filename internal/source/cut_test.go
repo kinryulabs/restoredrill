@@ -98,12 +98,15 @@ func TestArchiveBehindItsEnd(t *testing.T) {
 		behind  []byte
 		ok, bad bool
 	}{
-		{"padding", big[:1<<19], true, false},
+		{"padding", big[:9<<10], true, false},
+		{"a small file was", big[:200<<10], false, true},
+		{"padding of a large record", big[:1<<20-b.Len()], false, false},
 		{"zeros where files were", big, false, true},
 		{"a second archive", append(b.Bytes()[:b.Len():b.Len()], bytes.Repeat([]byte("x"), 3<<20)...), false, false},
 	} {
 		file := filepath.Join(t.TempDir(), "x.tar")
 		must(t, os.WriteFile(file, append(b.Bytes()[:b.Len():b.Len()], tc.behind...), 0o600))
+		must(t, os.Chtimes(file, time.Now(), time.Now().Add(-time.Hour)))
 		src := newSource(t, model.SourceSpec{Type: "archive", Path: file})
 		snap, err := src.Latest(t.Context())
 		must(t, err)

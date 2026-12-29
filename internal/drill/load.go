@@ -429,6 +429,9 @@ func settled(tail []byte) bool {
 // which a database client would load without complaint.
 func unpack(ctx context.Context, src, dst string, limit int64) (d dump, err error) {
 	const claim = "The database dump is complete"
+	if _, err := os.Stat(filepath.Join(src, "toc.dat")); err == nil {
+		return dump{}, unproven(claim, "The dump %s is a folder, as pg_dump --format=directory makes it, which undisaster cannot load. Make it with --format=custom instead.", filepath.Base(src))
+	}
 	in, err := check.OpenFile(src)
 	if err != nil {
 		return dump{}, unproven(claim, "The dump %s could not be opened as a file.", filepath.Base(src))
@@ -462,8 +465,8 @@ func unpack(ctx context.Context, src, dst string, limit int64) (d dump, err erro
 		return dump{}, err
 	}
 	defer out.Close()
-	ends, marks := &headTail{}, &markLines{}
-	n, err := io.Copy(io.MultiWriter(out, ends, marks), io.LimitReader(rd, max(limit, 0)+1))
+	ends, marks, nul := &headTail{}, &markLines{}, &nulSeeker{}
+	n, err := io.Copy(io.MultiWriter(out, ends, marks, nul), io.LimitReader(rd, max(limit, 0)+1))
 	if ctx.Err() != nil {
 		return dump{}, ctx.Err()
 	}
@@ -496,6 +499,11 @@ func unpack(ctx context.Context, src, dst string, limit int64) (d dump, err erro
 	if what := packed(ends.head); what != "" {
 		return dump{}, unproven(claim, "The dump %s is %s, which undisaster cannot open. Use a dump as plain SQL, or one packed with gzip, bzip2, xz or zstd.", filepath.Base(src), what)
 	}
+	if bytes.HasPrefix(ends.head, []byte("\xff\xfe")) || bytes.HasPrefix(ends.head, []byte("\xfe\xff")) {
+		return dump{}, unproven(claim, "The dump %s is text in UTF-16, as PowerShell's > writes it, and databases cannot load that. Let the dump program write the file itself, with --file or --result-file.", filepath.Base(src))
+	}
+	// psql cuts a line at a zero and may go on without a word. Dumps write zeros in rows
+	// in another way.
 	d.unmarked = true
 	marks.end()
 	if marks.isPostgres(ends.head) {
@@ -509,11 +517,15 @@ func unpack(ctx context.Context, src, dst string, limit int64) (d dump, err erro
 		}
 	}
 	switch {
+	case d.unmarked && nul.found:
+		return dump{}, unproven(claim, "The dump %s holds bytes that are zero, so it is damaged or no plain SQL.", filepath.Base(src))
 	case d.unmarked: // nothing to judge it by
 	case marks.ended() && marks.open():
 		return dump{}, failed(claim, "The file %s holds several dumps, and one of them stops before its end, so data is missing from it.", filepath.Base(src))
 	case !marks.ended() || !settled(ends.tail):
 		return dump{}, failed(claim, "The dump %s stops before its end, so data is missing from it.", filepath.Base(src))
+	case nul.found:
+		return dump{}, failed(claim, "The dump %s holds zeros where text should be, as after a power cut or on a failing disk, so data is missing from it.", filepath.Base(src))
 	}
 	if bytes.Contains(ends.head, []byte("-- MySQL dump")) || bytes.Contains(ends.head, []byte("-- MariaDB dump")) {
 		d.version = mySQL
@@ -623,6 +635,14 @@ const (
 	pgCluster  = "-- PostgreSQL database cluster dump"
 	pgDatabase = "-- PostgreSQL database dump"
 )
+
+// nulSeeker looks for a byte that is zero.
+type nulSeeker struct{ found bool }
+
+func (s *nulSeeker) Write(p []byte) (int, error) {
+	s.found = s.found || bytes.IndexByte(p, 0) >= 0
+	return len(p), nil
+}
 
 // markLines counts where dumps begin and end in a file, which can hold several. One that
 // broke off has no end, and may have stopped in the middle of a line, with the first line

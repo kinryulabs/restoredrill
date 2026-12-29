@@ -94,8 +94,8 @@ source:
     - -c
     - |
       i=$(kopia snapshot list /srv/app --json --max-results=1) || exit
-      echo "$i" | jq -r '.[] | .startTime + " " + .id'
-  command: [sh, -c, 'kopia snapshot restore "$UNDISASTER_SNAPSHOT" .']
+      echo "$i" | jq -r '.[] | if (.rootEntry.summ.numFailed // 0) > 0 then error("the newest snapshot lacks files that Kopia could not read") else .startTime + " " + .id end'
+  command: [sh, -c, 'kopia --log-level=warning snapshot restore "$UNDISASTER_SNAPSHOT" .']
 ```
 
 **pgBackRest** (tested with 2.60; needs `jq`), for the recipe [`postgres-data`](recipes.md#postgres-data) with `data: data`. Replace `main` by the name of your stanza:
@@ -149,11 +149,11 @@ source:
       wal-g backup-fetch data "$UNDISASTER_SNAPSHOT" || exit
       cd data || exit
       wal=$(sed -n 's/^START WAL.*file \(.*\))/\1/p' backup_label)
-      while wal-g wal-fetch "$wal" "pg_wal/$wal"; code=$?; [ $code = 0 ]; do
+      while said=$(wal-g wal-fetch "$wal" "pg_wal/$wal" 2>&1); code=$?; [ $code = 0 ]; do
         n=$((0x$(echo "$wal" | cut -c 9-16) * 256 + 0x$(echo "$wal" | cut -c 17-24) + 1))
         wal=$(echo "$wal" | cut -c 1-8)$(printf '%08X%08X' $((n / 256)) $((n % 256)))
       done
-      [ $code = 74 ] # there is no such segment, so the one before was the last
+      [ $code = 74 ] || { echo "$said" >&2; exit 1; } # 74: there is no such segment, so the one before was the last
 ```
 
 - WAL-G tries a damaged file again for about an hour. `WALG_DOWNLOAD_FILE_RETRIES=0` in `walg.env` makes that a few minutes, and `WALG_DOWNLOAD_CONCURRENCY=1` as well makes it none, but restores more slowly.

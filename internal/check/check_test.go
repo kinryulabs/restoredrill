@@ -811,15 +811,18 @@ func TestFilesMatchEmptyFiles(t *testing.T) {
 	env := newEnv(t)
 	put(t, env, "f/a", "", snapTime)
 	put(t, env, "f/b", "", snapTime)
-	put(t, env, "f/c", "x", snapTime)
-	makeDB(t, env, "e.db", "CREATE TABLE f(p)", "INSERT INTO f VALUES ('a'), ('b'), ('c')")
+	for _, name := range []string{"c", "d"} {
+		put(t, env, "f/"+name, "x", snapTime)
+	}
+	makeDB(t, env, "e.db", "CREATE TABLE f(p)", "INSERT INTO f VALUES ('a'), ('b'), ('c'), ('d')")
 	for query, w := range map[string]struct {
 		status model.Status
 		detail string
 	}{
-		"SELECT p FROM f":                   {model.Pass, "2 are empty"},
-		"SELECT p FROM f WHERE p <> 'c'":    {model.Fail, "all of them are empty"},
-		"SELECT p, 0 FROM f WHERE p <> 'c'": {model.Pass, "All 2 files"},
+		"SELECT p FROM f":                  {model.Pass, "2 are empty"},
+		"SELECT p FROM f WHERE p <> 'c'":   {model.Error, "2 of 3 files"},
+		"SELECT p FROM f WHERE p < 'c'":    {model.Fail, "all of them are empty"},
+		"SELECT p, 0 FROM f WHERE p < 'c'": {model.Pass, "All 2 files"},
 	} {
 		want(t, run(env, model.Check{Type: "files_match", Path: "e.db", Query: query, Root: "f"}), w.status, w.detail)
 	}

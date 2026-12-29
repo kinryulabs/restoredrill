@@ -374,6 +374,9 @@ func TestUnpack(t *testing.T) {
 	}{
 		{"whole", whole, 1 << 30, false, model.Pass},
 		{"whole gzip", gz(whole), 1 << 30, false, model.Pass},
+		{"zeros in the middle", strings.Replace(whole, "VALUES (1)", "VALUES (\x00\x00", 1), 1 << 30, false, model.Fail},
+		{"UTF-16", "\xff\xfe-\x00-\x00\n\x00", 1 << 30, false, model.Error},
+		{"no SQL that we know", "abc\x00def", 1 << 30, false, model.Error},
 		{"cut-off sql", pg, 1 << 30, false, model.Fail},
 		{"cut-off gzip", gz(whole)[:200], 1 << 30, false, model.Fail},
 		{"mysql whole", my + "-- Dump completed on 2026-01-01\n", 1 << 30, false, model.Pass},

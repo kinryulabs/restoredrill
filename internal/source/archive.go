@@ -161,7 +161,8 @@ var endBlock = regexp.MustCompile(`block (\d+): \*\* Block of NULs \*\*`)
 // rest looks at what lies behind the end of a plain archive, where tar stops reading. An
 // archive whose last part was lost in a power cut seems to end where its zeros begin.
 func (a *archive) rest(ctx context.Context, stdout []byte) error {
-	const padding = 1 << 20 // tar fills up its last record, which is seldom larger
+	// tar fills up its last record, of 10 KB if not told otherwise, and seldom of more than 4 MB.
+	const padding, record = 1 << 16, 4 << 20
 	m := endBlock.FindSubmatch(stdout)
 	if m == nil {
 		return nil
@@ -177,7 +178,8 @@ func (a *archive) rest(ctx context.Context, stdout []byte) error {
 	}
 	block, _ := strconv.ParseInt(string(m[1]), 10, 64)
 	end := block * 512
-	if a.info.Size()-end <= padding {
+	behind := a.info.Size() - end
+	if behind <= padding {
 		return nil
 	}
 	if _, err := f.Seek(end, io.SeekStart); err != nil {
@@ -190,7 +192,16 @@ func (a *archive) rest(ctx context.Context, stdout []byte) error {
 			return fmt.Errorf("something follows after the end of the archive %s, perhaps a second one, and tar does not read it. Write each archive into a file of its own", filepath.Base(a.file))
 		}
 		if err == io.EOF {
-			return explain(ErrDamaged, "the last %s of the archive %s are only zeros, as after a power cut, so files may be missing from it", disk.Text(a.info.Size()-end), filepath.Base(a.file))
+			zeros := fmt.Sprintf("the last %s of the archive %s are only zeros", disk.Text(behind), filepath.Base(a.file))
+			if time.Since(a.info.ModTime()) < StillWritten {
+				return errors.New(zeros + ", but it was changed only a moment ago, so it may still be being written")
+			}
+			for r := int64(2 * padding); r <= record; r *= 2 {
+				if behind <= r+1024 && a.info.Size()%r == 0 {
+					return errors.New(zeros + ". That can be padding from a large --blocking-factor, or files lost in a power cut. Write the archive without that option")
+				}
+			}
+			return explain(ErrDamaged, "%s, as after a power cut, so files may be missing from it", zeros)
 		}
 		if err != nil {
 			return errors.New("the disk with the archive has read errors")

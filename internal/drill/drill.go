@@ -445,11 +445,12 @@ func (r *Runner) run(ctx context.Context, d model.Drill, runDir string, res *mod
 			}
 		}
 	}
-	if c, ok := shrunk(d, r.Before, res); ok {
-		if p := growing(d, t, rec.Services); c.Status == model.Fail && p != "" {
-			return stillGrowing(c.Name, p)
-		}
-		add(res, c)
+	small, ok := shrunk(d, r.Before, res)
+	// While a dump may still be being written, what is missing says nothing. That is known
+	// once the dump has been looked at.
+	wait := ok && small.Status == model.Fail && early(small.Name, small.Detail) != nil
+	if ok && !wait {
+		add(res, small)
 	}
 
 	// Each check runs as early as it can. An app writes on start-up, which could make a
@@ -471,6 +472,12 @@ func (r *Runner) run(ctx context.Context, d model.Drill, runDir string, res *mod
 	plans, err := prepare(ctx, runDir, root, rec.Services)
 	if err != nil {
 		return stillWritten(d, t, rec.Services, err)
+	}
+	if wait {
+		if p := growing(d, t, rec.Services); p != "" {
+			return stillGrowing(small.Name, p)
+		}
+		add(res, small)
 	}
 	for i, svc := range rec.Services {
 		if err := r.startService(ctx, d.Name, env, svc, plans[i]); err != nil {

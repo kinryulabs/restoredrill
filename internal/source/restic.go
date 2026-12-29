@@ -206,7 +206,7 @@ func redact(s string, env []string) string {
 		name, value, _ := strings.Cut(kv, "=")
 		if name == "RESTIC_REPOSITORY" {
 			secrets = append(secrets, addressSecrets(value)...)
-		} else if secretName.MatchString(name) && !strings.HasPrefix(value, "/") {
+		} else if name != "UNDISASTER_SNAPSHOT" && secretName.MatchString(name) && !strings.HasPrefix(value, "/") {
 			secrets = append(secrets, value)
 		}
 	}
