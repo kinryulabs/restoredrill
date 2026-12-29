@@ -144,7 +144,7 @@ func testImmich(t *testing.T, live release) {
 	p.call("POST", "/auth/admin-sign-up", map[string]string{"email": "admin@example.com", "name": "Admin", "password": fakePassword}, nil)
 	admin := p.logIn("admin@example.com")
 	dump("no-photos.sql.gz")
-	p.upload(1)
+	described := p.upload(1)
 	trashed := p.upload(2)
 	until("details are read", `SELECT count("fileSizeInByte") FROM asset_exif`, "2")
 	// A storage template moves photos from upload/ to library/. With it off again, new
@@ -154,6 +154,17 @@ func testImmich(t *testing.T, live release) {
 	settings["storageTemplate"].(map[string]any)["enabled"] = true
 	p.call("PUT", config, settings, nil)
 	until("photos are moved", `SELECT count(*) FROM asset WHERE "originalPath" LIKE '`+folder+`/library/%'`, "2")
+	p.call("PUT", "/assets/"+described, map[string]string{"description": "Bread"}, nil)
+	until("the description is in a file", `SELECT count(coalesce(f.path, to_jsonb(a) ->> 'sidecarPath')) FROM asset a
+		LEFT JOIN asset_file f ON f."assetId" = a.id AND f.type::text = 'sidecar'`, "1")
+	var face bytes.Buffer
+	form := multipart.NewWriter(&face)
+	part, err := form.CreateFormFile("file", "me.jpg")
+	l.must(err)
+	_, err = part.Write(photo(l, 200))
+	l.must(err)
+	l.must(form.Close())
+	p.request("POST", p.url+"/api/users/profile-image", map[string]string{"Authorization": "Bearer " + p.token, "Content-Type": form.FormDataContentType()}, &face)
 	settings["storageTemplate"].(map[string]any)["enabled"] = false
 	p.call("PUT", config, settings, nil)
 	p.call("POST", "/admin/users", map[string]any{"email": "someone@example.com", "name": "Someone", "password": fakePassword}, nil)
@@ -184,6 +195,7 @@ func testImmich(t *testing.T, live release) {
 
 	dump("")
 	l.sh("", "sh", "-ec", `mkdir -p dumps; podman exec "$1" pg_dump --username=liveuser livephotos > dumps/plain.sql`, "sh", db)
+	l.sh("", "sh", "-ec", `podman exec "$1" pg_dump --username=liveuser --exclude-table=activity livephotos > dumps/table-lost.sql`, "sh", db)
 	// All databases, with the live passwords. The user of the drill's database may be among them.
 	query("CREATE ROLE postgres SUPERUSER LOGIN PASSWORD 'live-made-up'")
 	l.sh("", "sh", "-ec", `podman exec "$1" pg_dumpall --clean --if-exists --username=liveuser > dumps/all.sql`, "sh", db)
@@ -197,7 +209,8 @@ func testImmich(t *testing.T, live release) {
 		INSERT INTO asset_file ("assetId", type, path) SELECT id, 'sidecar', '/outside/kept.jpg.xmp' FROM asset WHERE "isExternal" LIMIT 1;
 		INSERT INTO asset_file ("assetId", type, path) SELECT * FROM files;
 		UPDATE asset SET "originalPath" = replace("originalPath", '/data/', '/usr/src/app/upload/');
-		UPDATE asset_file SET path = replace(path, '/data/', '/usr/src/app/upload/') WHERE type <> 'sidecar';
+		UPDATE asset_file SET path = replace(path, '/data/', '/usr/src/app/upload/');
+		UPDATE "user" SET "profileImagePath" = replace("profileImagePath", '/data/', '/usr/src/app/upload/');
 		UPDATE system_metadata SET value = '{"location": "/usr/src/app/upload"}' WHERE key = 'MediaLocation'`)
 	l.sh("", "sh", "-ec", `podman exec "$1" pg_dump --username=liveuser livephotos > dumps/older-install.sql`, "sh", db)
 	query(`UPDATE session SET "updatedAt" = now() - interval '60 days'; UPDATE asset SET "createdAt" = now() - interval '60 days'`)
@@ -229,6 +242,8 @@ func testImmich(t *testing.T, live release) {
 	broken("one-photo-lost", one+`rm "$f"`)
 	broken("one-photo-cut-off", one+`truncate -s 5000 "$f"`)
 	broken("one-photo-damaged", one+`printf damaged | dd of="$f" bs=1 seek=5000 conv=notrunc 2>/dev/null`)
+	broken("descriptions-lost", `find . -name '*.xmp' | grep -q .; find . -name '*.xmp' -delete`)
+	broken("faces-lost", "rm -r profile")
 	broken("newest-dump-empty", `: > backups/immich-db-backup-29990101T020000-v4.0.1-pg19.0.sql.gz`)
 
 	const own = "immich/library/backups/immich-db-backup-*.sql.gz"
@@ -239,6 +254,9 @@ func testImmich(t *testing.T, live release) {
 		}
 		l.drill(drill{name: name, tag: tag, recipe: "immich", want: want, says: says, vars: vars})
 	}
+	run("descriptions-lost", "descriptions-lost", model.Fail, own, "Every profile picture", "1 of 2 files", ".xmp")
+	run("table-lost", "healthy", model.Fail, "dumps/table-lost.sql", "all tables of Immich", "activity is missing")
+	run("faces-lost", "faces-lost", model.Fail, own, "Every profile picture", "1 of 2 files", "profile/")
 	run("healthy", "healthy", model.Pass, own, "All 5 files")
 	sample := func(tag string, want model.Status, says ...string) {
 		l.drill(drill{name: "sample-" + tag, tag: tag, recipe: "immich", want: want, says: says, sample: "1m", vars: map[string]string{
