@@ -258,3 +258,21 @@ func TestNewRejects(t *testing.T) {
 		}
 	}
 }
+
+// Every ext4 disk has a lost+found at its top, for root only.
+func TestDirSkipsLostAndFound(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root can read it")
+	}
+	dir := t.TempDir()
+	put(t, dir, "a", "abc", 0o600, old)
+	must(t, os.Mkdir(filepath.Join(dir, "lost+found"), 0o000))
+	src := newSource(t, model.SourceSpec{Type: "dir", Path: dir})
+	snap, err := src.Latest(t.Context())
+	must(t, err)
+	must(t, src.Restore(t.Context(), snap, filepath.Join(t.TempDir(), "out")))
+	must(t, os.Mkdir(filepath.Join(dir, "other"), 0o000))
+	if _, err := src.Latest(t.Context()); err == nil {
+		t.Error("another folder that cannot be read was skipped without a word")
+	}
+}

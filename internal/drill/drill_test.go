@@ -363,7 +363,7 @@ func TestProgressOfLongRestore(t *testing.T) {
 
 func TestUnpack(t *testing.T) {
 	filler := strings.Repeat("INSERT INTO t VALUES (1);\n", 5000)
-	pg := "--\n-- PostgreSQL database dump\n--\n" + filler
+	pg := "--\n-- PostgreSQL database dump\n--\n" + filler // as pg_dump writes it
 	whole := pg + "--\n-- PostgreSQL database dump complete\n--\n"
 	my := "-- MariaDB dump 10.19\n" + filler
 	cases := []struct {
@@ -413,9 +413,9 @@ func TestUnpack(t *testing.T) {
 }
 
 func TestDumpEnd(t *testing.T) {
-	const head, end = "-- PostgreSQL database dump\n", "--\n-- PostgreSQL database dump complete\n--\n"
+	const head, end = "--\n-- PostgreSQL database dump\n--\n", "--\n-- PostgreSQL database dump complete\n--\n"
 	const my, myEnd = "-- MySQL dump 10.13\n", "-- Dump completed on 2026-01-02  3:04:05\n"
-	const roles, rolesEnd = "-- PostgreSQL database cluster dump\n", "--\n-- PostgreSQL database cluster dump complete\n--\n"
+	const roles, rolesEnd = "--\n-- PostgreSQL database cluster dump\n", "--\n-- PostgreSQL database cluster dump complete\n--\n"
 	long := strings.Repeat("INSERT INTO t VALUES (1);\n", 5000)
 	for _, c := range []struct {
 		name, body string
@@ -433,6 +433,16 @@ func TestDumpEnd(t *testing.T) {
 		{"a database, then roles", head + long + end + roles + long + rolesEnd, true, false},
 		{"a whole server, cut off after a database", roles + long + head + long + end, false, false},
 		{"a database cut off, then roles", head + long + roles + long + rolesEnd, false, false},
+		{"a whole server", roles + head + long + end + head + long + end + rolesEnd, true, false},
+		{"a whole server, one database cut off", roles + head + long + head + long + end + rolesEnd, false, false},
+		{"roles, a database cut off, and another", roles + rolesEnd + head + long + head + long + end, false, false},
+		{"a database cut off, and another", head + long + head + long + end, false, false},
+		{"two databases", head + long + end + head + long + end, true, false},
+		{"statements around it", "SET autocommit=0;\n" + my + long + myEnd + "COMMIT;\n", true, false},
+		{"a grant after it", head + long + end + "GRANT SELECT ON t TO x;", true, false},
+		{"no line break at the end", my + long + "-- Dump completed", true, false},
+		{"zip", "PK\x03\x04abc" + head + end, false, true},
+		{"zeros", strings.Repeat("\x00", 9000), false, false},
 		{"two by mysqldump", my + long + myEnd + my + long + myEnd, true, false},
 		{"two by mysqldump, the first cut off", my + long + my + long + myEnd, false, false},
 	} {
@@ -442,6 +452,12 @@ func TestDumpEnd(t *testing.T) {
 			t.Fatal(err)
 		}
 		d, err := unpack(context.Background(), src, filepath.Join(dir, "dst"), 1<<30)
+		if c.name == "zip" {
+			if got := statusOf(t, err); got != model.Error {
+				t.Errorf("zip: %s", got)
+			}
+			continue
+		}
 		if (err == nil) != c.whole || d.unmarked != c.unmarked {
 			t.Errorf("%s: %+v, %v", c.name, d, err)
 		}
@@ -630,5 +646,28 @@ func TestDrillsDoNotCountOnTheSameSpace(t *testing.T) {
 	b.free("a")
 	if err := b.claim("b", dir, most); err != nil {
 		t.Errorf("the space was not given back: %v", err)
+	}
+}
+
+// A dump that grows in the backup folder is not broken, only not finished.
+func TestDumpStillWritten(t *testing.T) {
+	src, copied := t.TempDir(), t.TempDir()
+	now := time.Now()
+	for _, dir := range []string{src, copied} {
+		if err := errors.Join(os.WriteFile(filepath.Join(dir, "a.sql"), []byte("x"), 0o600), os.Chtimes(filepath.Join(dir, "a.sql"), now, now)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	d := model.Drill{Source: model.SourceSpec{Type: "dir", Path: src}}
+	services := []model.Service{{Load: &model.Load{Dump: "*.sql"}}}
+	status := func() model.Status { return statusOf(t, stillWritten(d, copied, services, failed("c", "cut off"))) }
+	if got := status(); got != model.Fail {
+		t.Errorf("unchanged: %s", got)
+	}
+	if err := os.WriteFile(filepath.Join(src, "a.sql"), []byte("xy"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := status(); got != model.Error {
+		t.Errorf("grown: %s", got)
 	}
 }

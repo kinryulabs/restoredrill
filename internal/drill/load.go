@@ -407,20 +407,12 @@ type dump struct {
 
 func (d dump) known() bool { return d.custom || d.version != "" }
 
-// endsWith reports whether mark starts a line in tail with nothing but comments after
-// it. The same words can also stand in a row.
-func endsWith(tail []byte, mark string) bool {
-	tail = bytes.ReplaceAll(tail, []byte("\r\n"), []byte("\n"))
-	i := bytes.LastIndex(tail, []byte("\n"+mark))
-	if i < 0 {
-		return false
-	}
-	for _, line := range bytes.Split(tail[i+1:], []byte("\n")) {
-		if len(line) > 0 && !bytes.HasPrefix(line, []byte("--")) && !bytes.HasPrefix(line, []byte(`\unrestrict `)) {
-			return false
-		}
-	}
-	return true
+// settled reports whether a file ends with a comment or a whole statement. Some people
+// put a COMMIT or a GRANT after the dump.
+func settled(tail []byte) bool {
+	tail = bytes.TrimSpace(tail)
+	last := bytes.TrimSpace(tail[bytes.LastIndexByte(tail, '\n')+1:])
+	return bytes.HasPrefix(last, []byte("--")) || bytes.HasPrefix(last, []byte(`\unrestrict `)) || bytes.HasSuffix(last, []byte(";"))
 }
 
 // unpack writes the dump, decompressed, to dst. It rejects empty and cut-off dumps,
@@ -481,6 +473,9 @@ func unpack(ctx context.Context, src, dst string, limit int64) (d dump, err erro
 	if len(bytes.TrimSpace(ends.head)) == 0 {
 		return dump{}, failed(claim, "The dump %s is empty.", filepath.Base(src))
 	}
+	if len(bytes.Trim(ends.head, "\x00")) == 0 {
+		return dump{}, failed(claim, "The dump %s starts with nothing but zeros, as after a power cut.", filepath.Base(src))
+	}
 	// pg_restore loads a cut-off tar archive without a word, so it could not be trusted.
 	if len(ends.head) >= 262 && string(ends.head[257:262]) == "ustar" {
 		return dump{}, unproven(claim, "The dump is a tar archive, in which missing data cannot be noticed. Make it with pg_dump --format=custom instead.")
@@ -488,29 +483,22 @@ func unpack(ctx context.Context, src, dst string, limit int64) (d dump, err erro
 	if bytes.HasPrefix(ends.head, []byte("PGDMP")) {
 		return dump{custom: true}, out.Close() // pg_restore notices a cut-off archive by itself
 	}
+	if what := packed(ends.head); what != "" {
+		return dump{}, unproven(claim, "The dump %s is %s, which undisaster cannot open. Use a dump as plain SQL, or one packed with gzip, bzip2, xz or zstd.", filepath.Base(src), what)
+	}
 	d.unmarked = true
-	for _, m := range [][2]string{
-		{"-- PostgreSQL database cluster dump", clusterEnd},
-		{"-- PostgreSQL database dump", databaseEnd},
-		{"-- MySQL dump", "-- Dump completed"},
-		{"-- MariaDB dump", "-- Dump completed"},
-	} {
-		if bytes.Contains(ends.head, []byte(m[0])) {
+	marks.end()
+	for _, mark := range []string{pgCluster, pgDatabase, "-- MySQL dump ", "-- MariaDB dump "} {
+		if bytes.Contains(ends.head, []byte(mark)) {
 			d.unmarked = false
-			complete := endsWith(ends.tail, m[1])
-			switch m[1] { // several dumps can be in one file
-			case clusterEnd:
-				complete = complete || marks.clusterEnded && endsWith(ends.tail, databaseEnd)
-			case databaseEnd:
-				complete = complete || marks.databaseEnded && endsWith(ends.tail, clusterEnd)
-			default:
-				complete = complete && !marks.brokeOff
-			}
-			if !complete {
-				return dump{}, failed(claim, "The dump %s stops before its end, so data is missing from it.", filepath.Base(src))
-			}
-			break
 		}
+	}
+	switch {
+	case d.unmarked: // nothing to judge it by
+	case marks.brokeOff:
+		return dump{}, failed(claim, "The file %s holds several dumps, and one of them stops before its end, so data is missing from it.", filepath.Base(src))
+	case !marks.ended || marks.cluster || marks.database || marks.mysql || !settled(ends.tail):
+		return dump{}, failed(claim, "The dump %s stops before its end, so data is missing from it.", filepath.Base(src))
 	}
 	if bytes.Contains(ends.head, []byte("-- MySQL dump")) || bytes.Contains(ends.head, []byte("-- MariaDB dump")) {
 		d.version = mySQL
@@ -602,51 +590,83 @@ func (u *unpacker) Close() error {
 	return nil
 }
 
-// headTail keeps the first and last 4 KB written to it.
+// packed names a format that is no plain SQL by how it starts.
+func packed(head []byte) string {
+	for _, f := range [][2]string{
+		{"PK\x03\x04", "a zip file"}, {"7z\xbc\xaf\x27\x1c", "a 7z file"}, {"\x04\x22\x4d\x18", "packed with lz4"}, {"\x89LZO", "packed with lzop"},
+		{"-----BEGIN PGP", "encrypted with gpg"}, {"\x85", "encrypted with gpg"}, {"\x8c", "encrypted with gpg"}, {"\x84", "encrypted with gpg"},
+		{"age-encryption.org/", "encrypted with age"}, {"-----BEGIN AGE", "encrypted with age"}, {"Salted__", "encrypted with openssl"},
+	} {
+		if bytes.HasPrefix(head, []byte(f[0])) {
+			return f[1]
+		}
+	}
+	return ""
+}
+
 const (
-	clusterEnd  = "--\n-- PostgreSQL database cluster dump complete"
-	databaseEnd = "--\n-- PostgreSQL database dump complete"
+	pgCluster  = "-- PostgreSQL database cluster dump"
+	pgDatabase = "-- PostgreSQL database dump"
 )
 
-// markLines looks for the first and last lines of dumps inside a file.
+// markLines follows where dumps begin and end in a file, which can hold several. Those of
+// single databases lie inside that of a whole PostgreSQL server.
 type markLines struct {
-	line                        []byte // the start of the current one
-	clusterEnded, databaseEnded bool
-	open, brokeOff              bool // a dump by mysqldump began before the one before it had ended
+	line, before             []byte // the start of the current line, and of the one before it
+	cluster, database, mysql bool   // begun and not ended yet
+	ended                    bool   // one did
+	brokeOff                 bool   // one began before the one before it had ended
 }
 
 func (m *markLines) Write(p []byte) (int, error) {
 	const longest = 64
 	for rest := p; len(rest) > 0; {
-		part, more, ended := bytes.Cut(rest, []byte("\n"))
+		part, more, whole := bytes.Cut(rest, []byte("\n"))
 		if room := longest - len(m.line); room > 0 {
 			m.line = append(m.line, part[:min(len(part), room)]...)
 		}
-		if ended {
-			if bytes.HasPrefix(m.line, []byte("-- ")) {
-				m.look(string(bytes.TrimRight(m.line, "\r")))
-			}
-			m.line = m.line[:0]
+		if whole {
+			m.end()
 		}
 		rest = more
 	}
 	return len(p), nil
 }
 
-func (m *markLines) look(line string) {
+// end looks at the current line, which is over.
+func (m *markLines) end() {
+	m.line = bytes.TrimRight(m.line, "\r")
+	if bytes.HasPrefix(m.line, []byte("-- ")) {
+		m.look(string(m.line), string(m.before) == "--")
+	}
+	m.line, m.before = m.before[:0], m.line
+}
+
+func (m *markLines) look(line string, framed bool) {
+	begin := func(open *bool) {
+		m.brokeOff = m.brokeOff || *open
+		*open = true
+	}
+	end := func(open *bool) { *open, m.ended = false, true }
 	switch {
-	case "--\n"+line == clusterEnd:
-		m.clusterEnded = true
-	case "--\n"+line == databaseEnd:
-		m.databaseEnded = true
 	case strings.HasPrefix(line, "-- MySQL dump "), strings.HasPrefix(line, "-- MariaDB dump "):
-		m.brokeOff = m.brokeOff || m.open
-		m.open = true
+		begin(&m.mysql)
 	case strings.HasPrefix(line, "-- Dump completed"):
-		m.open = false
+		end(&m.mysql)
+	case !framed: // the same words can also stand in a row
+	case line == pgCluster:
+		begin(&m.cluster)
+	case line == pgDatabase:
+		begin(&m.database)
+	case line == pgDatabase+" complete":
+		end(&m.database)
+	case line == pgCluster+" complete":
+		m.brokeOff = m.brokeOff || m.database
+		end(&m.cluster)
 	}
 }
 
+// headTail keeps the first and last 4 KB written to it.
 type headTail struct{ head, tail []byte }
 
 func (h *headTail) Write(p []byte) (int, error) {

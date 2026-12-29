@@ -442,11 +442,11 @@ func (r *Runner) run(ctx context.Context, d model.Drill, runDir string, res *mod
 	}
 	plans, err := prepare(ctx, runDir, root, rec.Services)
 	if err != nil {
-		return err
+		return stillWritten(d, root, rec.Services, err)
 	}
 	for i, svc := range rec.Services {
 		if err := r.startService(ctx, d.Name, env, svc, plans[i]); err != nil {
-			return err
+			return stillWritten(d, root, rec.Services[i:i+1], err)
 		}
 		if err := r.checks(ctx, d, env, res, svc.Name); err != nil {
 			return err
@@ -457,6 +457,32 @@ func (r *Runner) run(ctx context.Context, d model.Drill, runDir string, res *mod
 		return err
 	}
 	return r.stillUp(ctx, rec.Services, env, started)
+}
+
+// stillWritten turns a failure into an error if the dump in a backup folder has changed
+// since it was copied. A backup job is at work there, and the copy was only a part of it.
+func stillWritten(d model.Drill, root string, services []model.Service, err error) error {
+	var o *outcome
+	if d.Source.Type != "dir" || !errors.As(err, &o) || o.status != model.Fail {
+		return err
+	}
+	for _, s := range services {
+		if s.Load == nil {
+			continue
+		}
+		p, notHere := check.Resolve(root, s.Load.Dump)
+		if notHere != nil {
+			continue
+		}
+		rel, _ := filepath.Rel(root, p)
+		was, err1 := os.Lstat(p)
+		is, err2 := os.Stat(filepath.Join(d.Source.Path, rel))
+		// Not every disk keeps a file's time to the second.
+		if err1 == nil && err2 == nil && (is.Size() != was.Size() || is.ModTime().Sub(was.ModTime()) > 2*time.Second) {
+			return unproven(o.claim, "The dump %s was still being written while this drill ran. Run the drill after the backup job has ended.", filepath.Base(p))
+		}
+	}
+	return err
 }
 
 // tree is a restored backup.

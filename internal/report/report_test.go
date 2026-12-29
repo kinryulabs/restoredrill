@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -155,6 +156,10 @@ func TestStatus(t *testing.T) {
 			must(t, err)
 			if s[0].Overdue != tc.overdue || answerFor(s[0]).Word != tc.word || len(s[0].History) != len(tc.results) {
 				t.Errorf("overdue %v, %q", s[0].Overdue, answerFor(s[0]).Word)
+			}
+			passed := slices.ContainsFunc(tc.results, func(r model.Result) bool { return r.Status == model.Pass })
+			if (s[0].Compare != nil) != passed {
+				t.Errorf("a size to compare with: %v", s[0].Compare)
 			}
 			var b bytes.Buffer
 			StatusText(&b, s, now)

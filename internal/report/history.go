@@ -212,7 +212,9 @@ type State struct {
 	// the future: that clock was wrong, so nobody knows when it happened.
 	LastPass *model.Result
 	History  []model.Result // in the order they were saved, oldest first
-	Overdue  bool           // no pass within Drill.Every, or never one at all
+	// Compare is the last pass even if its date lies in the future. Its size is still right.
+	Compare *model.Result
+	Overdue bool // no pass within Drill.Every, or never one at all
 	// Problem says why nothing is known, for what other machines sent.
 	Problem string
 	// Changed means the latest result was made with other settings.
@@ -224,7 +226,7 @@ func (s *State) Add(r model.Result) {
 	s.Last, s.Changed = &r, false
 	s.History = append(s.History, r)
 	if r.Status == model.Pass {
-		s.LastPass, s.Overdue = &r, false
+		s.LastPass, s.Compare, s.Overdue = &r, &r, false
 	}
 }
 
@@ -243,8 +245,11 @@ func Status(cfg *model.Config, now time.Time) ([]State, error) {
 				continue
 			}
 			s.Last = r
-			if r.Status == model.Pass && !fromFuture(*r, now) {
-				s.LastPass = r
+			if r.Status == model.Pass {
+				s.Compare = r
+				if !fromFuture(*r, now) {
+					s.LastPass = r
+				}
 			}
 		}
 		if s.Last != nil && s.Last.Status == model.Pass && fromFuture(*s.Last, now) {

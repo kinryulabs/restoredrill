@@ -276,16 +276,24 @@ func preflight(ctx context.Context, cfg *model.Config, names []string, out io.Wr
 			if err != nil {
 				return "", err
 			}
+			ctx, cancel := context.WithTimeout(ctx, lookTime(d))
+			defer cancel()
+			late := func(err error) error {
+				if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+					return fmt.Errorf("the backup gave no answer within %s", lookTime(d))
+				}
+				return err
+			}
 			snap, err := src.Latest(ctx)
 			if err != nil {
-				return "", err
+				return "", late(err)
 			}
 			if age := time.Since(snap.Time); age > d.MaxAge.D() {
 				return "", fmt.Errorf("the newest backup is from %s, which is older than max_age allows", snap.Time.Local().Format("2 Jan 2006, 15:04"))
 			}
 			size, err := src.Size(ctx, snap)
 			if err != nil {
-				return "", err
+				return "", late(err)
 			}
 			if size == 0 && len(d.Source.Include) > 0 {
 				return "", errors.New("the newest backup holds nothing of what include asks for, or only empty files")
@@ -347,10 +355,18 @@ func tellNoRun(ctx context.Context, to []model.Notify, why error, stderr io.Writ
 	}
 }
 
+// lookTime is how long a source can take to say what its newest backup is. A server that
+// stopped answering must not keep the other drills waiting for ever.
+func lookTime(d model.Drill) time.Duration {
+	return min(d.Timeout.Or(time.Hour), 10*time.Minute)
+}
+
 // newestBackup looks at the newest backup of a drill that is not due. A backup job
 // that stops right after a pass would otherwise go unnoticed until the next drill.
 // Pass means that it is recent, and Error that it could not be looked up.
 func newestBackup(ctx context.Context, d model.Drill) model.Status {
+	ctx, cancel := context.WithTimeout(ctx, lookTime(d))
+	defer cancel()
 	src, err := source.New(d.Source)
 	if err != nil {
 		return model.Error
@@ -459,7 +475,7 @@ func run(ctx context.Context, cfg *model.Config, o options, names []string, stdo
 		} else {
 			r := &drill.Runner{WorkDir: cfg.WorkDir, Source: src, Steps: steps, Log: output, NoEngine: noEngine, Budget: budget, Shared: shared}
 			if !o.shrink {
-				r.Before = stateOf(d).LastPass
+				r.Before = stateOf(d).Compare
 			}
 			if eng != nil {
 				r.Engine, r.Helpers = eng, engine.HelperImages()
@@ -566,7 +582,7 @@ func writePages(o options, states []report.State) error {
 }
 
 func triedAt(s report.State) time.Time {
-	if s.Last == nil {
+	if s.Last == nil || s.Last.Started.After(time.Now()) { // the clock was wrong then
 		return time.Time{}
 	}
 	return s.Last.Started

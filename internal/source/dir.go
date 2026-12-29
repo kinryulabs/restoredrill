@@ -82,6 +82,10 @@ func (d *dir) walk(ctx context.Context, root string, visit func(rel string, info
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
+		// Every ext4 disk has one, for root only. It is no part of the backup.
+		if errors.Is(err, fs.ErrPermission) && p == filepath.Join(root, "lost+found") {
+			return nil
+		}
 		if err != nil {
 			return fmt.Errorf("cannot read part of the backup: %w", err)
 		}
