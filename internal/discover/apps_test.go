@@ -203,6 +203,10 @@ func TestBookStack(t *testing.T) {
 	// Other apps in images of the same maker have such folders too.
 	got, _ = tree{"h/www/.env": "APP_NAME=Heimdall\n", "h/www/uploads/a": "x", "h/log/x": "x"}.propose(t, true, 1<<20, "/h")
 	want(t, got, "h", "files", "/h")
+	_, text = tree{"b/app-2026-06-01.tar.gz": "x"}.propose(t, false, 0, "")
+	contains(t, text, "use a source of type archive")
+	_, text = tree{"b/app.tgz": "x"}.propose(t, true, 1<<20, "/b")
+	contains(t, text, "does not open")
 	got, _ = tree{"www/files/a": "x", "www/framework/purifier/": ""}.propose(t, false, 0, "")
 	want(t, got, "bookstack", "bookstack", "", "data=.", "dump="+FillIn)
 }

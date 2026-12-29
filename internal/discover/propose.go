@@ -1115,6 +1115,13 @@ func (p *proposer) folders(roots []string) {
 		d.set("path", at(f), "")
 		p.fewest(d, f)
 		d.note("This only proves that enough files restore undamaged. If they change often, set newest, such as 14d, to notice when recent ones are missing.")
+		if p.stats[f] != nil && p.stats[f].tars > 0 {
+			more := ""
+			if !p.absolute {
+				more = " To test what is in them, use a source of type archive."
+			}
+			d.note("There are tar files in it, which this drill does not open.%s", more)
+		}
 		p.add(d)
 	}
 }

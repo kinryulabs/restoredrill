@@ -154,6 +154,9 @@ func dispatch(ctx context.Context, args []string, stdout, stderr io.Writer) (int
 	if !slices.Contains([]string{"validate", "check", "notify-test", "run", "status", "clean"}, cmd) {
 		return 2, fmt.Errorf("unknown command %q; try undisaster help", cmd)
 	}
+	if len(names) > 0 && cmd != "check" && cmd != "run" {
+		return 2, fmt.Errorf("%s takes no names, but got %q. A config file is named with -c", cmd, names[0])
+	}
 	cfg, err := config.Load(o.config)
 	if err != nil {
 		if bad := (*config.Invalid)(nil); cmd == "run" && errors.As(err, &bad) {

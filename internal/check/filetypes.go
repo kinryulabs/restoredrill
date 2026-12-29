@@ -200,5 +200,5 @@ func fileTypes(ctx context.Context, env *model.Env, c model.Check) verdict {
 	case damaged > 0:
 		return pass("%s of %s %s not hold what the name says, within the %d%% the recipe allows.", count(damaged), files, verb(damaged, "does", "do"), c.MaxDamaged)
 	}
-	return pass("Looked into %s of known types; all begin as their names say.", plural(known, "file", "files"))
+	return pass("Looked into %s of known types; none looks damaged or encrypted.", plural(known, "file", "files"))
 }

@@ -106,6 +106,7 @@ type Scan struct {
 type stat struct {
 	files, bytes int64
 	newest       time.Time
+	tars         int64
 	seen         bool // it is in the backup
 }
 
@@ -284,6 +285,7 @@ var (
 	// Such as Automatic_backup_2026.12.3_2026-12-28_04.45_00012345.tar.
 	haBackup   = regexp.MustCompile(`^(?:Automatic|Custom)_backup_20\d\d\.\d+\.\d.*\.tar$`)
 	immichName = regexp.MustCompile(`^immich-db-backup-\d.*\.sql(\.gz)?$`)
+	tarName    = regexp.MustCompile(`(?i)\.(?:tar(?:\.(?:gz|bz2|xz|zst|lz4))?|tgz|tbz2?|txz)$`)
 	dumpName   = regexp.MustCompile(`(?i)\.(sql|psql|dump|pgdump|archive|backup)([-_.]?[\d][-_.\dTZ]*)?(\.(gz|bz2|xz|zst))?$`)
 )
 
@@ -320,6 +322,9 @@ func (s *Scan) count(e source.Entry, dir string) {
 func (st *stat) add(e source.Entry) {
 	st.files++
 	st.bytes += e.Size
+	if tarName.MatchString(e.Path) {
+		st.tars++
+	}
 	if e.ModTime.After(st.newest) {
 		st.newest = e.ModTime
 	}

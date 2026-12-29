@@ -66,6 +66,7 @@ func expect(t *testing.T, wantCode int, want string, args ...string) string {
 func TestCommands(t *testing.T) {
 	cfg, dir := folders(t, "", "one", "two")
 	expect(t, 0, "no mistakes", "validate", "-c", cfg)
+	expect(t, 2, "named with -c", "validate", cfg)
 	expect(t, 0, "two", "check", "-c", cfg)
 	expect(t, 1, "Not known", "status", "-c", cfg)
 	expect(t, 2, `no drill called "three"`, "run", "three", "-c", cfg)

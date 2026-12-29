@@ -180,6 +180,9 @@ func TestLoadErrors(t *testing.T) {
 	}
 	_, err := Load(filepath.Join(t.TempDir(), "none.yaml"))
 	wantErr(t, err, "no config file")
+	old := write(t, t.TempDir(), "restoredrill.yaml", "drills: []\n")
+	_, err = Load(filepath.Join(filepath.Dir(old), "undisaster.yaml"))
+	wantErr(t, err, "Rename it")
 }
 
 func TestNotifyAddressIsNotRepeated(t *testing.T) {

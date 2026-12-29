@@ -243,7 +243,7 @@ var (
 	// The dump needs something that this server was not built with.
 	noExtension = regexp.MustCompile(`(?:extension "([\w-]+)" is not available|could not open extension control file ".*/([\w-]+)\.control"|could not access file "(?:\$libdir/)?([\w./-]+)")`)
 	// A sort order of the operating system.
-	noLocale = regexp.MustCompile(`could not create locale "([^"]+)"|collation "(?:pg_catalog\.([^"]+)|([a-z]{2,3}_[A-Z]{2}(?:\.[\w-]+)?))" for encoding "[^"]*" does not exist`)
+	noLocale = regexp.MustCompile(`could not create locale "([^"]+)"|collation "(?:pg_catalog\.([^"]+)|((?:C\.|[a-z]{2,3}_[A-Z]{2}[.@]?)[\w.@-]*))" for encoding "[^"]*" does not exist`)
 	// The dump refers to a database that is not in it.
 	elseWant = regexp.MustCompile(`^ERROR (?:1049 .*Unknown database '([^']+)'|1146 .*Table '([^'.]+)\..*' doesn't exist)`)
 	// Encryption, whose key is not in a dump, and folders of the live server.
@@ -363,7 +363,7 @@ func judgeLoad(out, dumpVersion string, drops func(map[int]bool) (map[int]bool, 
 	case extension != "":
 		return unproven(claim, "The dump needs the database extension %s, which the image in this drill does not have. Set the image to the one the live server uses.", strconv.Quote(extension))
 	case locale != "":
-		return unproven(claim, "The dump sorts by the rules of the language %s, which the image in this drill does not know. Set the image to the one the live server uses.", strconv.Quote(locale))
+		return unproven(claim, "The dump sorts by the rules of the language %s, which the image in this drill does not know. Set the image to one that does, such as the one the live server uses.", strconv.Quote(locale))
 	case database != "":
 		return unproven(claim, "The dump needs the database %s, which is not in it. Make one dump of both, with --databases.", strconv.Quote(database))
 	case storage:

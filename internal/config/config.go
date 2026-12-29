@@ -39,6 +39,11 @@ type Invalid struct {
 
 func (e *Invalid) Unwrap() error { return e.error }
 
+func isThere(file string) bool {
+	_, err := os.Stat(file)
+	return err == nil
+}
+
 // Load reads the config file, fills in defaults, makes paths absolute, and loads
 // every drill's recipe. The error lists every problem found, one per line.
 func Load(file string) (*model.Config, error) {
@@ -47,6 +52,10 @@ func Load(file string) (*model.Config, error) {
 	}
 	data, err := os.ReadFile(file)
 	if errors.Is(err, os.ErrNotExist) {
+		// The name that this program had until version 0.1.0.
+		if old := filepath.Join(filepath.Dir(file), "restoredrill.yaml"); isThere(old) {
+			return nil, fmt.Errorf("there is no config file at %s, but there is a restoredrill.yaml. Rename it: the program has a new name, and the content still works", file)
+		}
 		return nil, fmt.Errorf("there is no config file at %s. Run \"undisaster init\" to make one, or name yours with -c", file)
 	}
 	if err != nil {
