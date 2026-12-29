@@ -6,6 +6,7 @@ vars:
   min_users: {help: "fewest user accounts you would expect", default: "1"}
   min_items: {help: "fewest saved logins, notes and cards you would expect, all users together", default: "1"}
   used_within: {help: "someone used the vault at most this long before the backup; empty to skip", default: "30d"}
+  copy_age: {help: "db.sqlite3 was written at most this long before the backup, such as 2d; for a copy that a job makes every night; empty to skip", default: ""}
   max_missing: {help: "attachments and files in Sends that may be missing or have the wrong size", default: "0"}
   web_path: {help: "no longer needed: any address works", default: ""}
 services:
@@ -31,6 +32,10 @@ services:
       http: {url: "http://vaultwarden${web_path}/alive"}
       timeout: 3m
 checks:
+  - type: files
+    name: The database is in the backup, and as new as copy_age asks
+    path: "${data}/db.sqlite3"
+    newest: "${copy_age}"
   - type: sqlite
     name: The database is undamaged and has user accounts
     path: "${data}/db.sqlite3"

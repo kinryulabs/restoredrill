@@ -239,6 +239,7 @@ type drill struct {
 	recipe string
 	vars   map[string]string
 	want   model.Status
+	also   model.Status // is right too, where it depends on what the live server was just doing
 	// says must all appear in one check that has the status in want.
 	says []string
 	// repo replaces the lab's repository.
@@ -310,6 +311,9 @@ func (l *lab) verdict(d drill) {
 		t.Logf("exit %d\n%s", code, text)
 
 		res := lastResult(t, state)
+		if d.also != "" && res.Status == d.also {
+			d.want, d.says = d.also, nil
+		}
 		if res.Status != d.want || code != exitCodes[d.want] {
 			t.Errorf("got %s and exit status %d, want %s and %d\n%s", res.Status, code, d.want, exitCodes[d.want], verbose)
 		}

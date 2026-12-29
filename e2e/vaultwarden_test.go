@@ -155,6 +155,7 @@ func testVaultwarden(t *testing.T, live release) {
 	broken("database-header-lost", `dd if=/dev/zero of=db.sqlite3 bs=100 count=1 conv=notrunc 2>/dev/null`)
 	broken("database-cut-off", `truncate -s 150000 db.sqlite3`)
 	broken("database-emptied", `: > db.sqlite3`)
+	broken("copy-job-stopped", "touch -d '20 days ago' db.sqlite3")
 	broken("wrong-file", `echo "backup job failed" > db.sqlite3`)
 
 	run := func(name string, want model.Status, says ...string) {
@@ -164,6 +165,8 @@ func testVaultwarden(t *testing.T, live release) {
 	run("healthy", model.Pass, "All 4 files")
 	l.drill(drill{name: "healthy-under-a-path", tag: "healthy", recipe: "vaultwarden", want: model.Pass,
 		vars: map[string]string{"data": "vaultwarden/data", "web_path": "/vault"}})
+	l.drill(drill{name: "healthy-copy", tag: "healthy", recipe: "vaultwarden", want: model.Pass, vars: map[string]string{"data": "vaultwarden/data", "copy_age": "2d"}})
+	l.drill(drill{name: "copy-job-stopped", recipe: "vaultwarden", want: model.Fail, vars: map[string]string{"data": "vaultwarden/data", "copy_age": "2d"}, says: []string{"20 days"}})
 	run("live", model.Pass, "All 4 files")
 	run("no-attachments-yet", model.Pass, "no files")
 	run("no-users", model.Fail, "user accounts", "returned 0")

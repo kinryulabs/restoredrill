@@ -30,8 +30,8 @@ vars:
 
 Checks that the database is undamaged, has users and saved items, and was in use shortly before the backup; that every attachment and every file in a Send is on disk with the right size; and that Vaultwarden runs on the data.
 
-- For the default SQLite database only. The drill reads `db.sqlite3`, not the copies that `/vaultwarden backup` writes. To test one of those, have your backup job put it in a folder of its own, named `db.sqlite3`, next to `attachments`, `sends` and `config.json`.
-- If you copy the folder while Vaultwarden runs, include `db.sqlite3-wal`. The newest changes are in there. Stopping Vaultwarden during the backup is safer.
+- For the default SQLite database only. The drill reads `db.sqlite3`, not the copies that `/vaultwarden backup` writes. To test one of those, have your backup job put it in a folder of its own, named `db.sqlite3`, next to `attachments`, `sends` and `config.json`. Set `copy_age: 2d` too: without it, a job that stopped is only noticed after `used_within`, 30 days.
+- If you copy the folder while Vaultwarden runs, include `db.sqlite3-wal`. The newest changes are in there, which can be those of days in a small vault, and the drill cannot tell that it is missing. So do not copy `db.sqlite3` alone with `cp`: stop Vaultwarden during the backup, or use SQLite's own `.backup`.
 - `used_within` looks at the last time any device logged in or synced. Raise it for a vault that is rarely opened.
 - An upload that was broken off can leave an attachment or a Send in the database without a file. If the drill reports one that is also missing on the live server, delete it there, or raise `max_missing`.
 - Not checked: whether `config.json` is there and whole, which holds what you set in the admin panel, and `rsa_key.pem`. Without that key everybody has to log in again, but nothing is lost.
@@ -119,7 +119,7 @@ Checks that the database is undamaged, has users and was in use shortly before t
 
 - For the default SQLite database; for others see below. And for the normal image only, not the rootless one, whose folders are laid out differently.
 - Tested with Forgejo 7 to 17. A `version` newer than the live server is fine: Forgejo then brings the copy up to date.
-- Stopping Forgejo during the backup is safest. If you copy the folder while it runs, include `gitea.db-wal`: the newest changes are in there. For a backup made while people push, raise `max_branches_off` a little.
+- Stopping Forgejo during the backup is safest. If you copy the folder while it runs, include `gitea.db-wal`: the newest changes are in there, and the drill cannot tell that it is missing. For a backup made while people push, raise `max_branches_off` a little.
 - If the drill reports branches that disagree although nobody pushed, Forgejo's own list may be out of date. Under *Site administration*, run "Sync missed branches from Git data to database". If it reports a repository that is not in the database, look for it there under "Unadopted repositories", and adopt or delete it.
 - `SECRET_KEY` must be in `app.ini`, or in the data folder if `SECRET_KEY_URI` names a file: without it, two-factor logins and stored passwords are lost. If you keep it elsewhere, make sure you have a copy and set `secret_key_elsewhere: "yes"`. An empty one is accepted: then the live server uses its built-in key too.
 - `git fsck` reads every object. With many large repositories, raise `timeout` in the drill.
@@ -198,7 +198,7 @@ vars:
   version: 3.6.3
 ```
 
-- Stopping Paperless during the backup is safest. If you copy the folder while it runs and there is a `db.sqlite3-wal`, include it.
+- Stopping Paperless during the backup is safest. If you copy the folder while it runs and there is a `db.sqlite3-wal`, include it: the drill cannot tell that it is missing.
 - MariaDB is not covered.
 
 ### bookstack
@@ -385,6 +385,7 @@ vars:
 
 - The default image is MySQL. For MariaDB, set `image`: dumps of one are not made for the other.
 - Add `--default-character-set=utf8mb4` to a `mysqldump` of MySQL 5.7 or older. Without it, each emoji becomes a `?` in the dump, and the drill cannot see that.
+- `mysqldump` and `mariadb-dump` leave out stored procedures and events unless told `--routines --events`. The drill cannot see that.
 - For a dump made with `--databases` or `--all-databases`, set `database` to the name inside it.
 - Do not use `--skip-comments` or `--compact`. They leave out the last line of the dump, by which a cut-off one is recognised.
 - Use the official images, `mysql` and `mariadb`, of the version that your live server has; others may set up their users differently.
@@ -392,7 +393,7 @@ vars:
 
 ### files
 
-A folder with enough files, the newest of them recent enough. It starts no app.
+A folder with enough files, the newest of them recent enough. It starts no app. Set `min_files` and `newest`: without them, one file is enough.
 
 ## Write your own
 

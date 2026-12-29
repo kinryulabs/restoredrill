@@ -242,6 +242,8 @@ var (
 	tooNew   = regexp.MustCompile(`unsupported version \(.*\) in file header`)
 	// The dump needs something that this server was not built with.
 	noExtension = regexp.MustCompile(`(?:extension "([\w-]+)" is not available|could not open extension control file ".*/([\w-]+)\.control"|could not access file "(?:\$libdir/)?([\w./-]+)")`)
+	// Something of an extension that the dump does not create, as with pg_dump --schema=public.
+	lostExtension = regexp.MustCompile(`ERROR:\s+(?:operator class "(?:\w+\.)?((?:gin|gist)_\w+_ops|vector_\w+_ops)" does not exist|type "(?:\w+\.)?(citext|hstore|ltree|vector|geometry|geography)" does not exist)`)
 	// A sort order of the operating system.
 	noLocale = regexp.MustCompile(`could not create locale "([^"]+)"|collation "(?:pg_catalog\.([^"]+)|((?:C\.|[a-z]{2,3}_[A-Z]{2}[.@]?)[\w.@-]*))" for encoding "[^"]*" does not exist`)
 	// The dump refers to a database that is not in it.
@@ -296,7 +298,7 @@ func judgeLoad(out, dumpVersion string, drops func(map[int]bool) (map[int]bool, 
 		return unproven(claim, "The database client was interrupted.")
 	}
 	var bad, ignored, foreign int
-	extension, locale, database := "", "", ""
+	extension, locale, database, lost := "", "", "", ""
 	timescale, storage, far := false, false, false
 	missing := map[int]bool{} // lines of the dump that name something that is not there
 	for _, line := range strings.Split(out[:cut], "\n") {
@@ -326,6 +328,9 @@ func judgeLoad(out, dumpVersion string, drops func(map[int]bool) (map[int]bool, 
 			bad++
 			if m := noExtension.FindStringSubmatch(line); m != nil && extension == "" {
 				extension = m[1] + m[2] + m[3]
+			}
+			if m := lostExtension.FindStringSubmatch(line); m != nil && lost == "" {
+				lost = m[1] + m[2]
 			}
 			if otherServer.MatchString(line) {
 				foreign++
@@ -378,6 +383,8 @@ func judgeLoad(out, dumpVersion string, drops func(map[int]bool) (map[int]bool, 
 		return unproven(claim, "The dump comes from %s, the image in this drill is newer, and it did not load without errors. Set the image to the version of the live server.", dumpVersion)
 	case bad > 0 && bad == foreign:
 		return unproven(claim, "The dump uses settings that the database in this drill does not know. Set the image to exactly the one the live server uses.")
+	case lost != "":
+		return failed(claim, "The dump uses %s, which belongs to a database extension, and does not create that extension, so it does not load on a new server. pg_dump leaves extensions out if it is told --schema or --table: leave those out.", strconv.Quote(lost))
 	case bad == 1:
 		return failed(claim, "The database reported an error while loading the dump, so data may be missing. Run with --verbose to see it.")
 	case bad > 1:

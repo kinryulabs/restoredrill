@@ -211,7 +211,8 @@ END
 	run("unlisted-table-zeroed-inside", "unlisted-table-zeroed-inside", model.Fail, map[string]string{"min": "1"}, whole, "public.orders has lost rows")
 	run("copy-while-stopped-older-pg_xact", "copy-while-stopped-older-pg_xact", model.Fail, nil, recovers, "pg_xact is older than the rest")
 	run("copy-while-stopped-no-earlier-wal", "copy-while-stopped-no-earlier-wal", model.Pass, nil)
-	run("copy-while-stopped-no-earlier-wal-older-pg_xact", "copy-while-stopped-no-earlier-wal-older-pg_xact", model.Error, map[string]string{"min": "1"}, whole, "pg_xact has no result for the last transaction")
+	l.drill(drill{name: "copy-while-stopped-no-earlier-wal-older-pg_xact", recipe: "postgres-data", want: model.Error, also: model.Fail,
+		vars: shopVars(image, map[string]string{"min": "1"}), says: []string{whole, "pg_xact has no result for the last transaction"}})
 	run("copy-while-stopped-older-base", "copy-while-stopped-older-base", model.Fail, nil, whole, "public.orders is older than the rest")
 	run("copy-while-stopped-table-zeroed-inside", "copy-while-stopped-table-zeroed-inside", model.Fail, map[string]string{"min": "1"}, whole, "public.orders has lost rows")
 	run("unlisted-closed-database-table-lost", "unlisted-closed-database-table-lost", model.Fail, nil, whole, "public.orders")
