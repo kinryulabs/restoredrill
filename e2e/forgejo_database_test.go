@@ -43,7 +43,8 @@ func testForgejoMySQL(t *testing.T, image, version string) {
 
 func testForgejoDatabase(t *testing.T, recipe, version, image string, env []string, kind, port, client, dumper string) {
 	l := newLab(t)
-	l.asRoot("mkdir -p forgejo dumps")
+	// A folder that only the app's user may enter is an ordinary setup.
+	l.asRoot("mkdir -p forgejo dumps; chown 1000:1000 forgejo; chmod 750 forgejo")
 	var more []string
 	if kind == "postgres" {
 		more = []string{"--env=FORGEJO__database__SCHEMA=forge"}

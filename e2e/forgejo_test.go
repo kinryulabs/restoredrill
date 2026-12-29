@@ -112,7 +112,8 @@ func TestForgejoOlder(t *testing.T) { testForgejo(t, older("7.0.16")) }
 
 func testForgejo(t *testing.T, version string) {
 	l := newLab(t)
-	l.asRoot("mkdir -p forgejo")
+	// A folder that only the app's user may enter is an ordinary setup.
+	l.asRoot("mkdir -p forgejo; chown 1000:1000 forgejo; chmod 700 forgejo")
 	app := l.start("forgejo", "--publish=127.0.0.1::3000", "--volume="+l.live+"/forgejo:/data",
 		"--env=FORGEJO__security__INSTALL_LOCK=true", "--env=FORGEJO__server__LFS_START_SERVER=true",
 		"codeberg.org/forgejo/forgejo:"+version)

@@ -21,6 +21,7 @@ services:
       - sh
       - -c
       - |
+        chmod a+rx /data # its owner is not restored without root, and Git's user has to get in
         cp /data/gitea/conf/app.ini /tmp/restored.ini &&
           awk '/^[ \t]*\[/ { skip = /^[ \t]*\[[ \t]*(queue|storage|log)[]. \t]/ }
             !skip && !/^[ \t]*(([A-Z0-9_]+_)?(PATH|FILE|URI)|STORAGE_TYPE|MINIO_[A-Z0-9_]+)[ \t]*=/' /tmp/restored.ini > /data/gitea/conf/app.ini

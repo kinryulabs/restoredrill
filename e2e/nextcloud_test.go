@@ -118,7 +118,7 @@ func testNextcloud(t *testing.T, version string) {
 	l.backup("healthy")
 	// Sends visitors without encryption away, and wants an encrypted connection to its database.
 	l.asRoot(`cd nextcloud; cp -p html/.htaccess html/config/config.php .
-		{ echo 'RewriteEngine On'; echo 'RewriteCond %{HTTPS} off'; echo 'RewriteRule ^ https://%{HTTP_HOST}%{REQUEST_URI} [L,R=301]'; cat .htaccess; } > html/.htaccess
+		{ echo 'RewriteEngine On'; echo 'RewriteCond %{HTTPS} off [OR]'; echo 'RewriteCond %{HTTP:X-Forwarded-Proto} !https'; echo 'RewriteRule ^ https://%{HTTP_HOST}%{REQUEST_URI} [L,R=301]'; cat .htaccess; } > html/.htaccess
 		sed -i "s/^.CONFIG = array *(/&\n'pgsql_ssl' => array('mode' => 'verify-full'),/" html/config/config.php
 		grep -q pgsql_ssl html/config/config.php`)
 	l.backup("encrypted-connections")

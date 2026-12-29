@@ -23,7 +23,8 @@ func TestGiteaOlder(t *testing.T) {
 func testGitea(t *testing.T, live release) {
 	l := newLab(t)
 	l.release = live
-	l.asRoot("mkdir -p gitea")
+	// A folder that only the app's user may enter is an ordinary setup.
+	l.asRoot("mkdir -p gitea; chown 1000:1000 gitea; chmod 700 gitea")
 	f := &forge{lab: l}
 	var app string
 	serve := func(name string, more ...string) {

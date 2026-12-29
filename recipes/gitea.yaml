@@ -42,6 +42,7 @@ services:
       - sh
       - -c
       - |
+        chmod a+rx /data # its owner is not restored without root, and Git's user has to get in
         cp /data/gitea/conf/app.ini /tmp/restored.ini &&
           awk '/^[ \t]*\[/ { skip = /^[ \t]*\[[ \t]*queue\./ } !skip' /tmp/restored.ini > /data/gitea/conf/app.ini
         # Gitea stops if it cannot make a folder that the settings name, as for temporary files.

@@ -217,7 +217,7 @@ checks:
       - sh
       - -c
       - |
-        fetch() { curl --silent --insecure --max-time 300 --header 'Host: nextcloud' --output /tmp/page --write-out '%{http_code}' "$1://127.0.0.1/$2"; }
+        fetch() { curl --silent --insecure --max-time 300 --header 'Host: nextcloud' --header "X-Forwarded-Proto: $1" --output /tmp/page --write-out '%{http_code}' "$1://127.0.0.1/$2"; }
         code=$(fetch http "$1") || { echo "no answer could be fetched"; exit 126; }
         case $code in 30[1278]) code=$(fetch https "$1") || { echo "no answer could be fetched"; exit 126; };; esac
         [ "$code" != 200 ] || ! grep -qF -- "$2" /tmp/page || exit 0
@@ -236,11 +236,12 @@ checks:
       - sh
       - -c
       - |
-        fetch() { curl --silent --insecure --max-time 300 --header 'Host: nextcloud' --output /tmp/page --write-out '%{http_code}' "$1://127.0.0.1/$2"; }
+        fetch() { curl --silent --insecure --max-time 300 --header 'Host: nextcloud' --header "X-Forwarded-Proto: $1" --output /tmp/page --write-out '%{http_code}' "$1://127.0.0.1/$2"; }
         code=$(fetch http "$1") || { echo "no answer could be fetched"; exit 126; }
         case $code in 30[1278]) code=$(fetch https "$1") || { echo "no answer could be fetched"; exit 126; };; esac
         [ "$code" != 200 ] || exit 0
         [ ! -s /tmp/another-version ] || { cat /tmp/another-version; exit 126; }
+        case $code in 30[1278]) echo "it sends visitors elsewhere, which .htaccess may do"; exit 126;; esac
         echo "it answered with HTTP status $code"
         exit 1
       - sh

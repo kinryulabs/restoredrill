@@ -17,6 +17,8 @@ Paths are the ones inside the backup. A folder backed up as `/srv/cloud` is `srv
 
 **Dump the whole database.** A dump that stops early fails. But if you left out the rows of a table, as with `--exclude-table-data` or `--ignore-table-data`, a recipe only notices when it counts that table or compares it with files.
 
+**Copy empty folders too.** Git does not open a repository without its empty folders, and Jellyfin and Home Assistant want some of theirs. `rclone` leaves them out unless told `--create-empty-src-dirs`.
+
 ### vaultwarden
 
 ```yaml
