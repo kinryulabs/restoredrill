@@ -100,6 +100,50 @@ checks:
           touch /tmp/wal-read
         fi
 
+        # The WAL from before the last checkpoint is no longer needed, but some is still there,
+        # in part under the name of a file to come. What it says must be in the other files, or
+        # those are from another time, as when a copy broke off.
+        size=$(field 'Bytes per WAL segment')
+        per=$((4294967296 / size))
+        called() { printf '%08X%08X%08X' "$line" $(($1 / per)) $(($1 % per)); }
+        mkdir /tmp/wal
+        for f in pg_wal/*; do
+          echo "$f" | grep -qE '^pg_wal/[0-9A-F]{24}$' || continue
+          # Each file begins with its timeline, and the place in the WAL it was written for.
+          od -An -tu4 -N 16 "$f" | { read -r magic timeline low high
+            at=$((high * 4294967296 + low))
+            [ "$timeline" != "$line" ] || [ $((at % size)) != 0 ] || ln -sf "/restored/$f" "/tmp/wal/$(called $((at / size)))"; }
+        done
+        at=$(((0x$${from%/*} * 4294967296 + 0x$${from#*/}) / size))
+        while [ "$at" -gt 0 ] && [ -e "/tmp/wal/$(called $((at - 1)))" ]; do at=$((at - 1)); done
+        start=$(printf '%X/%X' $((at * size / 4294967296)) $((at * size % 4294967296 + 40)))
+        old() { pg_waldump -p /tmp/wal -t "$line" -s "$start" -e "$from" "$@" 2>/dev/null; }
+        old -r Transaction | sed -n -e 's/.*tx: *\([0-9]*\),.*desc: COMMIT .*/\1/p' -e 's/.*desc: COMMIT_PREPARED \([0-9]*\).*/\1/p' > /tmp/commits
+        # pg_xact has two bits for each transaction: 1 is committed, 0 unknown.
+        state() { od -An -v -tu1 "pg_xact/$(printf %04X "$1")" | tr -s ' ' '\n' | sed '/^$/d'; }
+        for part in $(awk '{ print int($1 / 1048576) }' /tmp/commits | sort -u); do
+          [ -f "pg_xact/$(printf %04X "$part")" ] || continue
+          state "$part" | awk -v part="$part" '
+            NR == FNR { if (int($1 / 1048576) == part) { n = $1 % 1048576; need[int(n / 4)] = need[int(n / 4)] " " n % 4; left++ } next }
+            (FNR - 1) in need { k = split(need[FNR - 1], q, " "); for (i = 1; i <= k; i++) if (int($1 / 4 ^ q[i]) % 4 == 1) left-- }
+            END { exit left > 0 }' /tmp/commits - || fail "pg_xact is older than the rest of the copy, so newer rows are lost"
+        done
+        { old -r Heap; old -r Heap2 | grep MULTI_INSERT; } | awk '
+          { lsn = $0; sub(/.*lsn: /, "", lsn); sub(/,.*/, "", lsn); n = split($0, ref, "blkref #")
+            for (i = 2; i <= n; i++) if (split(ref[i], w, /[ ,]+/) && w[2] == "rel" && w[4] == "blk") { split(w[3], id, "/"); last[id[2] " " id[3] " " w[5] + 0] = lsn } }
+          END { for (b in last) print b, last[b] }' > /tmp/touched
+        if [ ! -e backup_label ]; then
+          # Without such WAL, the last transaction tells. Its state is unknown only if the server crashed in it.
+          next=$(field "Latest checkpoint's oldestActiveXID")
+          [ "$next" != 0 ] || next=$(field "Latest checkpoint's NextXID")
+          last=$(($${next#*:} - 1))
+          while [ "$last" -gt 3 ] && ls pg_twophase 2>/dev/null | grep -qi "$(printf %08X "$last")\$"; do last=$((last - 1)); done
+          if [ "$last" -gt 3 ] && [ -f "pg_xact/$(printf %04X $((last / 1048576)))" ] && [ -z "$(old -x "$last" -n 1)" ]; then
+            state $((last / 1048576)) | awk -v n=$((last % 1048576)) 'NR == int(n / 4) + 1 { known = int($1 / 4 ^ (n % 4)) % 4 } END { exit !known }' ||
+              echo "pg_xact has no result for the last transaction: it is from another time, or the server crashed just then" > /tmp/unknown
+          fi
+        fi
+
         # The live server's settings name its own files, programs and archive.
         rm -rf tablespace_map postmaster.pid postgresql.auto.conf recovery.signal standby.signal pg_replslot/*
         [ -e pg_wal ] || { rm -f pg_wal; mkdir pg_wal; }
@@ -138,7 +182,7 @@ checks:
         chmod 755 /tmp/server
 
         # The image and these settings must work by themselves, or a failure proves nothing.
-        $as postgres initdb -D /tmp/empty -N >/tmp/log 2>&1 && /tmp/server start /tmp/empty && /tmp/server stop /tmp/empty ||
+        $as postgres initdb -D /tmp/empty -N --wal-segsize=$segment >/tmp/log 2>&1 && /tmp/server start /tmp/empty && /tmp/server stop /tmp/empty ||
           untested "the server in the image does not start, even without the backup: check image, preload and memory"
         rm -rf /tmp/empty
 
@@ -187,11 +231,14 @@ checks:
 
         /tmp/server start /restored || { echo "the server does not start a second time"; exit 126; }
         : > /tmp/bad; : > /tmp/unsure; : > /tmp/sorted
+        [ ! -e /tmp/unknown ] || cat /tmp/unknown > /tmp/unsure
         run() { PGDATABASE=$1 psql -X -q -w -A -t -v ON_ERROR_STOP=1 2>/tmp/log; }
         echo "SELECT datcollate FROM pg_database UNION SELECT datctype FROM pg_database" | run template1 |
           while read -r name; do
             localedef -i "$${name%%.*}" -f UTF-8 "$name" >/dev/null 2>&1 # does nothing for one that is there
           done
+        # Those that let nobody in are looked at too, such as template0.
+        echo "UPDATE pg_database SET datallowconn = true WHERE NOT datallowconn" | run template1
         echo "SELECT datname FROM pg_database WHERE datallowconn AND datconnlimit <> -2 ORDER BY 1" | run template1 > /tmp/databases ||
           { echo "the list of databases cannot be read"; exit 1; }
         while IFS= read -r db; do
@@ -209,13 +256,15 @@ checks:
           [ "$(cat /restored/PG_VERSION)" -lt 15 ] ||
             echo "SELECT 1 FROM pg_database WHERE datname = current_database() AND datcollversion IS DISTINCT FROM pg_database_collation_actual_version(oid)" | run "$db" >> /tmp/sorted
           echo "DROP EXTENSION IF EXISTS pageinspect CASCADE; CREATE EXTENSION pageinspect" | run "$db" ||
-            { if [ "$(echo "SELECT count(*) FROM pg_available_extensions WHERE name IN ('pageinspect', 'amcheck')" | run "$db")" = 2 ]; then
+            { if grep -q 'could not open file\|could not read \|invalid page\|is not a btree\|unexpected zero page' /tmp/log; then
+                echo "a system table of the database $db is damaged" >> /tmp/bad
+              elif [ "$(echo "SELECT count(*) FROM pg_available_extensions WHERE name IN ('pageinspect', 'amcheck')" | run "$db")" = 2 ]; then
                 echo "the extension pageinspect, which this check needs, cannot be created in the database $db" >> /tmp/unsure
               else echo "the image lacks the extensions pageinspect and amcheck, which this check needs" >> /tmp/unsure; fi; continue; }
           # What amcheck cannot see: a file that is gone, and a table that lost its end.
           run "$db" > /tmp/out <<'END' || echo "the tables of the database $db cannot all be read" >> /tmp/bad
         CREATE TEMP TABLE rel AS SELECT c.oid, c.relkind, c.relpages, c.relpersistence, pg_relation_filepath(c.oid) AS path,
-          coalesce(t.oid, c.oid)::regclass::text AS name
+          coalesce(t.oid, c.oid)::regclass::text AS name, c.relisshared
           FROM pg_class c LEFT JOIN pg_class t ON t.reltoastrelid = c.oid WHERE c.relpersistence <> 't' AND pg_relation_filepath(c.oid) IS NOT NULL;
         CREATE TEMP TABLE there AS SELECT *, (pg_stat_file(path, true)).size AS size FROM rel;
         SELECT DISTINCT name || ' has lost its file' FROM there WHERE size IS NULL;
@@ -229,6 +278,13 @@ checks:
           WHERE t.relpersistence = 'p' AND t.size > coalesce(b.size, 0);
         SELECT DISTINCT name || ' has lost its file' FROM grown WHERE had IS NULL AND path NOT IN (SELECT path FROM made)
           AND (SELECT oid FROM pg_database WHERE datname = current_database()) NOT IN (SELECT db FROM copied);
+        -- Whoever changes a page notes the place in the WAL in it.
+        CREATE TEMP TABLE touched (db oid, node oid, block bigint, at pg_lsn);
+        \copy touched FROM '/tmp/touched' (DELIMITER ' ')
+        SELECT format($$SELECT %L || ' is older than the rest of the copy' WHERE EXISTS (SELECT 1 FROM
+          (SELECT at, page_header(get_raw_page(%L, block)) AS h FROM touched WHERE node = %s AND block < %s AND db = %s) p WHERE (h).upper > 0 AND (h).lsn < at)$$,
+          name, oid::regclass, pg_relation_filenode(oid), size / current_setting('block_size')::int, CASE WHEN relisshared THEN 0 ELSE (SELECT oid FROM pg_database WHERE datname = current_database()) END)
+          FROM there WHERE relkind IN ('r', 'm', 't') AND size > 0 AND pg_relation_filenode(oid) IN (SELECT node FROM touched) \gexec
         -- Pages that recovery put there without content. A few are normal while a table grows.
         CREATE TEMP TABLE hole AS SELECT oid AS tab, block FROM grown, generate_series(coalesce(had, 0) / current_setting('block_size')::int, size / current_setting('block_size')::int - 1) block
           WHERE relkind IN ('r', 'm', 't') AND (page_header(get_raw_page(oid::regclass::text, block))).upper = 0;
