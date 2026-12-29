@@ -164,9 +164,10 @@ func (p *picks) Pop() any {
 
 // number is as good as random, and the same for the same seed and name. So a file that was
 // picked is picked again, even if others have come since.
-func (s *sampling) number(name string) uint64 {
+// Folders far above it are left out, as snapshots can bring other names there every time.
+func (s *sampling) number(e source.Entry) uint64 {
 	h := sha256.New()
-	fmt.Fprintf(h, "%d %s", s.seed, name)
+	fmt.Fprintf(h, "%d %d %d %s/%s", s.seed, e.Size, e.ModTime.UnixNano(), path.Base(path.Dir(e.Path)), path.Base(e.Path))
 	return binary.BigEndian.Uint64(h.Sum(nil))
 }
 
@@ -181,7 +182,7 @@ func (s *sampling) offer(e source.Entry) error {
 		s.tooLarge++
 	}
 	if e.Size > 0 && e.Size <= s.limit && !strings.ContainsRune(e.Path, '\uFFFD') {
-		heap.Push(&s.picked, pick{e, s.number(e.Path)})
+		heap.Push(&s.picked, pick{e, s.number(e)})
 		if len(s.picked) > sampleFiles {
 			heap.Pop(&s.picked)
 		}

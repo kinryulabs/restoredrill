@@ -32,12 +32,15 @@ func filesMatch(ctx context.Context, env *model.Env, c model.Check) verdict {
 	}
 	m := matcher{tree: tree(env.Root), base: base, noBase: baseErr != nil, strip: c.StripPrefix, dirs: map[string]folderAt{}}
 
-	var listed, missing, wrong, blank, empty, unreadable int64
+	var folders, listed, missing, wrong, blank, empty, unreadable int64
 	var examples, wrongExamples, blankExamples []string
 	var sizeErr error
 	each := func(v value) bool {
 		if listed++; listed%1024 == 0 && ctx.Err() != nil {
 			return false
+		}
+		if strings.HasSuffix(v.text, "/") {
+			folders++
 		}
 		size := int64(-1)
 		number, atLeast := strings.CutPrefix(v.size, ">=")
@@ -109,6 +112,10 @@ func filesMatch(ctx context.Context, env *model.Env, c model.Check) verdict {
 		return pass("The database lists no files, which the recipe allows.")
 	}
 
+	if folders == listed {
+		return unproven("The query lists only folders: its paths end in a slash.")
+	}
+
 	of := " of " + files + " the database lists "
 	var bad, all []string // without and with examples
 	if missing > 0 {
@@ -124,11 +131,13 @@ func filesMatch(ctx context.Context, env *model.Env, c model.Check) verdict {
 		bad, all = append(bad, s), append(all, s+such(blank, blankExamples))
 	}
 	switch {
-	case missing+wrong+blank > int64(c.MaxMissing):
+	case missing+wrong+blank > int64(c.MaxMissing), baseErr != nil && missing == listed:
 		if baseErr != nil {
 			return fail("The folder %s is not in the backup, and the database lists %s in it.", show(folder), files)
 		}
 		return fail("%s.", strings.Join(all, ". "))
+	case missing+wrong+blank == listed && listed > 1:
+		return unproven("%s. The recipe allows %s, but if nothing is left, that proves nothing.", strings.Join(bad, ", and "), count(int64(c.MaxMissing)))
 	case unreadable > 0:
 		return unproven("%s of %s the database lists could not be looked up, because undisaster may not read them or their folders.", count(unreadable), files)
 	case empty == listed && listed > 1:

@@ -38,7 +38,7 @@ func backup(d *model.Drill) (string, error) {
 	s := d.Source
 	s.Repo = source.WithoutPassword(s.Repo)
 	s.Tags, s.Include = slices.Sorted(slices.Values(s.Tags)), slices.Sorted(slices.Values(s.Include))
-	return hash([]any{s.Type, s.Repo, s.Host, s.Path, s.Tags, s.Include, s.Command, s.OneJob, s.OlderThan})
+	return hash([]any{s.Type, s.Repo, s.Host, s.Path, s.Tags, s.Include, s.Command, s.TimeCommand, s.EnvFile, s.OneJob, s.OlderThan})
 }
 
 func hash(parts []any) (string, error) {

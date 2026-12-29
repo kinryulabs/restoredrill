@@ -273,6 +273,9 @@ func validateSource(p *problems, where string, s *model.SourceSpec, base string)
 		if strings.HasPrefix(s.Path, "~") {
 			fix(p, where+": path", &s.Path, base)
 		}
+		if s.Path != "" {
+			s.Path = path.Clean(s.Path) // restic compares it letter by letter
+		}
 		if s.Path != "" && !path.IsAbs(s.Path) {
 			p.add("%s: path must be the full path that was backed up, such as /srv/app, got %q", where, s.Path)
 		}

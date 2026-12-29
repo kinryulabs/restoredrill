@@ -2,7 +2,6 @@ package check
 
 import (
 	"math"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -17,6 +16,11 @@ type value struct {
 	size string // files_match: the optional second column
 }
 
+func nothing(text string) bool {
+	n, err := strconv.ParseFloat(text, 64)
+	return err == nil && n == 0 || strings.EqualFold(text, "f") || strings.EqualFold(text, "false")
+}
+
 // judge applies min and newest to the rows of a one-value query.
 func judge(c model.Check, snapshot time.Time, rows []value) verdict {
 	if len(rows) > 1 {
@@ -27,7 +31,7 @@ func judge(c model.Check, snapshot time.Time, rows []value) verdict {
 	}
 	text := strings.TrimSpace(rows[0].text)
 	v := pass("The query found data in the restored database.")
-	if c.Min == nil && c.Newest == 0 && slices.Contains([]string{"0", "f", "false"}, strings.ToLower(text)) {
+	if c.Min == nil && c.Newest == 0 && nothing(text) {
 		return fail("The query returned %q, which counts as nothing found.", text)
 	}
 	if c.Min != nil {

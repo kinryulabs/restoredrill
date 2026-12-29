@@ -250,3 +250,28 @@ func TestSampleFindsTheSameDamageAgain(t *testing.T) {
 	}
 	t.Error("never found")
 }
+
+type brokenPicker struct {
+	model.Source
+	picker source.Picker
+}
+
+func (b brokenPicker) List(ctx context.Context, s model.Snapshot, each func(source.Entry) error) error {
+	return b.picker.List(ctx, s, each)
+}
+
+func (brokenPicker) RestoreOnly(context.Context, model.Snapshot, string, []string) error {
+	return fmt.Errorf("a blob: %w", source.ErrDamaged)
+}
+
+// Nor may damage vanish that already stopped the restore.
+func TestSampleKeepsItsSeedWhenTheRestoreFails(t *testing.T) {
+	src, err := source.New(model.SourceSpec{Type: "dir", Path: library(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := (&Runner{Source: brokenPicker{src, src.(source.Picker)}, WorkDir: t.TempDir()}).Run(context.Background(), sampleDrill())
+	if res.Status == model.Pass || res.SampleSeed == 0 {
+		t.Errorf("%+v", res)
+	}
+}

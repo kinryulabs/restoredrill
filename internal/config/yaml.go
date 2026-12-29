@@ -240,6 +240,10 @@ func (w *walker) structure(n *yaml.Node, t reflect.Type, key string) {
 			sub.walk(v, ft, k.Value)
 			return
 		}
+		if t == reflect.TypeFor[model.Check]() && v.Kind == yaml.ScalarNode && v.Tag == "!!null" && !w.done[v] {
+			w.line(k, "%s is empty, so it checks nothing. Fill it in or remove it", k.Value)
+			return
+		}
 		w.walk(v, ft, k.Value)
 	})
 }

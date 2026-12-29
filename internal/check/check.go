@@ -154,6 +154,9 @@ func httpCheck(ctx context.Context, env *model.Env, c model.Check) verdict {
 		return fail("The app answered with HTTP status %d instead of %d.", status, want)
 	}
 	if !strings.Contains(body, c.HTTP.Contains) {
+		if len(body) >= 1<<20 {
+			return unproven("The text the recipe expects is not in the first megabyte of the page, and no more is read.")
+		}
 		return fail("The app answered, but the page does not contain the text the recipe expects.")
 	}
 	if c.HTTP.Contains != "" {

@@ -134,7 +134,7 @@ func fileTypes(ctx context.Context, env *model.Env, c model.Check) verdict {
 	if err != nil {
 		return missingPath(env.Root, c.Path, err)
 	}
-	var known, damaged, pages, unreadable int64
+	var known, unopened, damaged, pages, unreadable int64
 	var examples, pageExamples []string
 	head := make([]byte, headSize)
 	err = filepath.WalkDir(start, func(p string, d fs.DirEntry, err error) error {
@@ -149,6 +149,7 @@ func fileTypes(ctx context.Context, env *model.Env, c model.Check) verdict {
 			return nil
 		}
 		if info, err := d.Info(); err == nil && env.OnlyListed(info) {
+			unopened++
 			return nil
 		}
 		f, err := OpenFile(p)
@@ -192,8 +193,8 @@ func fileTypes(ctx context.Context, env *model.Env, c model.Check) verdict {
 		return fail("%s of %s in %s are web pages%s. The backup may hold a server's error messages instead of the files.", count(pages), files, show(c.Path), such(pages, pageExamples))
 	case unreadable > 0:
 		return unproven("%s in %s could not be read.", plural(unreadable, "file or folder", "files or folders"), show(c.Path))
-	case known < least:
-		return fail("%s holds %s of a known type, such as a photo or document; at least %s expected.", show(c.Path), plural(known, "file", "files"), plural(least, "was", "were"))
+	case known+unopened < least:
+		return fail("%s holds %s of a known type, such as a photo or document; at least %s expected.", show(c.Path), plural(known+unopened, "file", "files"), plural(least, "was", "were"))
 	case known == 0:
 		return pass("There are no files in %s whose content can be judged by their name.", show(c.Path))
 	case damaged > 0:

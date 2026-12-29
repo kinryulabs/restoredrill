@@ -216,7 +216,7 @@ type State struct {
 	// Compare is the last pass even if its date lies in the future, or if it was made with
 	// other settings for the same source. Its size is still right.
 	Compare *model.Result
-	// Seed picks the files of the last sample again if they failed. Others would say nothing
+	// Seed picks the files of the last sample again if they did not pass. Others would say nothing
 	// about the damage.
 	Seed    int64
 	Overdue bool // no pass within Drill.Every, or never one at all
@@ -240,7 +240,7 @@ func (s *State) reseed(r model.Result) {
 	switch r.Status {
 	case model.Pass:
 		s.Seed = 0
-	case model.Fail:
+	case model.Fail, model.Error: // a file that cannot be read is damage too
 		s.Seed = cmp.Or(r.SampleSeed, s.Seed)
 	}
 }

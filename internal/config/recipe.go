@@ -230,6 +230,9 @@ var checkFields = map[string][]string{
 }
 
 func validateRecipe(p *problems, r *model.Recipe) {
+	if len(r.Checks) > 0 && !slices.ContainsFunc(r.Checks, func(c model.Check) bool { return c.Type != "file_types" || c.Min != nil }) {
+		p.add("the checks would pass on an empty folder too. Give file_types a min, or add another check")
+	}
 	services := map[string]model.Service{}
 	for _, s := range r.Services {
 		services[s.Name] = s
@@ -390,6 +393,9 @@ func validateCheck(p *problems, where string, c *model.Check, services map[strin
 	case "exec":
 		service(p, where, c.Service, services)
 		command(p, where+": command", c.Command)
+		if a := c.Command; len(a) > 3 && (a[0] == "sh" || a[0] == "bash") && a[1] == "-c" && !strings.Contains(a[2], "$") {
+			p.add("%s: %s runs only %q and leaves out what follows. Write the whole command as one text", where, a[0], a[2])
+		}
 	case "files_match":
 		needQuery()
 		inTree(p, where+": root", c.Root)

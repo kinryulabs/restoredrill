@@ -220,7 +220,11 @@ func (r *Runner) Run(parent context.Context, d model.Drill) (res model.Result) {
 		res.Summary = summary(res)
 	}()
 
-	if err := r.run(ctx, d, runDir, &res); err != nil {
+	err := r.run(ctx, d, runDir, &res)
+	if d.SampleBytes > 0 {
+		res.SampleSeed = r.Seed // also if a picked file could not even be restored
+	}
+	if err != nil {
 		var o *outcome
 		if !errors.As(err, &o) {
 			o = &outcome{status: model.Error, claim: "The drill ran", detail: err.Error()}
@@ -421,7 +425,6 @@ func (r *Runner) run(ctx context.Context, d model.Drill, runDir string, res *mod
 		Services: map[string]model.Service{}, Containers: map[string]string{}}
 	if t.part != nil {
 		env.Unopened = t.left.has
-		res.SampleSeed = t.part.seed
 		res.UnopenedFiles, res.UnopenedBytes = t.left.files, t.left.bytes
 		c.Detail += fmt.Sprintf(" Of the %d files in the sampled folders, %d were picked at random; the others were only looked up in the backup's own list.", t.part.rest.files, len(t.part.picked))
 		if n := t.part.tooLarge; n > 0 {
@@ -857,11 +860,10 @@ func (r *Runner) plan(ctx context.Context, d model.Drill, snap model.Snapshot, l
 			return nil, 0, unproven(sampleClaim, "This source or this recipe does not work with sample. Leave it out.")
 		}
 		r.stepf("%s: choosing a sample", d.Name)
-		seed := r.Seed
-		if seed == 0 {
-			seed = 1 + mrand.Int64N(1<<52) // JSON numbers are exact up to there
+		if r.Seed == 0 {
+			r.Seed = 1 + mrand.Int64N(1<<52) // JSON numbers are exact up to there
 		}
-		s, err := sample(ctx, src, snap, d.Loaded.Sample, d.SampleBytes, seed, list)
+		s, err := sample(ctx, src, snap, d.Loaded.Sample, d.SampleBytes, r.Seed, list)
 		var o *outcome
 		switch {
 		case errors.As(err, &o):

@@ -454,6 +454,7 @@ func TestStatusKeepsSizeAndSample(t *testing.T) {
 	}
 	add(model.Fail, "new", "b", 7)
 	add(model.Error, "new", "b", 0)
+	add(model.Error, "new", "b", 7)
 	if s := look("b"); s.Seed != 7 {
 		t.Errorf("after a failure: %d", s.Seed)
 	}
