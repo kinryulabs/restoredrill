@@ -150,6 +150,8 @@ func (a *archive) Restore(ctx context.Context, _ model.Snapshot, dest string) er
 		return fmt.Errorf("tar could not read the archive, but it was changed only a moment ago, so it may still be being written: %s", short)
 	case isPart(a.file):
 		return errors.New("the archive was split, and this is only one part of it. Put the parts together with a source of type command, such as: cat app.tar.gz.* | tar -xz")
+	case !tarName.MatchString(filepath.Base(a.file)) && !startsArchive(a.file):
+		return fmt.Errorf("%s is no tar archive. If it is encrypted or packed by another program, use a source of type command that opens it; if it only lies beside the archives, choose a path that leaves it out", filepath.Base(a.file))
 	case brokenArchive.MatchString(stderr):
 		return explain(ErrDamaged, "the archive %s is damaged or cut off: %s", filepath.Base(a.file), short)
 	}
@@ -234,6 +236,10 @@ func isPart(file string) bool {
 	}
 	return false
 }
+
+// tarName matches a name that promises an archive tar can open, perhaps with a date or a
+// number behind it. What does not start like one then is damaged.
+var tarName = regexp.MustCompile(`(?i)\.(?:tar|tgz|tbz2?|txz|tzst|taz)(?:[._-](?:gz|bz2|xz|zst|lz4|lz|lzma|z|\d[\d_.t:-]*))*$`)
 
 func startsArchive(file string) bool {
 	f, err := os.Open(file)

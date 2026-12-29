@@ -50,6 +50,7 @@ type sampling struct {
 	tooLarge   int64    // files that no sample of this size can ever open
 	rest       struct{ files, bytes int64 }
 	seed       int64
+	roots      []string // what was backed up, if its names change
 	picked     picks
 
 	list string // the files in folders, on disk because there may be millions
@@ -58,8 +59,11 @@ type sampling struct {
 
 // sample lists the snapshot and chooses. It returns nil when the whole backup is small
 // enough to be restored.
-func sample(ctx context.Context, src source.Lister, snap model.Snapshot, rule *model.Sampling, limit, seed int64, list string) (*sampling, error) {
+func sample(ctx context.Context, src source.Lister, snap model.Snapshot, rule *model.Sampling, limit, seed int64, roots []string, list string) (*sampling, error) {
 	s := &sampling{keep: map[string]bool{}, limit: limit, seed: seed, list: list}
+	for _, r := range roots {
+		s.roots = append(s.roots, strings.Trim(path.Clean(r), "/"))
+	}
 	for _, f := range rule.Paths {
 		s.folders = append(s.folders, path.Clean(strings.TrimLeft(f, "/")))
 	}
@@ -164,10 +168,16 @@ func (p *picks) Pop() any {
 
 // number is as good as random, and the same for the same seed and name. So a file that was
 // picked is picked again, even if others have come since.
-// Folders far above it are left out, as snapshots can bring other names there every time.
-func (s *sampling) number(e source.Entry) uint64 {
+// The folders that were given to the backup program can have other names every time.
+func (s *sampling) number(name string) uint64 {
+	for i, root := range s.roots {
+		if rest, ok := strings.CutPrefix(name, root+"/"); ok {
+			name = fmt.Sprintf("%d/%s", i, rest)
+			break
+		}
+	}
 	h := sha256.New()
-	fmt.Fprintf(h, "%d %d %d %s/%s", s.seed, e.Size, e.ModTime.UnixNano(), path.Base(path.Dir(e.Path)), path.Base(e.Path))
+	fmt.Fprintf(h, "%d %s", s.seed, name)
 	return binary.BigEndian.Uint64(h.Sum(nil))
 }
 
@@ -182,7 +192,7 @@ func (s *sampling) offer(e source.Entry) error {
 		s.tooLarge++
 	}
 	if e.Size > 0 && e.Size <= s.limit && !strings.ContainsRune(e.Path, '\uFFFD') {
-		heap.Push(&s.picked, pick{e, s.number(e)})
+		heap.Push(&s.picked, pick{e, s.number(e.Path)})
 		if len(s.picked) > sampleFiles {
 			heap.Pop(&s.picked)
 		}

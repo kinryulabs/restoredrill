@@ -137,3 +137,20 @@ func TestCommandRemark(t *testing.T) {
 		t.Errorf("%q", said)
 	}
 }
+
+// What is no archive, and does not claim to be one, says nothing about the backup.
+func TestNoArchive(t *testing.T) {
+	for name, damaged := range map[string]bool{"app.tar.gz": true, "app-2026-12-29.tar.gz.1": true, "app.tgz": true,
+		"app.tar.gz.gpg": false, "app.zip": false, "app.tar.gz.sha256": false, "app.tar.age": false} {
+		file := filepath.Join(t.TempDir(), name)
+		must(t, os.WriteFile(file, bytes.Repeat([]byte("\x8c\x0d\x04 some other text"), 100), 0o600))
+		then := time.Now().Add(-time.Hour)
+		must(t, os.Chtimes(file, then, then))
+		src := newSource(t, model.SourceSpec{Type: "archive", Path: file})
+		snap, err := src.Latest(t.Context())
+		must(t, err)
+		if err := src.Restore(t.Context(), snap, filepath.Join(t.TempDir(), "out")); err == nil || errors.Is(err, ErrDamaged) != damaged {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}

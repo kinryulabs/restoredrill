@@ -318,6 +318,8 @@ func judgeLoad(out, dumpVersion string, drops func(map[int]bool) (map[int]bool, 
 		return unproven(claim, "The dump was made by %s, the image in this drill is another product, and the dump did not load without errors. Set the image to the one the live server uses.", dumpVersion)
 	case bad > 0 && newer(dumpVersion, out):
 		return unproven(claim, "The dump comes from database version %s, which is newer than the image in this drill, and it did not load without errors. Set the image to the version of the live server.", dumpVersion)
+	case bad > 0 && strings.HasPrefix(dumpVersion, "M") && otherMinor(dumpVersion, out) && !strings.Contains(out, "ERROR 1064"): // which is no SQL, so damage
+		return unproven(claim, "The dump comes from %s, the image in this drill is newer, and it did not load without errors. Set the image to the version of the live server.", dumpVersion)
 	case bad > 0 && bad == foreign:
 		return unproven(claim, "The dump uses settings that the database in this drill does not know. Set the image to exactly the one the live server uses.")
 	case bad == 1:
@@ -353,6 +355,13 @@ var (
 func atoi(s string) int {
 	n, _ := strconv.Atoi(s)
 	return n
+}
+
+// otherMinor reports whether a dump of MySQL or MariaDB names another version than the server.
+func otherMinor(dumpVersion, out string) bool {
+	_, dump, ok := strings.Cut(dumpVersion, " ")
+	m := serverMinor.FindStringSubmatch(out)
+	return ok && m != nil && dump != m[1]+"."+m[2]
 }
 
 // newer reports whether the dump comes from a later major version than the server's.

@@ -120,7 +120,7 @@ func files(ctx context.Context, env *model.Env, c model.Check) verdict {
 	case !newest.IsZero() && age <= c.Newest.D():
 		return pass("Found %s; the newest was changed %s before the backup.%s", have, span(max(age, 0)), unopened)
 	case changedSince > 0 && len(env.Containers) == 0:
-		return unproven("The only recent files in %s have a later date than the backup, so its age cannot be judged. If the command in the source does not keep the files' dates, switch this check off with an empty value: dump_age or newest, by the recipe.", show(c.Path))
+		return unproven("The only recent files in %s have a later date than the backup, so its age cannot be judged. If the command in the source does not keep the files' dates, switch this check off with an empty value: dump_age or newest, by the recipe. If the source has dated_by, name the file that the backup job writes last.", show(c.Path))
 	case changedSince > 0:
 		return unproven("The only recent files in %s were changed after the backup was made, probably by the app during this drill, so its age cannot be judged.", show(c.Path))
 	}

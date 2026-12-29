@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kinryulabs/undisaster/internal/dated"
 	"github.com/kinryulabs/undisaster/internal/disk"
 	"github.com/kinryulabs/undisaster/internal/source"
 )
@@ -236,9 +237,21 @@ func (p *proposer) newestCopies(kind string, dirs []string) []string {
 		}
 		return strings.Join(parts, "/")
 	}
-	for _, d := range dirs { // sorted, so the last is the newest
-		last[pattern(d)] = d
-		copies[pattern(d)]++
+	alike := map[string][]string{}
+	for _, d := range dirs {
+		alike[pattern(d)] = append(alike[pattern(d)], d)
+	}
+	for k, all := range alike {
+		copies[k], last[k] = len(all), all[len(all)-1] // sorted, so that is the newest
+		if times := dated.Times(all); times != nil {   // unless the day comes first
+			newest := 0
+			for i, t := range times {
+				if !t.Before(times[newest]) {
+					newest = i
+				}
+			}
+			last[k] = all[newest]
+		}
 	}
 	for _, k := range slices.Sorted(maps.Keys(copies)) {
 		if n := copies[k]; n > 1 {
@@ -967,6 +980,9 @@ func (p *proposer) database(d *dump, h *header) {
 	switch engine {
 	case "mongodb":
 		p.mongo(out, h, w)
+		if ext := path.Ext(d.newest.Path); ext == ".zst" || ext == ".xz" || ext == ".bz2" {
+			out.note(CheckThis+"this recipe opens archives packed with gzip, but not %s files, so this drill will end in an error. mongodump --gzip packs them itself.", ext)
+		}
 	default:
 		p.sql(out, h, w)
 	}

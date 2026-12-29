@@ -229,6 +229,8 @@ var checkFields = map[string][]string{
 	"files_match": {"service", "path", "query", "min", "root", "strip_prefix", "max_missing"},
 }
 
+var shell, shellScript = regexp.MustCompile(`^(?:/.*/)?(?:sh|bash|dash|ash)$`), regexp.MustCompile(`^-[a-z]*c$`)
+
 func validateRecipe(p *problems, r *model.Recipe) {
 	if len(r.Checks) > 0 && !slices.ContainsFunc(r.Checks, func(c model.Check) bool { return c.Type != "file_types" || c.Min != nil }) {
 		p.add("the checks would pass on an empty folder too. Give file_types a min, or add another check")
@@ -393,7 +395,7 @@ func validateCheck(p *problems, where string, c *model.Check, services map[strin
 	case "exec":
 		service(p, where, c.Service, services)
 		command(p, where+": command", c.Command)
-		if a := c.Command; len(a) > 3 && (a[0] == "sh" || a[0] == "bash") && a[1] == "-c" && !strings.Contains(a[2], "$") {
+		if a := c.Command; len(a) > 3 && shell.MatchString(a[0]) && shellScript.MatchString(a[1]) && !strings.Contains(a[2], "$") {
 			p.add("%s: %s runs only %q and leaves out what follows. Write the whole command as one text", where, a[0], a[2])
 		}
 	case "files_match":

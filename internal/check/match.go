@@ -133,7 +133,11 @@ func filesMatch(ctx context.Context, env *model.Env, c model.Check) verdict {
 	switch {
 	case missing+wrong+blank > int64(c.MaxMissing), baseErr != nil && missing == listed:
 		if baseErr != nil {
-			return fail("The folder %s is not in the backup, and the database lists %s in it.", show(folder), files)
+			note := ""
+			if missing <= int64(c.MaxMissing) {
+				note = " max_missing does not cover the loss of a whole folder. If nothing is left in it on the live server either, put an empty file there."
+			}
+			return fail("The folder %s is not in the backup, and the database lists %s in it.%s", show(folder), files, note)
 		}
 		return fail("%s.", strings.Join(all, ". "))
 	case missing+wrong+blank == listed && listed > 1:

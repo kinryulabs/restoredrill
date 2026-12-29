@@ -863,7 +863,11 @@ func (r *Runner) plan(ctx context.Context, d model.Drill, snap model.Snapshot, l
 		if r.Seed == 0 {
 			r.Seed = 1 + mrand.Int64N(1<<52) // JSON numbers are exact up to there
 		}
-		s, err := sample(ctx, src, snap, d.Loaded.Sample, d.SampleBytes, r.Seed, list)
+		var roots []string
+		if d.Source.OneJob {
+			roots = snap.Paths
+		}
+		s, err := sample(ctx, src, snap, d.Loaded.Sample, d.SampleBytes, r.Seed, roots, list)
 		var o *outcome
 		switch {
 		case errors.As(err, &o):

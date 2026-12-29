@@ -304,6 +304,8 @@ func validateSource(p *problems, where string, s *model.SourceSpec, base string)
 		for _, inc := range s.Include {
 			if !filepath.IsLocal(inc) {
 				p.add("%s: include must list paths inside the backup folder, such as data/photos, without a leading / or \"..\", got %q", where, inc)
+			} else if strings.Contains(inc, "*") {
+				p.add("%s: include does not take a * in a plain folder, got %q. Write the names out", where, inc)
 			}
 		}
 	case "archive":

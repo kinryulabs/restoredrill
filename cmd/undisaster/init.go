@@ -319,7 +319,7 @@ func (l *looker) late(b *discover.Backup, newest time.Time) {
 	}
 }
 
-var datedFolder = regexp.MustCompile(`^(?:.*[-_.])?(?:(?:19|20)\d\d[-_.]?[01]\d[-_.]?[0-3]\d.*|(?:hourly|daily|weekly|monthly)\.\d+)$`)
+var datedFolder = regexp.MustCompile(`^(?:.*[-_.])?(?:(?:19|20)\d\d[-_.]?[01]\d[-_.]?[0-3]\d.*|(?:.*[-_.])?[0-3]\d[-_.][01]\d[-_.](?:19|20)\d\d.*|(?:hourly|daily|weekly|monthly)\.\d+)$`)
 
 func (l *looker) folder() ([]discover.Backup, error) {
 	src, err := source.New(l.spec)
@@ -366,7 +366,7 @@ func (l *looker) copies() error {
 			if info, err := os.Stat(filepath.Join(l.spec.Path, e.Name())); err == nil && info.IsDir() {
 				link = e.Name()
 			}
-		case !e.IsDir():
+		case !e.IsDir(), strings.HasPrefix(e.Name(), "."), e.Name() == "lost+found":
 		case datedFolder.MatchString(e.Name()):
 			dated++
 		default:
@@ -379,8 +379,13 @@ func (l *looker) copies() error {
 	advice := "Have your backup job keep a link to the newest one, such as latest, and give that"
 	if link != "" {
 		advice = "Give the newest, perhaps through the link in it: --dir " + filepath.Join(l.spec.Path, link)
-	} else if _, err := os.Stat(filepath.Join(l.spec.Path, "daily.0")); err == nil {
-		advice = "Give the newest: --dir " + filepath.Join(l.spec.Path, "daily.0")
+	} else {
+		for _, name := range []string{"hourly.0", "daily.0", "weekly.0"} {
+			if _, err := os.Stat(filepath.Join(l.spec.Path, name)); err == nil {
+				advice = "Give the newest: --dir " + filepath.Join(l.spec.Path, name)
+				break
+			}
+		}
 	}
 	return fmt.Errorf("%s holds %d copies with a date in their names, not one backup. %s", l.spec.Path, dated, advice)
 }

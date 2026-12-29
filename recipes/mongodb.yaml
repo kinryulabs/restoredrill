@@ -43,7 +43,10 @@ checks:
         file=/dump.archive
         [ -f "$file" ] || { echo "it is a folder, and not made with --archive"; exit 1; }
         gzip=
-        [ "$(head -c 2 "$file" | od -An -tx1 | tr -d ' ')" = 1f8b ] && gzip=--gzip
+        case $(head -c 4 "$file" | od -An -tx1 | tr -d ' ') in
+          1f8b*) gzip=--gzip;;
+          28b52ffd|fd377a58|425a68*) echo "it is packed with zstd, xz or bzip2, and only gzip can be opened here"; exit 126;;
+        esac
         # Documents may be older than the rules for them, which the live server does not mind.
         mongorestore --host=mongo --bypassDocumentValidation --archive="$file" $gzip > /tmp/log 2>&1
         code=$?
@@ -52,6 +55,7 @@ checks:
         fi
         [ $code = 0 ] || { echo "the dump is damaged or cut off, or not made with --archive"; exit 1; }
         grep -q ' 0 document(s) failed to restore' /tmp/log || { echo "some documents did not load"; exit 1; }
+        touch /tmp/loaded
   - type: exec
     name: The collection holds enough documents
     service: tools
@@ -60,10 +64,11 @@ checks:
       - bash
       - -c
       - |
+        [ -e /tmp/loaded ] || { echo "the dump did not load, so there is nothing to count"; exit 126; }
         n=$(DB="$1" COLL="$2" mongosh --quiet --host=mongo --eval \
           'print("n=" + db.getSiblingDB(process.env.DB).getCollection(process.env.COLL).countDocuments({}))' | sed -n 's/^n=//p')
         [ -n "$n" ] || exit 126 # nothing was tested
-        [ "$n" -ge "$3" ] || { echo "it holds $n, and at least $3 were expected"; exit 1; }
+        [ "$n" -ge "$${3:-1}" ] || { echo "it holds $n, and at least $${3:-1} were expected"; exit 1; }
       - bash
       - "${database}"
       - "${collection}"
