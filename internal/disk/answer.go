@@ -31,7 +31,7 @@ func Answers(path string) error {
 	if _, known := mute.Load(path); known {
 		return silent
 	}
-	done := make(chan struct{})
+	done, look := make(chan struct{}), look
 	go func() {
 		defer close(done)
 		look(path)
