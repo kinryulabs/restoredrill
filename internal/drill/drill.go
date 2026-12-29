@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	mrand "math/rand/v2"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -53,7 +54,9 @@ type Runner struct {
 	Steps   io.Writer // what is going on, one line per step
 	// Before is the last result that passed, which the size of this one is compared with.
 	Before *model.Result
-	Log    io.Writer // container logs; they may contain app output, so they are never stored
+	// Seed, if set, picks the same files for a sample as the drill did that had it.
+	Seed int64
+	Log  io.Writer // container logs; they may contain app output, so they are never stored
 }
 
 func (r *Runner) logf(format string, a ...any) {
@@ -188,7 +191,7 @@ func sourceError(claim, prefix string, err error) error {
 
 // Run carries out the drill. It always returns a Result and always cleans up.
 func (r *Runner) Run(parent context.Context, d model.Drill) (res model.Result) {
-	res = model.Result{Drill: d.Name, Fingerprint: d.Fingerprint, RunID: newID(), Started: time.Now(), Status: model.Pass}
+	res = model.Result{Drill: d.Name, Fingerprint: d.Fingerprint, Backup: d.Backup, RunID: newID(), Started: time.Now(), Status: model.Pass}
 
 	ctx, cancel := context.WithTimeout(parent, d.Timeout.Or(time.Hour))
 	defer cancel()
@@ -418,6 +421,7 @@ func (r *Runner) run(ctx context.Context, d model.Drill, runDir string, res *mod
 		Services: map[string]model.Service{}, Containers: map[string]string{}}
 	if t.part != nil {
 		env.Unopened = t.left.has
+		res.SampleSeed = t.part.seed
 		res.UnopenedFiles, res.UnopenedBytes = t.left.files, t.left.bytes
 		c.Detail += fmt.Sprintf(" Of the %d files in the sampled folders, %d were picked at random; the others were only looked up in the backup's own list.", t.part.rest.files, len(t.part.picked))
 		if n := t.part.tooLarge; n > 0 {
@@ -853,7 +857,11 @@ func (r *Runner) plan(ctx context.Context, d model.Drill, snap model.Snapshot, l
 			return nil, 0, unproven(sampleClaim, "This source or this recipe does not work with sample. Leave it out.")
 		}
 		r.stepf("%s: choosing a sample", d.Name)
-		s, err := sample(ctx, src, snap, d.Loaded.Sample, d.SampleBytes, list)
+		seed := r.Seed
+		if seed == 0 {
+			seed = 1 + mrand.Int64N(1<<52) // JSON numbers are exact up to there
+		}
+		s, err := sample(ctx, src, snap, d.Loaded.Sample, d.SampleBytes, seed, list)
 		var o *outcome
 		switch {
 		case errors.As(err, &o):

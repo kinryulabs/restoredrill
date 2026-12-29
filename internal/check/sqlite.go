@@ -91,6 +91,16 @@ func openSQLite(ctx context.Context, env *model.Env, pattern string) (db *sql.DB
 			return nil, nil, err
 		}
 	}
+	// A crafted view can return values of a gigabyte, one after the other.
+	conn, err := db.Conn(ctx)
+	if err == nil {
+		_, err = sqlite.Limit(conn, 0 /* SQLITE_LIMIT_LENGTH */, 256<<20)
+		err = errors.Join(err, conn.Close())
+	}
+	if err != nil {
+		db.Close()
+		return nil, nil, err
+	}
 	return db, func() { db.Close(); cleanup() }, nil
 }
 
@@ -225,18 +235,24 @@ func sqliteCheck(ctx context.Context, env *model.Env, c model.Check) verdict {
 	defer done()
 
 	var problems []string
-	rules := 0
+	rules, kinds := 0, 0
 	err = eachRow(ctx, db, "PRAGMA integrity_check(100)", false, func(v value) bool {
 		// The live database has a row like this too: the app changed the rule afterwards.
-		if !strings.HasPrefix(v.text, "CHECK constraint failed in ") && !strings.HasPrefix(v.text, "NULL value in ") {
-			problems = append(problems, v.text)
-		} else {
+		switch {
+		case strings.HasPrefix(v.text, "CHECK constraint failed in "), strings.HasPrefix(v.text, "NULL value in "):
 			rules++
+		case strings.HasPrefix(v.text, "TEXT value in "), strings.HasPrefix(v.text, "NUMERIC value in "):
+			kinds++
+		default:
+			problems = append(problems, v.text)
 		}
 		return true
 	})
 	if err != nil {
 		return sqliteFailed(ctx, env, err)
+	}
+	if len(problems) == 0 && kinds > 0 {
+		return unproven("Some values are of another kind than their column, which is damage or was done by the app. Run PRAGMA integrity_check on the live database: if it names them too, the backup is not at fault.")
 	}
 	if len(problems) == 0 && rules >= 100 {
 		return unproven("SQLite's integrity check stopped at 100 rows that break a rule of their table, so damage could go unseen.")

@@ -4,6 +4,7 @@ package report
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -212,8 +213,12 @@ type State struct {
 	// the future: that clock was wrong, so nobody knows when it happened.
 	LastPass *model.Result
 	History  []model.Result // in the order they were saved, oldest first
-	// Compare is the last pass even if its date lies in the future. Its size is still right.
+	// Compare is the last pass even if its date lies in the future, or if it was made with
+	// other settings for the same source. Its size is still right.
 	Compare *model.Result
+	// Seed picks the files of the last sample again if they failed. Others would say nothing
+	// about the damage.
+	Seed    int64
 	Overdue bool // no pass within Drill.Every, or never one at all
 	// Problem says why nothing is known, for what other machines sent.
 	Problem string
@@ -228,6 +233,16 @@ func (s *State) Add(r model.Result) {
 	if r.Status == model.Pass {
 		s.LastPass, s.Compare, s.Overdue = &r, &r, false
 	}
+	s.reseed(r)
+}
+
+func (s *State) reseed(r model.Result) {
+	switch r.Status {
+	case model.Pass:
+		s.Seed = 0
+	case model.Fail:
+		s.Seed = cmp.Or(r.SampleSeed, s.Seed)
+	}
 }
 
 // Status reads the history of every drill in cfg, in the order of the config.
@@ -241,6 +256,10 @@ func Status(cfg *model.Config, now time.Time) ([]State, error) {
 		s := State{Drill: d, History: h}
 		for i := range h {
 			r := &h[i]
+			s.reseed(*r)
+			if r.Status == model.Pass && r.Backup != "" && r.Backup == d.Backup {
+				s.Compare = r
+			}
 			if s.Changed = !current(d, *r); s.Changed {
 				continue
 			}

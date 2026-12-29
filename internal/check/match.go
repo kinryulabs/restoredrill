@@ -137,6 +137,8 @@ func filesMatch(ctx context.Context, env *model.Env, c model.Check) verdict {
 		return unproven("%s of %s the database lists are empty, as after a crash. If they are meant to be, this check does not suit the app.", count(empty), files)
 	case missing+wrong+blank > 0:
 		return pass("%s, within the %s the recipe allows.", strings.Join(bad, ", and "), count(int64(c.MaxMissing)))
+	case listed == 1 && empty == 1:
+		return pass("The 1 file the database lists is in the backup, but it is empty.")
 	case listed == 1:
 		return pass("The 1 file the database lists is in the backup.")
 	}

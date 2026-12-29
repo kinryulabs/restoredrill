@@ -61,6 +61,8 @@ type Drill struct {
 	// Fingerprint changes when the source or the recipe does. Older results then no
 	// longer prove anything about this drill.
 	Fingerprint string `yaml:"-"`
+	// Backup is the same for the source alone.
+	Backup string `yaml:"-"`
 }
 
 const DefaultMaxShrink = 50
@@ -309,9 +311,11 @@ type CheckResult struct {
 }
 
 type Result struct {
-	Drill          string    `json:"drill"`
-	RunID          string    `json:"run_id"`
-	Fingerprint    string    `json:"fingerprint"`
+	Drill       string `json:"drill"`
+	RunID       string `json:"run_id"`
+	Fingerprint string `json:"fingerprint"`
+	// Backup identifies the source alone. Sizes can be compared as long as it is the same.
+	Backup         string    `json:"backup,omitempty"`
 	Status         Status    `json:"status"`
 	Summary        string    `json:"summary"` // one plain sentence
 	Snapshot       Snapshot  `json:"snapshot"`
@@ -323,5 +327,6 @@ type Result struct {
 	// What a sample left out: files that were only looked up in the backup's list.
 	UnopenedFiles int64         `json:"unopened_files,omitempty"`
 	UnopenedBytes int64         `json:"unopened_bytes,omitempty"`
+	SampleSeed    int64         `json:"sample_seed,omitempty"` // picks the same files again
 	Checks        []CheckResult `json:"checks"`
 }

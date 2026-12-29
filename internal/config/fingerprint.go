@@ -30,6 +30,18 @@ func fingerprint(d *model.Drill) (string, error) {
 	if d.Source.OlderThan > 0 {
 		parts = append(parts, "older_than", d.Source.OlderThan)
 	}
+	return hash(parts)
+}
+
+// backup identifies which files a drill gets to see, whatever it does with them.
+func backup(d *model.Drill) (string, error) {
+	s := d.Source
+	s.Repo = source.WithoutPassword(s.Repo)
+	s.Tags, s.Include = slices.Sorted(slices.Values(s.Tags)), slices.Sorted(slices.Values(s.Include))
+	return hash([]any{s.Type, s.Repo, s.Host, s.Path, s.Tags, s.Include, s.Command, s.OneJob, s.OlderThan})
+}
+
+func hash(parts []any) (string, error) {
 	text, err := json.Marshal(parts)
 	if err != nil {
 		return "", err

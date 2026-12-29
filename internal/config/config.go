@@ -123,6 +123,9 @@ func Load(file string) (*model.Config, error) {
 			continue
 		}
 		validateSample(p, where, d)
+		if d.Backup, err = backup(d); err != nil {
+			return nil, err
+		}
 		if d.Fingerprint, err = fingerprint(d); err != nil {
 			p.add("%s: %w", where, err)
 		}

@@ -136,7 +136,7 @@ Several drills run side by side when there is memory for it (`jobs` in the confi
 
 **Large backups, many drills, several machines?** A drill can open [a random sample](docs/config.md#large-backups) of the files and look up the rest, `run --for 3h` stops in time, and one page can show [every machine](docs/config.md#several-machines).
 
-A backup less than half the size of the one that last passed is a `FAIL`. If you deleted that much on purpose, run the drill once with `--accept-shrink`, or set `max_shrink` (percent) in the drill.
+A backup less than half the size of the one that last passed is a `FAIL`, as long as `source` stays the same. If you deleted that much on purpose, run the drill once with `--accept-shrink`, or set `max_shrink` (percent) in the drill.
 
 ## Safety
 

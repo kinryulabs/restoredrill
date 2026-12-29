@@ -471,12 +471,13 @@ func run(ctx context.Context, cfg *model.Config, o options, names []string, stdo
 		d := drills[i]
 		src, err := source.New(d.Source)
 		if err := cmp.Or(unfilled(d), err); err != nil {
-			return model.Result{Drill: d.Name, Fingerprint: d.Fingerprint, Started: time.Now(), Status: model.Error, Summary: d.Name + " could not be tested: " + err.Error()}
+			return model.Result{Drill: d.Name, Fingerprint: d.Fingerprint, Backup: d.Backup, Started: time.Now(), Status: model.Error, Summary: d.Name + " could not be tested: " + err.Error()}
 		} else {
 			r := &drill.Runner{WorkDir: cfg.WorkDir, Source: src, Steps: steps, Log: output, NoEngine: noEngine, Budget: budget, Shared: shared}
 			if !o.shrink {
 				r.Before = stateOf(d).Compare
 			}
+			r.Seed = stateOf(d).Seed
 			if eng != nil {
 				r.Engine, r.Helpers = eng, engine.HelperImages()
 			}

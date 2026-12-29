@@ -267,6 +267,9 @@ func TestSQLite(t *testing.T) {
 		"INSERT INTO f(at, zat, n) VALUES('2026-03-10 09:00:00', '2026-03-10T09:00:00Z', 2.5)",
 		"CREATE TABLE none(x)")
 	makeDB(t, env, "rule.db", "CREATE TABLE r(a INT CHECK (a > 5), b INT)", "PRAGMA ignore_check_constraints = 1", "INSERT INTO r VALUES (1, 2)")
+	makeDB(t, env, "kind.db", "CREATE TABLE k(a TEXT)", "INSERT INTO k VALUES ('5')", "PRAGMA writable_schema=ON",
+		"UPDATE sqlite_schema SET sql = 'CREATE TABLE k(a INT)'")
+	makeDB(t, env, "bomb.db", "CREATE VIEW b AS SELECT hex(zeroblob(400000000)) AS x")
 	makeDB(t, env, "blank.db", "CREATE TABLE x(y)", "DROP TABLE x")
 	put(t, env, "zero.db", "", snapTime)
 	put(t, env, "text.db", strings.Repeat("this is not a database ", 100), snapTime)
@@ -296,6 +299,8 @@ func TestSQLite(t *testing.T) {
 	}{
 		{"intact", model.Check{Path: "app.db"}, model.Pass, "intact"},
 		{"a rule that came after the row", model.Check{Path: "rule.db"}, model.Pass, "intact"},
+		{"a value of another kind", model.Check{Path: "kind.db"}, model.Error, "another kind"},
+		{"more than fits in memory", model.Check{Path: "bomb.db", Query: "SELECT x FROM b", Min: ptr(1)}, model.Error, ""},
 		{"through a link", model.Check{Path: "link.db"}, model.Pass, "intact"},
 		{"glob", model.Check{Path: "ap*.db"}, model.Pass, "intact"},
 		{"count", model.Check{Path: "app.db", Query: "SELECT count(*) FROM f;  ", Min: ptr(1)}, model.Pass, "returned 1"},

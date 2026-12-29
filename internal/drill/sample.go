@@ -2,13 +2,15 @@ package drill
 
 import (
 	"bufio"
+	"cmp"
+	"container/heap"
 	"context"
+	"crypto/sha256"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
-	"math/rand/v2"
 	"os"
 	"path"
 	"path/filepath"
@@ -45,10 +47,10 @@ type sampling struct {
 	namedBytes int      // length of those names
 	inside     string   // below this folder, everything is already named
 	size       int64    // of what is restored
-	pickable   int64
-	tooLarge   int64 // files that no sample of this size can ever open
+	tooLarge   int64    // files that no sample of this size can ever open
 	rest       struct{ files, bytes int64 }
-	picked     []source.Entry
+	seed       int64
+	picked     picks
 
 	list string // the files in folders, on disk because there may be millions
 	out  *bufio.Writer
@@ -56,8 +58,8 @@ type sampling struct {
 
 // sample lists the snapshot and chooses. It returns nil when the whole backup is small
 // enough to be restored.
-func sample(ctx context.Context, src source.Lister, snap model.Snapshot, rule *model.Sampling, limit int64, list string) (*sampling, error) {
-	s := &sampling{keep: map[string]bool{}, limit: limit, list: list}
+func sample(ctx context.Context, src source.Lister, snap model.Snapshot, rule *model.Sampling, limit, seed int64, list string) (*sampling, error) {
+	s := &sampling{keep: map[string]bool{}, limit: limit, seed: seed, list: list}
 	for _, f := range rule.Paths {
 		s.folders = append(s.folders, path.Clean(strings.TrimLeft(f, "/")))
 	}
@@ -142,6 +144,32 @@ func (s *sampling) name(p string) error {
 	return nil
 }
 
+// picks are the files with the lowest numbers so far, the highest of them first.
+type picks []pick
+
+type pick struct {
+	source.Entry
+	number uint64
+}
+
+func (p picks) Len() int           { return len(p) }
+func (p picks) Less(i, k int) bool { return p[i].number > p[k].number }
+func (p picks) Swap(i, k int)      { p[i], p[k] = p[k], p[i] }
+func (p *picks) Push(x any)        { *p = append(*p, x.(pick)) }
+func (p *picks) Pop() any {
+	last := (*p)[len(*p)-1]
+	*p = (*p)[:len(*p)-1]
+	return last
+}
+
+// number is as good as random, and the same for the same seed and name. So a file that was
+// picked is picked again, even if others have come since.
+func (s *sampling) number(name string) uint64 {
+	h := sha256.New()
+	fmt.Fprintf(h, "%d %s", s.seed, name)
+	return binary.BigEndian.Uint64(h.Sum(nil))
+}
+
 // offer gives every file the same chance to be picked, without knowing how many come.
 func (s *sampling) offer(e source.Entry) error {
 	s.rest.files++
@@ -153,11 +181,9 @@ func (s *sampling) offer(e source.Entry) error {
 		s.tooLarge++
 	}
 	if e.Size > 0 && e.Size <= s.limit && !strings.ContainsRune(e.Path, '\uFFFD') {
-		s.pickable++
-		if len(s.picked) < sampleFiles {
-			s.picked = append(s.picked, e)
-		} else if i := rand.Int64N(s.pickable); i < sampleFiles {
-			s.picked[i] = e
+		heap.Push(&s.picked, pick{e, s.number(e.Path)})
+		if len(s.picked) > sampleFiles {
+			heap.Pop(&s.picked)
 		}
 	}
 	return s.write(e)
@@ -165,9 +191,9 @@ func (s *sampling) offer(e source.Entry) error {
 
 // choose keeps as many of the picked files as fit.
 func (s *sampling) choose() {
-	rand.Shuffle(len(s.picked), func(i, k int) { s.picked[i], s.picked[k] = s.picked[k], s.picked[i] })
+	slices.SortFunc(s.picked, func(a, b pick) int { return cmp.Compare(a.number, b.number) })
 	left, letters := s.limit, maxNamedBytes-s.namedBytes
-	s.picked = slices.DeleteFunc(s.picked, func(e source.Entry) bool {
+	s.picked = slices.DeleteFunc(s.picked, func(e pick) bool {
 		if e.Size > left || len(e.Path) > letters {
 			return true
 		}

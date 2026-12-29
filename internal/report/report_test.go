@@ -432,3 +432,33 @@ func TestTrimWhileOthersAppend(t *testing.T) {
 		t.Errorf("%d of 41 results survived", fails)
 	}
 }
+
+func TestStatusKeepsSizeAndSample(t *testing.T) {
+	dir := t.TempDir()
+	add := func(status model.Status, fingerprint, backup string, seed int64) {
+		r := result("d", status, time.Hour)
+		r.Fingerprint, r.Backup, r.SampleSeed = fingerprint, backup, seed
+		must(t, Append(dir, r))
+	}
+	look := func(backup string) State {
+		s, err := Status(&model.Config{StateDir: dir, Drills: []model.Drill{{Name: "d", Fingerprint: "new", Backup: backup}}}, now)
+		must(t, err)
+		return s[0]
+	}
+	add(model.Pass, "old", "b", 5)
+	if s := look("b"); s.Compare == nil || s.LastPass != nil || !s.Changed || s.Seed != 0 {
+		t.Errorf("another recipe on the same backup: %+v", s)
+	}
+	if s := look("c"); s.Compare != nil {
+		t.Errorf("another backup: %+v", s)
+	}
+	add(model.Fail, "new", "b", 7)
+	add(model.Error, "new", "b", 0)
+	if s := look("b"); s.Seed != 7 {
+		t.Errorf("after a failure: %d", s.Seed)
+	}
+	add(model.Pass, "new", "b", 7)
+	if s := look("b"); s.Seed != 0 {
+		t.Errorf("after a pass: %d", s.Seed)
+	}
+}

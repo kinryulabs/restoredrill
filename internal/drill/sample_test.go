@@ -224,3 +224,29 @@ func TestSampleOfNothing(t *testing.T) {
 		t.Errorf("%d files held", n)
 	}
 }
+
+// One damaged file that was found must not vanish because the next drill picks others.
+func TestSampleFindsTheSameDamageAgain(t *testing.T) {
+	dir := library(t)
+	write(t, dir, "app/photos/7/7.jpg", "\x00\x02\xff scrambled")
+	d := sampleDrill(model.Check{Type: "file_types", Path: "app"})
+	src, err := source.New(model.SourceSpec{Type: "dir", Path: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := func(seed int64) model.Result {
+		return (&Runner{Source: src, WorkDir: t.TempDir(), Seed: seed}).Run(context.Background(), d)
+	}
+	for range 60 {
+		if res := run(0); res.Status == model.Fail {
+			for i := range 20 { // some more come in
+				write(t, dir, fmt.Sprintf("app/photos/new/%d.jpg", i), "\xff\xd8\xff\xe0")
+			}
+			if again := run(res.SampleSeed); again.Status != model.Fail {
+				t.Errorf("%+v", again)
+			}
+			return
+		}
+	}
+	t.Error("never found")
+}

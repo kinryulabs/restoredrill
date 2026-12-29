@@ -63,7 +63,7 @@ The backup is only read. To learn the database and version, dumps and SQLite dat
 
 With `sample: 20g`, a drill restores everything except the folders with the bulk of the files. From those it picks up to 1,000 files at random, 20 GB at most, and opens them. The others are looked up in the backup's own list: a file that is missing or has the wrong size is still found, however many there are.
 
-What a sample can miss is damage inside files that were not picked. If 1 file in 300 is damaged, a drill notices 96 times in 100, and every drill picks anew. Files larger than `sample` itself are never opened; the result counts them. The result says how many files were not opened. `restic check --read-data-subset` reads the rest of a repository bit by bit.
+What a sample can miss is damage inside files that were not picked. If 1 file in 300 is damaged, a drill notices 96 times in 100, and every drill picks anew. After a `FAIL`, the same files are looked at again until they pass. Files larger than `sample` itself are never opened; the result counts them. The result says how many files were not opened. `restic check --read-data-subset` reads the rest of a repository bit by bit.
 
 It works with restic and `dir`, and the recipes `files`, `nextcloud`, `nextcloud-mysql` and `immich`. Your own recipe can [allow it](recipes.md#sample).
 
