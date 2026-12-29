@@ -267,7 +267,7 @@ vars:
   min_entities: "50"
 ```
 
-Checks that the history is undamaged and recent; that the files in `.storage` with accounts, devices and integrations are there and whole; that Home Assistant starts with its own settings and not in recovery mode; that no automation, script or scene got lost; and that integrations added by hand, as with HACS, are in the backup.
+Checks that the history is undamaged and recent; that the files in `.storage` with accounts, devices and integrations are there and whole; that Home Assistant starts with its own settings and not in recovery mode; that no automation, script, scene or helper got lost, nor a blueprint that they use; that the pictures, cards and YAML files of dashboards are there, and the database of Zigbee devices (ZHA); and that integrations added by hand, as with HACS, are in the backup.
 
 - For the container image and the default SQLite history. Not for the `.tar` files that Home Assistant's own backup writes, and not for a history kept in MariaDB or PostgreSQL.
 - `.storage` starts with a dot. Backup jobs that copy `*` leave it out, and with it every account and device.
@@ -277,7 +277,9 @@ Checks that the history is undamaged and recent; that the files in `.storage` wi
 - A missing integration that is only set up in `configuration.yaml` is noticed if one of its entities still worked when the backup was made.
 - If it reports an integration that you deleted from `custom_components` long ago, remove its entry on the live server, or raise `max_missing`.
 - The live server's port, address and certificate, under `http`, are taken out of the throwaway copy, also in packages and included files.
-- Not checked: folders outside `/config`, such as `/media` and `/ssl`, and add-ons, which only exist in Home Assistant OS.
+- Folders outside `/config` that the settings name, as in `allowlist_external_dirs` and `media_dirs`, are made for the drill, and stay empty. If the settings include a file from outside `/config`, or an `!env_var` without a default, Home Assistant cannot start normally, and the drill ends in an error that names it. Give the variable a default: `!env_var NAME something`.
+- Pictures and cards count as lost if more than half of those that the dashboards name are missing from `www`, or from `image`.
+- Not checked: folders outside `/config`, such as `/media` and `/ssl`; themes; single files in `.storage` that only hold settings, such as one dashboard; and add-ons, which only exist in Home Assistant OS.
 
 ### mongodb
 

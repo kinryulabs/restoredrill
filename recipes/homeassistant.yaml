@@ -6,7 +6,7 @@ vars:
   min_users: {help: "fewest people with an account you would expect", default: "1"}
   min_entities: {help: "fewest entities (sensors, lights, automations and so on) you would expect", default: "1"}
   used_within: {help: "Home Assistant recorded something at most this long before the backup; empty to skip", default: "2d"}
-  max_missing: {help: "automations, scripts and scenes, and again added integrations, that may be missing", default: "0"}
+  max_missing: {help: "automations, scripts, scenes and helpers, and again files of dashboards and added integrations, that may be missing", default: "0"}
 services:
   # Readies the throwaway copy before Home Assistant starts, which replaces damaged
   # settings with empty ones. Needs no Home Assistant itself.
@@ -25,7 +25,7 @@ services:
             with open(store + name, encoding="utf-8") as f: return json.load(f)
         def save(name, data):
             with open(store + name, "w", encoding="utf-8") as f: json.dump(data, f)
-        found = {"damaged": [], "users": 0, "locked_out": 0, "token": "", "states": {}, "integrations": []}
+        found = {"damaged": [], "users": 0, "locked_out": 0, "token": "", "states": {}, "ids": {}, "integrations": []}
 
         core = ["auth", "core.config_entries", "core.device_registry", "core.entity_registry", "onboarding"]
         for name in core:
@@ -37,6 +37,15 @@ services:
             if name not in core and start not in (b"", b"{", b"[", b"\0"): continue # an add-on may keep other things here
             try: load(name)
             except ValueError: found["damaged"].append(f"{name} is damaged or cut off")
+        # Not every home has these, but where they are used they have to be there.
+        for name, field, users in (("area", "area_id", "device entity"), ("label", "labels", "device entity area"), ("floor", "floor_id", "area")):
+            if os.path.isfile(f"{store}core.{name}_registry"): continue
+            for user in users.split():
+                try: used = any(e.get(field) for part in load(f"core.{user}_registry")["data"].values() if isinstance(part, list) for e in part)
+                except (OSError, ValueError, KeyError, TypeError, AttributeError): continue
+                if used:
+                    found["damaged"].append(f"core.{name}_registry is missing")
+                    break
 
         # An access token for the owner, as if made on the profile page.
         try:
@@ -61,6 +70,8 @@ services:
             found["token"] = (text + b"." + part(hmac.digest(key.encode(), text, hashlib.sha256))).decode()
         except (OSError, ValueError, KeyError, IndexError, TypeError): pass
 
+        # Entities that need no device, and that people make themselves.
+        helpers = ("input_boolean", "input_button", "input_datetime", "input_number", "input_select", "input_text", "counter", "timer", "schedule", "zone", "person")
         # What the automations and the like were doing when they were last seen, and which
         # integrations had something to show. Those that are only set up in configuration.yaml
         # have no entry in core.config_entries.
@@ -74,8 +85,10 @@ services:
                     "ORDER BY s.last_updated_ts DESC LIMIT 1", (e["entity_id"],)).fetchone()
                 if not row or row[0] is None: continue
                 if row[0] != "unavailable": busy.add(e["platform"]) # what was removed long ago stays listed, as unavailable
-                if e["entity_id"].split(".")[0] in ("automation", "script", "scene") and e["platform"] in ("automation", "script", "homeassistant"):
+                kind = e["entity_id"].split(".")[0]
+                if kind in ("automation", "script") + helpers and e["platform"] == kind or kind == "scene" and e["platform"] == "homeassistant":
                     found["states"][e["entity_id"]] = row[0]
+                    found["ids"][f"{e['platform']} {e['unique_id']}"] = row[0]
             db.close()
         except (OSError, ValueError, KeyError, TypeError, sqlite3.Error): pass
         # "ignore" stands for a device that was found, and that nobody wanted to add.
@@ -129,7 +142,8 @@ services:
                         with open(file, "w", encoding="utf-8", newline="") as f: f.write(new)
                 except (OSError, ValueError): pass
         with open("/config/.undisaster.json", "w") as f: json.dump(found, f)
-        with open("/config/.undisaster.py", "w") as f: f.write(sys.argv[1])
+        for n, script in enumerate(sys.argv[1:]):
+            with open(f"/config/.undisaster{n or ''}.py", "w") as f: f.write(script)
         open("/tmp/ready", "w").close()
         while True: time.sleep(3600)
       # The second script asks the running Home Assistant. The checks below use it.
@@ -150,7 +164,12 @@ services:
             except OSError: pass
             time.sleep(2)
         else: stop(126, "Home Assistant did not finish starting in 10 minutes")
-        if about["recovery_mode"]: stop(1, "it started in recovery mode, because its settings could not be read")
+        try:
+            with open("/config/.undisaster-settings.json") as f: settings = json.load(f)
+        except OSError: stop(126, "the settings could not be looked at")
+        if about["recovery_mode"]:
+            if settings["outside"]: stop(126, "the settings need something that is not in /config:\n" + "\n".join(settings["outside"]))
+            stop(1, "it started in recovery mode, because its settings could not be read" + settings["lost"])
         want, most = sys.argv[1], int(sys.argv[2])
         if want == "runs": sys.exit(0)
         states = {s["entity_id"]: s for s in ask("states")}
@@ -160,6 +179,18 @@ services:
             # Those that were already gone on the live server do not count.
             lost = [e for e, was in found["states"].items() if was != "unavailable" and
                 (e not in states or states[e]["state"] == "unavailable" and states[e]["attributes"].get("restored"))]
+            # Without its blueprint, an automation is unavailable. So are those whose devices
+            # are out of reach, which is why this looks at the files.
+            from homeassistant.util.yaml import load_yaml
+            for kind, name, path in settings["blueprints"]:
+                file = f"blueprints/{kind}/{path}"
+                try:
+                    if "blueprint" in load_yaml("/config/" + file): continue
+                except Exception: pass
+                if found["ids"].get(f"{kind} {name}") != "unavailable" and file not in lost: lost.append(file)
+            if len(lost) > most: stop(1, "\n".join(lost))
+        elif want == "files":
+            lost = settings["files"]
             if len(lost) > most: stop(1, "\n".join(lost))
         elif want == "integrations":
             import importlib.util
@@ -167,12 +198,83 @@ services:
             lost = [d for d in found["integrations"] if not os.path.isfile(f"{own}/{d}/manifest.json")
                 and not os.path.isfile(f"/config/custom_components/{d}/manifest.json")]
             if len(lost) > most: stop(1, "\n".join(f"custom_components/{d}" for d in lost))
+      # The third runs right before Home Assistant. A folder outside /config that the settings
+      # name has to exist, or Home Assistant does not accept them.
+      - |
+        import json, os, re, sys
+        from pathlib import Path
+        from homeassistant.util.yaml import loader
+        from urllib.parse import unquote
+        outside, blueprints, lost = [], [], ""
+        files, pictures, gone = [], set(), []
+        inside = lambda path: (os.path.realpath(path) + "/").startswith("/config/")
+        def variable(_, node):
+            name, *default = node.value.split()
+            if name not in os.environ and not default: outside.append(f"the environment variable {name}")
+            return os.environ.get(name, " ".join(default))
+        def texts(part):
+            if isinstance(part, str): yield part
+            elif isinstance(part, (dict, list)):
+                for p in part.values() if isinstance(part, dict) else part: yield from texts(p)
+        def look(kind, name, part):
+            if isinstance(part, list):
+                for p in part: look(kind, p.get("id") if isinstance(p, dict) else None, p)
+            elif isinstance(part, dict):
+                use = part.get("use_blueprint")
+                if isinstance(use, dict) and use.get("path"): blueprints.append((kind, name, str(use["path"])))
+                elif kind == "script":
+                    for key, p in part.items():
+                        if isinstance(p, dict) and "use_blueprint" in p: look(kind, key, p)
+        try:
+            loader.add_constructor("!env_var", variable)
+            settings = loader.load_yaml("/config/configuration.yaml", loader.Secrets(Path("/config")))
+            core = settings.get("homeassistant") or {}
+            folders = []
+            for key in ("allowlist_external_dirs", "whitelist_external_dirs", "media_dirs"):
+                value = core.get(key) or []
+                folders += value.values() if isinstance(value, dict) else value if isinstance(value, list) else [value]
+            for folder in folders:
+                if not inside(folder): os.makedirs(os.path.realpath(folder), exist_ok=True)
+                elif not os.path.isdir(folder): lost = f": {folder} is missing"
+            for part in [settings, *(core.get("packages") or {}).values()]:
+                for key, value in (part or {}).items():
+                    kind = str(key).split(" ")[0] # "automation kitchen" is allowed too
+                    if kind in ("automation", "script", "template"): look(kind, None, value)
+            # Files without which a dashboard is empty, or the Zigbee devices have to be paired again.
+            boards = settings.get("lovelace") or {}
+            files = [b["filename"] for b in (boards.get("dashboards") or {}).values() if b.get("filename")]
+            if boards.get("mode") == "yaml": files.append("ui-lovelace.yaml")
+            with open("/config/.undisaster.json") as f:
+                if "zha" in json.load(f)["integrations"]: files.append((settings.get("zha") or {}).get("database_path") or "zigbee.db")
+            files = [f for f in files if inside("/config/" + f if f[0] != "/" else f) and not os.path.isfile(os.path.join("/config", f))]
+            # Pictures and cards that the dashboards, people and areas use.
+            named = list(texts(boards.get("resources")))
+            for name in os.listdir("/config/.storage"):
+                if name.startswith("lovelace") or name in ("person", "core.area_registry"):
+                    try:
+                        with open("/config/.storage/" + name, encoding="utf-8") as f: named += texts(json.load(f))
+                    except (OSError, ValueError): pass # another check tells
+            for text in named:
+                at = re.match(r"/(local|hacsfiles|api/image/serve)/([^?#{\[]+)", text)
+                if at: pictures.add({"local": "www/", "hacsfiles": "www/community/"}.get(at[1], "image/") + unquote(at[2] if at[1][0] != "a" else at[2].split("/")[0]))
+            for folder in ("www/community/", "www/", "image/"):
+                here = {p for p in pictures if p.startswith(folder)}
+                pictures -= here
+                missing = sorted(p for p in here if not os.path.exists("/config/" + p) and not os.path.exists(f"/config/{p}.gz"))
+                if len(missing) * 2 > len(here): gone += missing # a few may have been deleted long ago
+        except Exception as e: # Home Assistant will stumble over it too
+            file = re.search(r"Unable to read file (.+?)\.?$", str(e))
+            outside = [file[1]] if file and not inside(file[1]) else []
+            if file: lost = f": {file[1]} is missing"
+        with open("/config/.undisaster-settings.json", "w") as f: json.dump({"outside": outside, "lost": lost, "blueprints": blueprints, "files": files + gone}, f)
     ready:
       exec: [test, -f, /tmp/ready]
   - name: homeassistant
     image: "docker.io/homeassistant/home-assistant:${version}"
     mounts:
       - {from: "${config}", to: /config}
+    env:
+      S6_STAGE2_HOOK: python3 -I /config/.undisaster1.py # the image runs this first
     ready:
       # Any answer will do. The checks below judge it, and say what is wrong.
       exec: [curl, --silent, --output, /dev/null, "http://127.0.0.1:8123/"]
@@ -233,10 +335,15 @@ checks:
     show: true
     command: [python3, -I, /config/.undisaster.py, entities, "${min_entities}"]
   - type: exec
-    name: No automation, script or scene got lost
+    name: No automation, script, scene or helper got lost
     service: homeassistant
     show: true
     command: [python3, -I, /config/.undisaster.py, automations, "${max_missing}"]
+  - type: exec
+    name: The files that dashboards and Zigbee devices need are there
+    service: homeassistant
+    show: true
+    command: [python3, -I, /config/.undisaster.py, files, "${max_missing}"]
   - type: exec
     name: Integrations that were added by hand are in the backup
     service: homeassistant

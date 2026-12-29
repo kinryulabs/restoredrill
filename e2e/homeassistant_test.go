@@ -23,12 +23,16 @@ func TestHomeAssistantOlder(t *testing.T) {
 func testHomeAssistant(t *testing.T, live release) {
 	l := newLab(t)
 	l.release = live
+	l.asRoot("mkdir -p ../nas/films")
 	l.asRoot(`mkdir -p homeassistant/custom_components/teapot homeassistant/custom_components/kettle homeassistant/themes; cd homeassistant
 		cat > configuration.yaml <<'END'
 default_config:
 homeassistant:
   packages:
     http: !include packages/web.yaml
+  allowlist_external_dirs: [/mnt/nas, /config/themes]
+  media_dirs: {films: /mnt/nas/films}
+  latitude: !env_var LIVE_LATITUDE 52.1
 automation: !include automations.yaml
 script: !include scripts.yaml
 http:
@@ -67,6 +71,18 @@ END
   alias: Evening
   triggers: [{trigger: time, at: "22:00:00"}]
   actions: [{action: input_boolean.turn_off, target: {entity_id: input_boolean.guests}}]
+- id: "1004"
+  alias: Noon
+  use_blueprint: {path: someone/noon.yaml, input: {switch: input_boolean.guests}}
+END
+		mkdir -p blueprints/automation/someone
+		cat > blueprints/automation/someone/noon.yaml <<'END'
+blueprint:
+  name: At noon
+  domain: automation
+  input: {switch: {name: Switch}}
+triggers: [{trigger: time, at: "12:00:00"}]
+actions: [{action: input_boolean.turn_on, target: {entity_id: !input switch}}]
 END
 		: > custom_components/kettle/__init__.py
 		echo '{"domain": "kettle", "name": "Kettle", "version": "1.0.0", "documentation": "https://example.com", "codeowners": [], "requirements": [], "iot_class": "calculated"}' > custom_components/kettle/manifest.json
@@ -104,7 +120,7 @@ END`)
 	}
 	serve := func(name string) {
 		l.Helper()
-		app = l.start(name, "--publish=127.0.0.1::8123", "--volume="+l.live+"/homeassistant:/config",
+		app = l.start(name, "--publish=127.0.0.1::8123", "--volume="+l.live+"/homeassistant:/config", "--volume="+l.dir+"/nas:/mnt/nas",
 			"docker.io/homeassistant/home-assistant:"+l.version("homeassistant", "version"))
 		address = l.address(app, "8123")
 	}
@@ -162,6 +178,18 @@ END`)
 	time.Sleep(10 * time.Second)
 	l.backup("live")
 	l.stop(app)
+	// What the dashboards use.
+	l.asRoot(`cd homeassistant; mkdir -p www/community/clock image/0123456789abcdef0123456789abcdef
+		echo x | tee "www/ground floor.png" www/community/clock/clock.js > image/0123456789abcdef0123456789abcdef/original
+		cat > .storage/lovelace.house <<'END'
+{"version": 1, "minor_version": 1, "key": "lovelace.house", "data": {"config": {"views": [{"cards": [
+  {"type": "picture", "image": "/local/ground%20floor.png?v=2"}, {"type": "picture", "image": "/local/deleted-long-ago.png"},
+  {"type": "picture", "image": "/api/image/serve/0123456789abcdef0123456789abcdef/512x512"}]}]}}}
+END
+		echo '{"version": 1, "minor_version": 1, "key": "lovelace_resources", "data": {"items": [{"id": "1", "type": "module", "url": "/hacsfiles/clock/clock.js?hacstag=1"}]}}' > .storage/lovelace_resources
+		sed -i '0,/"area_id": *null/s//"area_id": "kitchen"/' .storage/core.entity_registry; grep -q '"area_id": *"kitchen"' .storage/core.entity_registry
+		printf 'lovelace:\n  dashboards:\n    kitchen-wall: {mode: yaml, title: Kitchen, filename: dashboards/kitchen.yaml}\n' >> configuration.yaml
+		mkdir dashboards; echo 'views: []' > dashboards/kitchen.yaml`)
 	age := "newest"
 	if l.vars != nil {
 		age = "older"
@@ -197,6 +225,8 @@ END`)
 	}
 	half := func(file string) string { return fmt.Sprintf(`truncate -s $(($(wc -c < %[1]s) / 2)) %[1]s`, file) }
 	broken("areas-emptied", ": > .storage/core.area_registry")
+	broken("areas-lost", "rm .storage/core.area_registry")
+	broken("folder-of-settings-lost", "rm -r themes")
 	broken("yaml-integration-lost", "rm -r custom_components/kettle")
 	broken("entities-lost", "rm .storage/core.entity_registry")
 	broken("entities-cut-off", half(".storage/core.entity_registry"))
@@ -204,6 +234,12 @@ END`)
 	broken("accounts-emptied", `sed -i 's/"system_generated": false/"system_generated": true/' .storage/auth`)
 	broken("one-automation-lost", `sed -i '/1002/,$d' automations.yaml`)
 	broken("automations-emptied", ": > automations.yaml")
+	broken("blueprint-lost", "rm -r blueprints/automation/someone")
+	broken("variable-unknown", "sed -i 's/ 52.1$//' configuration.yaml; grep -q 'LATITUDE$' configuration.yaml")
+	broken("helper-lost", `sed -i '/^input_boolean:/,/secret guests/d' configuration.yaml`)
+	broken("pictures-lost", "rm -r image")
+	broken("cards-lost", "rm -r www")
+	broken("yaml-dashboard-lost", "rm -r dashboards")
 	broken("scripts-emptied", ": > scripts.yaml")
 	broken("automations-lost", "rm automations.yaml")
 	broken("settings-emptied", ": > configuration.yaml")
@@ -216,8 +252,8 @@ END`)
 		l.Helper()
 		l.drill(drill{name: name, recipe: "homeassistant", want: want, says: says, vars: map[string]string{"config": "homeassistant", "min_entities": "5"}})
 	}
-	run("healthy", model.Pass, "No automation, script or scene got lost")
-	run("live", model.Pass, "No automation, script or scene got lost")
+	run("healthy", model.Pass, "No automation, script, scene or helper got lost")
+	run("live", model.Pass, "No automation, script, scene or helper got lost")
 	run("stale", model.Fail, "running shortly before", "60 days")
 	run("log-left-out", model.Fail, "The history is undamaged")
 	run("hidden-folder-left-out", model.Fail, "are there and whole", "auth is missing")
@@ -226,6 +262,8 @@ END`)
 	run("added-integrations-left-out", model.Fail, "added by hand", "custom_components/teapot")
 	run("yaml-integration-lost", model.Fail, "added by hand", "custom_components/kettle")
 	run("areas-emptied", model.Fail, "are there and whole", "core.area_registry is damaged")
+	run("areas-lost", model.Fail, "are there and whole", "core.area_registry is missing")
+	run("folder-of-settings-lost", model.Fail, "recovery mode", "/config/themes is missing")
 	run("passwords-left-out", model.Fail, "with their passwords", "1 accounts lack")
 	run("entities-lost", model.Fail, "are there and whole", "core.entity_registry is missing")
 	run("entities-cut-off", model.Fail, "are there and whole", "core.entity_registry is damaged")
@@ -233,8 +271,14 @@ END`)
 	run("accounts-emptied", model.Fail, "accounts are there", "0 accounts")
 	run("one-automation-lost", model.Fail, "got lost", "automation.evening")
 	run("automations-emptied", model.Fail, "got lost", "automation.morning", "automation.evening")
+	run("blueprint-lost", model.Fail, "got lost", "blueprints/automation/someone/noon.yaml")
+	run("variable-unknown", model.Error, "recovery mode", "the environment variable LIVE_LATITUDE")
+	run("helper-lost", model.Fail, "got lost", "input_boolean.guests")
+	run("pictures-lost", model.Fail, "The files that dashboards", "image/0123456789abcdef0123456789abcdef")
+	run("cards-lost", model.Fail, "The files that dashboards", "www/community/clock/clock.js", "www/ground floor.png")
+	run("yaml-dashboard-lost", model.Fail, "The files that dashboards", "dashboards/kitchen.yaml")
 	run("scripts-emptied", model.Fail, "got lost", "script.good_night")
-	run("automations-lost", model.Fail, "recovery mode")
+	run("automations-lost", model.Fail, "recovery mode", "automations.yaml is missing")
 	run("settings-emptied", model.Fail, "configuration.yaml")
 	run("settings-cut-off", model.Fail, "got lost")
 	run("history-overwritten", model.Fail, "database is damaged")
