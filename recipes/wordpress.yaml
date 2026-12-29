@@ -373,6 +373,7 @@ checks:
           $head = (string) file_get_contents($file, false, null, 0, 300);
           $tail = (string) file_get_contents($file, false, null, max(0, $size - 70000));
           $starts = function ($with) use ($head) { return strncmp($head, $with, strlen($with)) === 0; };
+          if ($size == 0 && preg_match('/\.(gif|svg|avif|heic|mp[34]|m4[av]|mov|wav|ogg|webm|doc|xls|ppt|csv)$/i', $file)) return true;
           if ($starts("\x89PNG")) return strpos($tail, "IEND") === false;
           if ($starts("%PDF-")) return strpos($tail, "%%EOF") === false;
           if ($starts("PK\x03\x04")) return strpos($tail, "PK\x05\x06") === false;

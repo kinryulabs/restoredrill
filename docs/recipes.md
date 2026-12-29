@@ -121,7 +121,7 @@ Checks that the database is undamaged, has users and was in use shortly before t
 - `git fsck` reads every object. With many large repositories, raise `timeout` in the drill.
 - Commits that `git fsck` finds oddly written are accepted, as old projects have them.
 - Paths, key files, S3, Redis and search servers that `app.ini` names do not matter: the drill leaves those settings out of its copy. But repositories, attachments, LFS files, packages and avatars must be in the data folder, in the places the image gives them. If you keep some elsewhere, the drill fails.
-- Not checked: whether a wiki that is gone was ever there, whether the database lacks a branch or tag that a repository has, the logs and artifacts of Actions, and the keys that Forgejo makes anew if they are gone. Without the `ssh` folder, everyone who uses SSH gets a warning about a changed host key.
+- Not checked: whether a wiki that is gone was ever there, whether the database lacks a branch or tag that a repository has, the logs and artifacts of Actions, the `hooks` in the repositories, and the keys that Forgejo makes anew if they are gone. Without the `ssh` folder, everyone who uses SSH gets a warning about a changed host key.
 
 ### forgejo-postgres, forgejo-mysql
 
@@ -228,7 +228,7 @@ vars:
   table_prefix: wp_
 ```
 
-Checks that the dump loads, is recent and holds accounts, an administrator and published pages; that every upload is on disk, with the other sizes of each image, and not cut off; that no table of WordPress itself is missing; that the dump and the uploads belong together; that the theme and all active plugins are in the backup; and that the front page and the newest page open.
+Checks that the dump loads, is recent and holds accounts, an administrator and published pages; that every upload is on disk, with the other sizes of each image, and not empty or, for JPEG, PNG, WebP, PDF, zip and new office files, cut off; that no table of WordPress itself is missing; that the dump and the uploads belong together; that the theme and all active plugins are in the backup; and that the front page and the newest page open.
 
 - `html` can be the whole folder, or only `wp-config.php`, `.htaccess` and `wp-content`. Program files that are missing come from the image.
 - `wp-config.php` is not edited. The drill defines its own database in a file that PHP runs first. It also deletes `object-cache.php` and `advanced-cache.php` from the throwaway copy: they need a cache server, or answer with saved pages.
@@ -241,7 +241,7 @@ Checks that the dump loads, is recent and holds accounts, an administrator and p
 - If it reports a plugin whose files somebody deleted by hand on the live server, open the *Plugins* page there, which drops it from the list, or raise `max_plugins_missing`.
 - If the drill reports files that are also missing or broken on the live server, raise `max_missing` or `max_cut_off`.
 - Plugins that shrink images do not tell WordPress the new size. So a cut-off image or PDF is recognised by its missing end, and only other files by their size.
-- Not checked: must-use plugins (`mu-plugins`), of which the database has no list; plugins and themes that are not active; translations in `languages`, which WordPress can fetch again; files in the uploads folder that the media library does not list; the tables and files of single plugins, the other sites of a multisite network, and a `wp-content` moved with `WP_CONTENT_DIR`. If the option `upload_path`, as on some old sites, or the constant `UPLOADS` names another folder for uploads, set `uploads`. If uploads are kept elsewhere, such as in S3, the check fails.
+- Not checked: must-use plugins (`mu-plugins`), of which the database has no list; plugins and themes that are not active; translations in `languages`, which WordPress can fetch again; files in the uploads folder that the media library does not list; the tables and files of single plugins, single files of the theme, the other sites of a multisite network, and a `wp-content` moved with `WP_CONTENT_DIR`. If the option `upload_path`, as on some old sites, or the constant `UPLOADS` names another folder for uploads, set `uploads`. If uploads are kept elsewhere, such as in S3, the check fails.
 
 ### jellyfin
 
@@ -281,7 +281,7 @@ Checks that the history is undamaged and recent; that the files in `.storage` wi
 - Stopping Home Assistant during the backup is safest. If you copy the folder while it runs, include `home-assistant_v2.db-wal`: the newest history is in there. Without it, the drill only fails if more than `used_within` is lost.
 - The restored copy cannot reach your devices, so they show up as unavailable. That is expected and not a failure.
 - An automation counts as lost if it last worked according to the history, and is gone after the restore. If your history leaves out automations, this is not noticed.
-- A missing integration that is only set up in `configuration.yaml` is noticed if one of its entities still worked when the backup was made.
+- A missing integration that is only set up in `configuration.yaml` is noticed if one of its entities still worked when the backup was made. Whether single files of an integration are missing is not checked.
 - If it reports an integration that you deleted from `custom_components` long ago, remove its entry on the live server, or raise `max_missing`.
 - The live server's port, address and certificate, under `http`, are taken out of the throwaway copy, also in packages and included files.
 - Folders outside `/config` that the settings name, as in `allowlist_external_dirs` and `media_dirs`, are made for the drill, and stay empty. If the settings include a file from outside `/config`, or an `!env_var` without a default, Home Assistant cannot start normally, and the drill ends in an error that names it. Give the variable a default: `!env_var NAME something`.
@@ -324,7 +324,7 @@ Checks that the dump is complete, recent and loads without errors, that the data
 - `--format=custom` is the better choice: a piece that went missing from the middle is always noticed. In plain SQL that is certain only for compressed files.
 - Plain SQL from `pg_dump` or `pg_dumpall` and `pg_dump --format=custom` work; plain SQL may be compressed with gzip, bzip2, zstd or xz. The directory and tar formats do not work: `pg_restore` can load half of a cut-off tar file without complaint.
 - For a `pg_dumpall` or `pg_dump --create` dump, set `database` to the name of the database inside it.
-- For extensions such as PostGIS, pgvector or TimescaleDB, set `image` to one that has them. Those that the server must load at its start, such as pg_cron, need an image that does so without extra options; else the drill is an `ERROR`.
+- For extensions such as PostGIS, pgvector or TimescaleDB, set `image` to one that has them. For TimescaleDB, the image must have the version of the extension that the database uses. Those that the server must load at its start, such as pg_cron, need an image that does so without extra options; else the drill is an `ERROR`.
 - Missing roles do not matter: ownership, grants and row security policies are not part of the claim.
 - Use an image at least as new as the `pg_dump` that wrote the dump, down to the last number. Newer dumps can hold commands that an older `psql` does not know.
 

@@ -42,6 +42,8 @@ http:
   login_attempts_threshold: 5
 sensor:
   - platform: kettle
+  - platform: urn
+  - platform: samovar # was removed long ago
 input_boolean:
   guests:
     name: !secret guests
@@ -108,6 +110,20 @@ class Kettle(SensorEntity):
 
 def setup_platform(hass, config, add_entities, discovery_info=None):
     add_entities([Kettle()])
+END
+		# As older ones do it, without a unique ID, so that Home Assistant does not list it.
+		mkdir custom_components/urn
+		: > custom_components/urn/__init__.py
+		echo '{"domain": "urn", "name": "Urn", "version": "1.0.0", "documentation": "https://example.com", "codeowners": [], "requirements": [], "iot_class": "calculated"}' > custom_components/urn/manifest.json
+		cat > custom_components/urn/sensor.py <<'END'
+from homeassistant.components.sensor import SensorEntity
+
+class Urn(SensorEntity):
+    _attr_name = "Urn"
+    _attr_native_value = 95
+
+def setup_platform(hass, config, add_entities, discovery_info=None):
+    add_entities([Urn()])
 END
 		cat > custom_components/teapot/manifest.json <<'END'
 {"domain": "teapot", "name": "Teapot", "version": "1.0.0", "documentation": "https://example.com", "codeowners": [], "requirements": [], "config_flow": true, "iot_class": "calculated"}
@@ -240,6 +256,8 @@ END
 	broken("areas-lost", "rm .storage/core.area_registry")
 	broken("folder-of-settings-lost", "rm -r themes")
 	broken("yaml-integration-lost", "rm -r custom_components/kettle")
+	broken("integration-without-id-lost", "rm -r custom_components/urn")
+	broken("integration-without-its-program", "rm custom_components/kettle/*.py")
 	broken("entities-lost", "rm .storage/core.entity_registry")
 	broken("entities-cut-off", half(".storage/core.entity_registry"))
 	broken("accounts-cut-off", half(".storage/auth"))
@@ -273,6 +291,8 @@ END
 	run("secrets-left-out", model.Fail, "recovery mode")
 	run("added-integrations-left-out", model.Fail, "added by hand", "custom_components/teapot")
 	run("yaml-integration-lost", model.Fail, "added by hand", "custom_components/kettle")
+	run("integration-without-id-lost", model.Fail, "added by hand", "custom_components/urn")
+	run("integration-without-its-program", model.Fail, "added by hand", "custom_components/kettle")
 	run("areas-emptied", model.Fail, "are there and whole", "core.area_registry is damaged")
 	run("areas-lost", model.Fail, "are there and whole", "core.area_registry is missing")
 	run("folder-of-settings-lost", model.Fail, "recovery mode", "/config/themes is missing")

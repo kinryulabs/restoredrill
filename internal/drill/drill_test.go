@@ -488,6 +488,11 @@ func TestCleanDump(t *testing.T) {
 	if err := judgeLoad("psql:/tmp/x:5: ERROR:  large object 16611 does not exist\n\nexit=0\n", "", drops); err != nil {
 		t.Errorf("large object: %v", err)
 	}
+	for _, says := range []string{"cannot drop a template database", "cannot drop extension postgis because other objects depend on it"} {
+		if err := judgeLoad("psql:/tmp/x:2: ERROR:  "+says+"\n\nexit=0\n", "", drops); err != nil {
+			t.Errorf("%s: %v", says, err)
+		}
+	}
 	if got := statusOf(t, judgeLoad(fmt.Sprintf(at+at+"\nexit=0\n", 2, 4), "", drops)); got != model.Fail {
 		t.Errorf("insert: %s", got)
 	}
@@ -503,6 +508,7 @@ func TestJudgeLoad(t *testing.T) {
 		{name: "library not loaded at the start", out: "server=18.1\nERROR:  unrecognized configuration parameter \"cron.database_name\"\nERROR:  extension \"pg_cron\" does not exist\n\nexit=0\n", want: model.Error, version: "18"},
 		{name: "library not loaded, and its comment", out: "server=18.1\nERROR:  pgaudit must be loaded via shared_preload_libraries\nERROR:  extension \"pgaudit\" does not exist\n\nexit=0\n", want: model.Error, version: "18"},
 		{name: "schema of the image", out: "server=18.1\nERROR:  schema \"tiger\" already exists\n\nexit=0\n", want: model.Pass, version: "18"},
+		{name: "another TimescaleDB", out: "server=17.1\npsql:/x:9: ERROR:  column \"schema_name\" of relation \"chunk\" does not exist\n\nexit=0\n", want: model.Error, version: "17"},
 		{name: "older MySQL, a new rule", out: "server=8.4.7\nERROR 6125 (HY000) at line 40: Failed to add the foreign key constraint\n\nexit=1\n", want: model.Error, version: "MySQL 8.0"},
 		{name: "older MySQL, no SQL", out: "server=8.4.7\nERROR 1064 (42000) at line 40: You have an error in your SQL syntax\n\nexit=1\n", want: model.Fail, version: "MySQL 8.0"},
 		{name: "same MySQL", out: "server=8.4.7\nERROR 6125 (HY000) at line 40: Failed to add the foreign key constraint\n\nexit=1\n", want: model.Fail, version: "MySQL 8.4"},

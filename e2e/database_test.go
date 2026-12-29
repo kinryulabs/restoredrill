@@ -152,12 +152,13 @@ func testMySQL(t *testing.T, image string) {
 		CREATE TABLE orders (id int AUTO_INCREMENT PRIMARY KEY, note varchar(64) NOT NULL, created_at timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP);
 		CREATE TABLE digits (d int); INSERT INTO digits VALUES (0), (1), (2), (3), (4), (5), (6), (7), (8), (9);`))
 	dump("no-rows.sql", "shop")
+	l.must(try("USE shop; SET GLOBAL event_scheduler = OFF; CREATE EVENT tidy ON SCHEDULE EVERY 1 SECOND DO DELETE FROM orders LIMIT 100"))
 	l.must(try(`USE shop; INSERT INTO orders (note) SELECT md5(rand()) FROM digits a, digits b, digits c, digits d, digits e WHERE e.d < 2;`))
-	dump("good.sql", "--routines --triggers shop")
+	dump("good.sql", "--routines --triggers --events shop")
 	dump("creates-shop.sql", "--databases shop")
 	// MySQL 8 protects an account that has defined something.
 	l.must(try("USE shop; CREATE DEFINER=root@localhost TRIGGER stamp BEFORE INSERT ON orders FOR EACH ROW SET NEW.note = trim(NEW.note)"))
-	dump("all.sql", "--all-databases")
+	dump("all.sql", "--all-databases --events")
 	dump("all-with-users.sql", "--all-databases --flush-privileges")
 	l.must(try("CREATE USER keeper IDENTIFIED BY '" + fakePassword + "'; GRANT ALL PRIVILEGES ON *.* TO keeper WITH GRANT OPTION; ALTER USER root@localhost ACCOUNT LOCK; ALTER USER root@'%' ACCOUNT LOCK"))
 	dump("root-locked.sql", `--user=keeper --all-databases; $c --user=keeper -e "ALTER USER root@localhost ACCOUNT UNLOCK; ALTER USER root@'%' ACCOUNT UNLOCK"`)
@@ -198,7 +199,8 @@ func TestPostgresExtensions(t *testing.T) {
 			})
 			l.sh(tc.tables, "podman", "exec", "--interactive", db, "psql", "--quiet", "--username=postgres", "--dbname=shop")
 			l.sh("", "mkdir", "dumps")
-			for file, command := range map[string]string{"plain": "pg_dump -U postgres shop", "custom": "pg_dump -U postgres -Fc shop", "all": "pg_dumpall -U postgres"} {
+			for file, command := range map[string]string{"plain": "pg_dump -U postgres shop", "custom": "pg_dump -U postgres -Fc shop", "all": "pg_dumpall -U postgres",
+				"clean": "pg_dump -U postgres --clean --if-exists shop", "all-clean": "pg_dumpall -U postgres --clean --if-exists"} {
 				l.sh("", "sh", "-ec", `podman exec "$1" sh -ec "$2" > "$3"`, "sh", db, command, "dumps/"+file)
 			}
 			l.asRoot(`cd dumps; t=$(printf '\t'); grep -v "^4999$t\|${t}4999\$" plain > row-lost; head -n $(($(wc -l < plain) / 2)) plain > cut`)
@@ -210,6 +212,8 @@ func TestPostgresExtensions(t *testing.T) {
 			run("healthy", "plain", model.Pass, "returned 5,000")
 			run("healthy-custom", "custom", model.Pass, "returned 5,000")
 			run("healthy-pg_dumpall", "all", model.Pass, "returned 5,000")
+			run("healthy-clean", "clean", model.Pass, "returned 5,000")
+			run("healthy-pg_dumpall-clean", "all-clean", model.Pass, "returned 5,000")
 			run("one-row-lost", "row-lost", model.Fail, "returned 4,999")
 			run("cut-off", "cut", model.Fail, "stops before its end")
 		})
