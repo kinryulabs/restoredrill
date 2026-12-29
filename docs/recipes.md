@@ -223,11 +223,11 @@ vars:
   table_prefix: wp_
 ```
 
-Checks that the dump loads, is recent and holds accounts, an administrator and published pages; that every upload is on disk, with the other sizes of each image, and not cut off; that the dump and the uploads belong together; that the theme and all active plugins are in the backup; and that the front page and the newest page open.
+Checks that the dump loads, is recent and holds accounts, an administrator and published pages; that every upload is on disk, with the other sizes of each image, and not cut off; that no table of WordPress itself is missing; that the dump and the uploads belong together; that the theme and all active plugins are in the backup; and that the front page and the newest page open.
 
 - `html` can be the whole folder, or only `wp-config.php`, `.htaccess` and `wp-content`. Program files that are missing come from the image.
 - `wp-config.php` is not edited. The drill defines its own database in a file that PHP runs first. It also deletes `object-cache.php` and `advanced-cache.php` from the throwaway copy: they need a cache server, or answer with saved pages.
-- The site is asked for under its own address, with `https` if that has it. A password in `.htaccess` is lifted. It is an error, and not a failure, if the site needs an Apache module or a PHP extension that the image does not have, or more than 512 MB of memory, or if it answers that it is under construction.
+- The site is asked for under its own address, with `https` if that has it. A password in `.htaccess` is lifted. It is an error, and not a failure, if the site needs an Apache module or a PHP extension that the image does not have, more than 512 MB of memory or a file from outside `html`, or if it answers that it is under construction.
 - A site served by nginx has no `.htaccess`, so the drill uses WordPress's own when there is none, and does not report a lost one.
 - If the newest page only leads to another site, that counts as an answer.
 - The two examples of a new site, "Hello world!" and "Sample Page", only count as pages once somebody has edited them.
@@ -236,7 +236,7 @@ Checks that the dump loads, is recent and holds accounts, an administrator and p
 - If it reports a plugin whose files somebody deleted by hand on the live server, open the *Plugins* page there, which drops it from the list, or raise `max_plugins_missing`.
 - If the drill reports files that are also missing or broken on the live server, raise `max_missing` or `max_cut_off`.
 - Plugins that shrink images do not tell WordPress the new size. So a cut-off image or PDF is recognised by its missing end, and only other files by their size.
-- Not checked: must-use plugins (`mu-plugins`), of which the database has no list; the tables and files of single plugins, the other sites of a multisite network, and a `wp-content` moved with `WP_CONTENT_DIR`. If the option `upload_path`, as on some old sites, or the constant `UPLOADS` names another folder for uploads, set `uploads`. If uploads are kept elsewhere, such as in S3, the check fails.
+- Not checked: must-use plugins (`mu-plugins`), of which the database has no list; plugins and themes that are not active; translations in `languages`, which WordPress can fetch again; files in the uploads folder that the media library does not list; the tables and files of single plugins, the other sites of a multisite network, and a `wp-content` moved with `WP_CONTENT_DIR`. If the option `upload_path`, as on some old sites, or the constant `UPLOADS` names another folder for uploads, set `uploads`. If uploads are kept elsewhere, such as in S3, the check fails.
 
 ### jellyfin
 
