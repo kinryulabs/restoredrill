@@ -4,6 +4,7 @@ package e2e
 
 import (
 	"maps"
+	"strings"
 	"testing"
 
 	"github.com/kinryulabs/undisaster/internal/model"
@@ -29,7 +30,13 @@ func TestMongoDB(t *testing.T) {
 	dump("no-orders.archive", "--db=shop")
 	eval(`db.orders.createIndex({n: 1}); db.orders.insertMany([...Array(20000).keys()].map(n => ({n, note: "order " + n})))`)
 	eval(`db.runCommand({collMod: "orders", validator: {$jsonSchema: {required: ["price"]}}})`) // which none has
+	// These have expired since; the dump still holds them.
+	eval(`db.sessions.insertMany([...Array(100).keys()].map(n => ({at: new Date(Date.now() - 3600000)})))`)
+	eval(`db.sessions.createIndex({at: 1}, {expireAfterSeconds: 3000})`)
 	dump("good.archive", "--db=shop")
+	if out := l.sh("", "podman", "exec", db, "mongosh", "--quiet", "shop", "--eval", "db.sessions.countDocuments()"); strings.TrimSpace(out) != "100" {
+		t.Skipf("the live server was faster: %s sessions left", out)
+	}
 	dump("good.archive.gz", "--gzip")
 	l.stop(db)
 	l.asRoot(`cd dumps

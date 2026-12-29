@@ -131,14 +131,17 @@ END
 		install_network();
 		populate_network(1, "blog.example.com", "boss@example.com", "Net", "/", false);
 		$wpdb->query("DELETE FROM blog_sitemeta WHERE meta_key = 'active_sitewide_plugins'");
-		ok($wpdb->insert("blog_sitemeta", ["site_id" => 1, "meta_key" => "active_sitewide_plugins", "meta_value" => serialize(["bell/bell.php" => time()])]));`)
+		ok($wpdb->insert("blog_sitemeta", ["site_id" => 1, "meta_key" => "active_sitewide_plugins", "meta_value" => serialize(["bell/bell.php" => time()])]));
+		ok($wpdb->insert("blog_sitemeta", ["site_id" => 1, "meta_key" => "_site_transient_update_core", "meta_value" => serialize((object) ["last_checked" => time() + 60])]));`)
 	dump("dumps/network.sql", "livedb")
 	sql("UPDATE blog_usermeta SET meta_key = 'kept' WHERE meta_key = 'blog_capabilities'")
 	dump("dumps/super-admin.sql", "livedb")
+	sql("UPDATE blog_usermeta SET meta_key = 'blog_capabilities' WHERE meta_key = 'kept'")
+	sql("UPDATE blog_sitemeta SET meta_value = replace(meta_value, 'last_checked\";i:1', 'last_checked\";i:') WHERE meta_key = '_site_transient_update_core'")
+	dump("dumps/once-network.sql", "livedb")
 	sql("RENAME TABLE blog_blogs TO kept")
 	dump("dumps/no-list-of-sites.sql", "livedb")
 	sql("RENAME TABLE kept TO blog_blogs")
-	sql("UPDATE blog_usermeta SET meta_key = 'blog_capabilities' WHERE meta_key = 'kept'")
 	sql(`CREATE TABLE keep AS SELECT * FROM blog_posts; UPDATE blog_posts SET post_status = 'draft'`)
 	dump("dumps/no-posts.sql", "livedb")
 	sql("DROP TABLE blog_posts; RENAME TABLE keep TO blog_posts; " + longAgo + oldPlan + `
@@ -243,6 +246,7 @@ END`)
 	run("network-without-its-sites", "healthy", model.Fail, "no-list-of-sites.sql", "all tables of WordPress", "blog_blogs is missing")
 	run("network-super-admin", "network", model.Pass, "super-admin.sql", "administer the site")
 	run("network-in-environment-plugin-lost", "network-in-environment-plugin-lost", model.Fail, "network.sql", "all active plugins", "bell/bell.php is missing")
+	run("once-network-in-environment", "network-in-environment-plugin-lost", model.Pass, "once-network.sql", "all active plugins")
 	run("network-plugin-lost", "network-plugin-lost", model.Fail, "network.sql", "all active plugins", "bell/bell.php is missing")
 	run("cache-server", "healthy", model.Pass, "cache-server.sql", "site was in use")
 	run("cache-server-stale", "healthy", model.Fail, "cache-server-stale.sql", "site was in use", "60 days")

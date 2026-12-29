@@ -340,13 +340,15 @@ func TestPostgresDataChecksums(t *testing.T) {
 	const image = "docker.io/library/postgres:18.7"
 	db := l.cluster("data", image)
 	db.fill()
-	db.exec("localedef -i de_DE -f UTF-8 de_DE.UTF-8; mkdir /ts; chown postgres /ts")
+	db.exec("localedef -i de_DE -f UTF-8 de_DE.UTF-8; localedef -i de_DE -f ISO-8859-1 de_DE.ISO-8859-1; mkdir /ts; chown postgres /ts")
 	l.sh("", "podman", "restart", "--time=60", db.name)
 	l.wait("postgres starts again", func() error {
 		_, err := l.try("", "podman", "exec", db.name, "pg_isready", "--host=127.0.0.1")
 		return err
 	})
 	db.sql("boss", "CREATE DATABASE german LOCALE 'de_DE.UTF-8' TEMPLATE template0")
+	db.sql("boss", "CREATE DATABASE old LOCALE 'de_DE.ISO-8859-1' ENCODING 'LATIN1' TEMPLATE template0")
+	db.sql("old", "CREATE TABLE names AS SELECT chr(65 + i % 26) || chr(228 + i % 25) || i AS name FROM generate_series(1, 5000) i; CREATE INDEX ON names (name)")
 	db.sql("boss", "CREATE TABLESPACE other LOCATION '/ts'")
 	db.sql("shop", "CREATE TABLE elsewhere TABLESPACE other AS SELECT 1 AS id")
 	orders := db.file("'orders'")

@@ -95,7 +95,7 @@ Checks that the dump loads with its extensions, is recent and holds accounts; th
 - Immich writes a dump into `backups` every night by itself, and the example uses those. One made with `pg_dump` or `pg_dumpall` works too. If your `DB_DATABASE_NAME` is not `immich`, set `database` for one made with `pg_dumpall`. Before version 2.5, Immich made its own that way.
 - For Immich 1.136 or newer. If the drill says that Immich did not start, look at `postgres` first: Immich stops when the VectorChord version in it is too old or too new.
 - Back up the dump first and the files after it, or both at a quiet time. A photo deleted for good in between counts as missing: raise `max_missing` a little if that happens.
-- `thumbs` and `encoded-video` may be left out of the backup. Immich can make them again. The videos in Android's motion photos are in `encoded-video` too, and are not checked: they are also in the photos.
+- `thumbs` and `encoded-video` may be left out of the backup, but not `profile`, with the pictures of the users. Immich can make them again. The videos in Android's motion photos are in `encoded-video` too, and are not checked: they are also in the photos.
 - Photos in the trash are checked too, as they are still on disk. External libraries are not: they are somewhere else, so give them a drill of their own with the `files` recipe.
 - Every original is read once to compute its checksum. For a large library, raise `timeout` in the drill.
 - `used_within` looks at the last use by a logged-in device and the last photo added.
@@ -262,7 +262,8 @@ Checks that the database is undamaged, has accounts and library items, and was i
 - **Without `media`, nothing is said about the films and songs themselves.** The database, with what everybody watched, does come back without them.
 - Jellyfin can fetch most pictures again. If you leave out `metadata` on purpose, raise `max_missing`. If you have set another folder for metadata in Jellyfin, the check fails.
 - `config/network.xml` is deleted from the throwaway copy, as the live server's address and certificate are of no use in a drill.
-- Films and songs are compared by size only, not opened. Of a disc kept as a folder, with `VIDEO_TS` or `BDMV`, only the folder is looked for.
+- `media` is one folder. If Jellyfin sees several, such as `/films` and `/tv`, and they lie next to each other under the same names in the backup, set `media` to the folder that holds them and `media_path` to `/`. Otherwise name the others in `media_elsewhere`; they are not checked then.
+- Films and songs are compared by size only, not opened, and may be larger than Jellyfin noted. Of a disc kept as a folder, with `VIDEO_TS` or `BDMV`, only the folder is looked for.
 - Not checked: plugins and their settings, of which the database has no list, and preview images for seeking, which Jellyfin makes again.
 
 ### homeassistant
@@ -305,7 +306,8 @@ vars:
 Checks that the dump is recent and loads in full, and that the collection holds enough documents.
 
 - Only for `mongodump --archive`, not for the folder that `mongodump` writes without it.
-- MongoDB 5 and newer need a processor with AVX. Without it the drill is an `ERROR`.
+- `version` must be 5.0 or newer, which also loads older dumps, and needs a processor with AVX. Without it the drill is an `ERROR`.
+- Documents that expire by a TTL index are kept in the drill.
 - Not checked: how old the newest document is. An old dump copied into a new file is only noticed if it holds fewer documents than `min`.
 
 ### postgres
@@ -358,6 +360,7 @@ Checks that the files match the list `pg_basebackup` made, if there is one; that
 - The server runs with settings of its own, so files or servers that yours name do not matter. Whether `postgresql.conf` and `pg_hba.conf` are in the backup is not checked: on Debian they are in `/etc/postgresql`. Keep them too. If the query needs a library loaded at the start, name it in `preload`. An index on a function of yours that finds others only through the `search_path`, such as `lower(unaccent(…))`, cannot be checked and is an `ERROR`; write `public.unaccent` in it.
 - Everything is read several times. For a large database, raise `timeout` in the drill.
 - Not checked: `pg_commit_ts`, the times of commits, which few servers record.
+- An emptied table without a B-tree index is an `ERROR` if it had rows when it was last analysed: nothing tells whether somebody emptied it.
 - For PostgreSQL 14 and newer.
 
 ### mysql

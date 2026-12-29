@@ -13,7 +13,8 @@ services:
   # without AVX, that says nothing about the backup.
   - name: mongo
     image: "docker.io/library/mongo:${version}"
-    command: [mongod, --bind_ip_all, --wiredTigerCacheSizeGB=0.5]
+    # Without the last, it deletes documents that have expired since the backup.
+    command: [mongod, --bind_ip_all, --wiredTigerCacheSizeGB=0.5, --setParameter, ttlMonitorEnabled=false]
     ready:
       exec: [mongosh, --quiet, --eval, "db.adminCommand('ping')"]
       timeout: 3m

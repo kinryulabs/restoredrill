@@ -102,6 +102,13 @@ func TestPostgres(t *testing.T) {
 		CREATE VIEW office.per_visit AS SELECT v.id, v.name, count(o.id), v.state FROM office.visits v LEFT JOIN orders o ON o.id = v.id GROUP BY v.id;
 		CREATE FUNCTION same(text, text) RETURNS boolean LANGUAGE sql AS 'SELECT $1 = $2'; CREATE OPERATOR === (LEFTARG = text, RIGHTARG = text, FUNCTION = same)`)
 	dump("clean.sql", "pg_dump -U postgres --clean shop")
+	// The drill's server does not have this language, by which only one column is sorted.
+	l.sh("", "podman", "exec", db, "localedef", "--no-archive", "-i", "de_DE", "-f", "UTF-8", "de_DE.utf8")
+	sql("postgres", "CREATE DATABASE german")
+	sql("german", `SELECT pg_import_system_collations('pg_catalog'); CREATE TABLE a (b text COLLATE "de_DE.utf8"); INSERT INTO a VALUES ('Straße')`)
+	dump("german.sql", "pg_dump -U postgres --create german")
+	dump("german.custom", "pg_dump -U postgres -Fc german")
+	sql("postgres", "DROP DATABASE german")
 	dump("clean-if-exists.sql", "pg_dump -U postgres --clean --if-exists shop")
 	dump("all.sql", "pg_dumpall -U postgres")
 	// The drill's server has neither this folder nor this language.
@@ -127,6 +134,9 @@ func TestPostgres(t *testing.T) {
 	l.run("healthy-custom-format", model.Pass, "good.custom", nil, "returned 20,000")
 	l.run("healthy-clean", model.Pass, "clean.sql", nil, "returned 20,000")
 	l.run("healthy-clean-if-exists", model.Pass, "clean-if-exists.sql", nil, "returned 20,000")
+	german := map[string]string{"database": "german", "query": "SELECT count(*) FROM a", "min": "1"}
+	l.run("healthy-language-of-a-column", model.Pass, "german.sql", german, "returned 1")
+	l.run("healthy-language-of-a-column-custom", model.Pass, "german.custom", german, "returned 1")
 	l.run("healthy-pg_dumpall", model.Pass, "all.sql", nil, "returned 20,000")
 	l.run("healthy-created-in-a-tablespace", model.Pass, "creates-abroad.sql", map[string]string{"database": "abroad", "query": "SELECT count(*) FROM a", "min": "1"}, "returned 1")
 	l.run("healthy-tablespace-and-language", model.Pass, "all-abroad.sql", nil, "returned 20,000")
@@ -165,6 +175,10 @@ func testMySQL(t *testing.T, image string) {
 	l.must(try("SET GLOBAL log_bin_trust_function_creators = 1; USE shop; CREATE FUNCTION many() RETURNS int RETURN (SELECT count(*) FROM orders)"))
 	dump("good.sql", "--routines --triggers --events shop")
 	dump("creates-shop.sql", "--databases shop")
+	// A view of a view does not load without the user who made it, and the drill's server has no such user.
+	l.must(try("CREATE USER clerk; GRANT ALL ON shop.* TO clerk; USE shop; CREATE DEFINER=clerk VIEW notes AS SELECT note FROM orders; CREATE DEFINER=clerk VIEW amount AS SELECT count(*) AS n FROM notes"))
+	dump("views.sql", "shop")
+	l.must(try("USE shop; DROP VIEW amount, notes; DROP USER clerk"))
 	// MySQL 8 protects an account that has defined something.
 	l.must(try("USE shop; CREATE DEFINER=root@localhost TRIGGER stamp BEFORE INSERT ON orders FOR EACH ROW SET NEW.note = trim(NEW.note)"))
 	dump("all.sql", "--all-databases --events")
@@ -182,10 +196,11 @@ func testMySQL(t *testing.T, image string) {
 
 	l.commonDrills()
 	l.run("healthy-creates-its-own-database", model.Pass, "creates-shop.sql", nil, "returned 20,000")
+	l.run("healthy-views-of-another-user", model.Pass, "views.sql", map[string]string{"query": "SELECT n FROM amount"}, "returned 20,000")
 	l.run("healthy-all-databases", model.Pass, "all.sql", nil, "returned 20,000")
 	l.run("healthy-root-is-locked", model.Pass, "root-locked.sql", nil, "returned 20,000")
 	l.run("healthy-all-databases-and-users", model.Pass, "all-with-users.sql", nil, "returned 20,000")
-	l.run("wrong-database-name-inside", model.Error, "connects-elsewhere.sql", nil, "could not work with the database")
+	l.run("wrong-database-name-inside", model.Error, "connects-elsewhere.sql", nil, "needs the database \"no_such_database\"")
 }
 
 // Images for extensions make some of what is in the dump themselves, or load it in a way

@@ -43,7 +43,7 @@ if [ "$(tables "$1" "$2")" = 0 ]; then
 fi`
 	mysqlElsewhere = `
 $c --user="$1" -N "$2" -e "SELECT DISTINCT CONCAT('elsewhere=', table_schema) FROM information_schema.tables WHERE table_schema NOT IN ('mysql','sys','information_schema','performance_schema') AND NOT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = DATABASE())" 2>/dev/null
-$c --user="$1" -N -e "SELECT CONCAT('server=', VERSION())" 2>/dev/null`
+$c --user="$1" -N -e "SELECT CONCAT('server=', VERSION()); SELECT CONCAT('has=', schema_name) FROM information_schema.schemata" 2>/dev/null`
 	// Only a superuser may choose the language of messages.
 	postgresEnv = `export LC_ALL=C
 [ "$(psql -X -tAq -U "$1" -d "$2" -c 'show is_superuser' 2>/dev/null)" != on ] || export PGOPTIONS='-c lc_messages=C'
@@ -66,6 +66,16 @@ if head -n 200 ` + dumpInContainer + ` | grep -aq 'database cluster dump\|^CREAT
 		localedef --no-archive -i "${l%.*}" -f UTF-8 "$l"
 	done
 fi >/dev/null 2>&1
+# Single columns can be sorted in the way of another language than their database.
+languages=$({ if head -c 5 ` + dumpInContainer + ` | grep -aq PGDMP; then pg_restore -s -f /dev/stdout ` + dumpInContainer + `; else cat ` + dumpInContainer + `; fi; } |
+	grep -aoE "(COLLATE pg_catalog\.\"|^CREATE COLLATION .*locale = ')[a-z]{2,3}_[A-Z]{2}\.[Uu][Tt][Ff]-?8" | sed "s/.*[\"']//" | sort -u | head -n 50) 2>/dev/null
+if [ -n "$languages" ]; then
+	for l in $languages; do localedef --no-archive -i "${l%.*}" -f UTF-8 "$l"; done
+	# Databases that the dump makes are copies of the templates.
+	psql -X -q -U "$1" -d "$2" -c "ALTER DATABASE template0 ALLOW_CONNECTIONS true"
+	for db in "$2" template0 template1; do psql -X -q -U "$1" -d "$db" -c "SELECT pg_import_system_collations('pg_catalog')"; done
+	psql -X -q -U "$1" -d "$2" -c "ALTER DATABASE template0 ALLOW_CONNECTIONS false"
+fi >/dev/null 2>&1
 printf 'server='; psql -X -tAq -U "$1" -d "$2" -c 'show server_version' 2>/dev/null; echo
 `
 	psqlLoad  = postgresEnv + `psql -X -q -U "$1" -d "$2" -f ` + dumpInContainer + ` 2>&1 >/dev/null` + report + pgElsewhere + done
@@ -79,9 +89,15 @@ c=mariadb; command -v $c >/dev/null 2>&1 || c=mysql
 # deleted in a moment, so nothing in it has to survive a power cut.
 for q in 'SET GLOBAL max_allowed_packet=1073741824' 'SET GLOBAL innodb_flush_log_at_trx_commit=0' \
 	'SET GLOBAL sync_binlog=0' 'SET GLOBAL event_scheduler=OFF' 'SET GLOBAL log_bin_trust_function_creators=1' \
-	'SET GLOBAL innodb_strict_mode=OFF' 'ALTER INSTANCE DISABLE INNODB REDO_LOG'; do
+	'SET GLOBAL innodb_strict_mode=OFF' 'SET GLOBAL restrict_fk_on_non_standard_key=OFF' 'ALTER INSTANCE DISABLE INNODB REDO_LOG'; do
 	$c --user="$1" -e "$q" >/dev/null 2>&1
 done
+# Views, triggers and functions belong to a user of the live server. Some do not load, and
+# others do not work, if there is no such user. Only names that need no care are taken.
+q=$(printf '\140')
+grep -aoE "DEFINER=$q[^$q\\\\]{1,80}$q@$q[^$q\\\\]{1,255}$q" ` + dumpInContainer + ` | cut -c 9- | grep -v "^$q\(mysql\|mariadb\)\." | sort -u | head -n 200 | while read -r u; do
+	printf '%s\n' "CREATE USER IF NOT EXISTS $u;" "GRANT ALL PRIVILEGES ON *.* TO $u;"
+done | $c --user="$1" --force >/dev/null 2>&1
 # A dump of all databases brings the live server's users and passwords, and can make them
 # count. A session from before that gives this drill its own login back.
 trap '' PIPE # that session can end early, as when the login is wrong
@@ -190,7 +206,7 @@ var (
 	psqlLine    = regexp.MustCompile(`^psql:[^:]*:(\d+): ERROR: +(?:.* does not exist(?:: .*| for access method ".*")?|cannot drop .* because other objects depend on it|cannot drop a template database)$`)
 	// A dump made with --clean first drops what is not there yet in the drill's empty database.
 	// In place of some views it puts one without rows, and makes the real one later.
-	dropping = regexp.MustCompile(`^(?:DROP |SELECT pg_catalog\.lo_unlink\(|ALTER TABLE .* DROP (?:CONSTRAINT|IDENTITY) |ALTER TABLE .* ALTER COLUMN .* DROP DEFAULT;|    NULL::.+ AS .+;\s*$)`)
+	dropping = regexp.MustCompile(`^(?:DROP |SELECT pg_catalog\.lo_unlink\(|ALTER (?:TABLE|DOMAIN) .* DROP (?:CONSTRAINT|IDENTITY) |ALTER TABLE .* ALTER COLUMN .* DROP DEFAULT;|    NULL::.+ AS .+;\s*$)`)
 )
 
 // dropLines picks from the numbered lines of a dump those that only remove something.
@@ -221,11 +237,20 @@ func dropLines(ctx context.Context, file string, wanted map[int]bool) (map[int]b
 var (
 	errorLine = regexp.MustCompile(`(?:^|: )(?:error|ERROR|FATAL|PANIC|fatal):|^ERROR \d+`)
 	// The client never got to load anything, or lost the server.
-	noServer = regexp.MustCompile(`(?:FATAL|PANIC):|connection to server|server closed the connection|^ERROR (?:1044|1045|1049|2002|2003|2005)\b`)
+	noServer = regexp.MustCompile(`(?:FATAL|PANIC):|connection to server|server closed the connection|^ERROR (?:1044|1045|2002|2003|2005)\b|^ERROR 1049 \(\w+\):`)
 	tooBig   = regexp.MustCompile(`^ERROR (?:1153|2006|2013|2020)\b`)
 	tooNew   = regexp.MustCompile(`unsupported version \(.*\) in file header`)
 	// The dump needs something that this server was not built with.
 	noExtension = regexp.MustCompile(`(?:extension "([\w-]+)" is not available|could not open extension control file ".*/([\w-]+)\.control"|could not access file "(?:\$libdir/)?([\w./-]+)")`)
+	// A sort order of the operating system.
+	noLocale = regexp.MustCompile(`could not create locale "([^"]+)"|collation "pg_catalog\.([^"]+)" for encoding "[^"]*" does not exist`)
+	// The dump refers to a database that is not in it.
+	elseWant = regexp.MustCompile(`^ERROR (?:1049 .*Unknown database '([^']+)'|1146 .*Table '([^'.]+)\..*' doesn't exist)`)
+	// Encryption, whose key is not in a dump, and folders of the live server.
+	noStorage = regexp.MustCompile(`^ERROR (?:3185\b|1005 .*errno: (?:140|168)\b)`)
+	// A materialized view of another server's rows: they are not in a dump, and come back when it is refreshed.
+	farServer   = regexp.MustCompile(`ERROR:\s+could not connect to server "[^"]*"$`)
+	farFollow   = regexp.MustCompile(`^(?:DETAIL:|connection to server )|materialized view "[^"]*" has not been populated$`)
 	otherServer = regexp.MustCompile(`unrecognized (?:configuration )?parameter "|unrecognized privilege type`)
 	// An extension that works only if the server loaded it at its start. More errors follow.
 	notLoaded = regexp.MustCompile(`(?:ERROR|FATAL):.*(?:shared_preload_libraries|must be preloaded|unrecognized configuration parameter "(?:cron|pgaudit|timescaledb|citus)\.)`)
@@ -271,7 +296,8 @@ func judgeLoad(out, dumpVersion string, drops func(map[int]bool) (map[int]bool, 
 		return unproven(claim, "The database client was interrupted.")
 	}
 	var bad, ignored, foreign int
-	extension, timescale := "", false
+	extension, locale, database := "", "", ""
+	timescale, storage, far := false, false, false
 	missing := map[int]bool{} // lines of the dump that name something that is not there
 	for _, line := range strings.Split(out[:cut], "\n") {
 		line = strings.TrimSpace(line)
@@ -279,6 +305,13 @@ func judgeLoad(out, dumpVersion string, drops func(map[int]bool) (map[int]bool, 
 		case strings.HasPrefix(line, "LINE "): // psql repeats what it could not read, which can be any text
 		case notLoaded.MatchString(line):
 			return unproven(claim, "The dump needs an extension that the database has to load when it starts (shared_preload_libraries), and the image in this drill does not do that. Set the image to one that does by itself.")
+		case farServer.MatchString(line):
+			far = true
+			ignored++
+		case far && farFollow.MatchString(line):
+			if errorLine.MatchString(line) {
+				ignored++
+			}
 		case noServer.MatchString(line):
 			return unproven(claim, "The database client could not work with the database server. Check the database and user in the recipe; run with --verbose to see the message.")
 		case tooNew.MatchString(line):
@@ -297,6 +330,13 @@ func judgeLoad(out, dumpVersion string, drops func(map[int]bool) (map[int]bool, 
 			if otherServer.MatchString(line) {
 				foreign++
 			}
+			if m := noLocale.FindStringSubmatch(line); m != nil && locale == "" {
+				locale = m[1] + m[2]
+			}
+			if m := elseWant.FindStringSubmatch(line); m != nil && !strings.Contains(out[:cut], "\nhas="+m[1]+m[2]+"\n") {
+				database = m[1] + m[2]
+			}
+			storage = storage || noStorage.MatchString(line)
 			timescale = timescale || otherTimescale.MatchString(line)
 			if m := psqlLine.FindStringSubmatch(line); m != nil {
 				n, _ := strconv.Atoi(m[1])
@@ -322,6 +362,12 @@ func judgeLoad(out, dumpVersion string, drops func(map[int]bool) (map[int]bool, 
 		return unproven(claim, "The database client was killed while loading, perhaps for lack of memory.")
 	case extension != "":
 		return unproven(claim, "The dump needs the database extension %s, which the image in this drill does not have. Set the image to the one the live server uses.", strconv.Quote(extension))
+	case locale != "":
+		return unproven(claim, "The dump sorts by the rules of the language %s, which the image in this drill does not know. Set the image to the one the live server uses.", strconv.Quote(locale))
+	case database != "":
+		return unproven(claim, "The dump needs the database %s, which is not in it. Make one dump of both, with --databases.", strconv.Quote(database))
+	case storage:
+		return unproven(claim, "The dump has tables that the live server encrypts, or keeps in a folder of their own, and the image in this drill is not set up for that. Run with --verbose to see the message.")
 	case bad > 0 && timescale:
 		return unproven(claim, "The dump comes from another version of TimescaleDB than the one in the image. Set the image to that version. If the live server runs this image already, its databases were never updated: run ALTER EXTENSION timescaledb UPDATE in them.")
 	case bad > 0 && strings.HasPrefix(dumpVersion, "M") && strings.Fields(dumpVersion)[0] != productOf(out):

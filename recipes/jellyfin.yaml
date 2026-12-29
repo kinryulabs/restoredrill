@@ -5,6 +5,7 @@ vars:
   version: {help: "Jellyfin version; must match the live server, never older", default: "12.4"}
   media: {help: "the folder with your films and music inside the backup; empty if they are not in it, and then they are not checked", default: ""}
   media_path: {help: "where Jellyfin sees that folder, such as /media", default: /media}
+  media_elsewhere: {help: "where Jellyfin sees other films and music, which this drill need not look at; several with a comma, such as /tv, /music", default: ""}
   min_users: {help: "fewest accounts you would expect", default: "1"}
   min_items: {help: "fewest films, episodes, songs, books and photos you would expect in the libraries, all together", default: "1"}
   used_within: {help: "someone used the server at most this long before the backup; empty to skip", default: "30d"}
@@ -107,14 +108,46 @@ checks:
     path: "${config}/data/jellyfin.db"
     # A disc is a folder, listed with the size of all its files. The folder names are in
     # double quotes, which SQLite reads as text too: names with an apostrophe are common.
+    # Jellyfin keeps the old size if a tag editor leaves the file's time alone.
     query: >-
-      SELECT Path, CASE WHEN Data LIKE '%"VideoType":"Dvd"%' OR Data LIKE '%"VideoType":"BluRay"%' THEN NULL ELSE nullif(Size, 0) END
+      SELECT substr(Path, length(rtrim("${media_path}", '/')) + 2), CASE WHEN Data LIKE '%"VideoType":"Dvd"%' OR Data LIKE '%"VideoType":"BluRay"%' THEN NULL ELSE '>=' || nullif(Size, 0) END
       FROM BaseItems WHERE "./${media}" <> './' AND NOT IsFolder AND NOT IsVirtualItem
-      AND MediaType IN ('Video', 'Audio', 'Book', 'Photo') AND substr(Path, 1, length("${media_path}/")) = "${media_path}/"
+      AND MediaType IN ('Video', 'Audio', 'Book', 'Photo') AND substr(Path, 1, length(rtrim("${media_path}", '/')) + 1) = rtrim("${media_path}", '/') || '/'
     root: "./${media}" # an empty path is refused
-    strip_prefix: "${media_path}/"
     min: 0
     max_missing: "${max_missing}"
+  - type: exec
+    name: The drill was told of all folders with films and music, if of any
+    service: tools
+    show: true
+    # A wrong media_path would find nothing to compare, and say nothing.
+    command:
+      - python3
+      - -I
+      - -c
+      - |
+        import os, sqlite3, sys
+        media, seen, others = sys.argv[1:]
+        if not media: sys.exit(0)
+        known = [os.path.normpath(p.strip()).rstrip("/") + "/" for p in [seen, *others.split(",")] if p.strip()]
+        places = []
+        for folder, _, names in os.walk("/config/root/default"):
+            for name in names:
+                if name.endswith(".mblink"):
+                    with open(os.path.join(folder, name), encoding="utf-8", errors="replace") as f: places.append(f.read().strip().rstrip("/") + "/")
+        lost = set()
+        try:
+            db = sqlite3.connect("file:/config/data/jellyfin.db?mode=ro", uri=True)
+            for path, in db.execute("SELECT Path FROM BaseItems WHERE NOT IsFolder AND NOT IsVirtualItem AND MediaType IN ('Video', 'Audio', 'Book', 'Photo') AND Path LIKE '/%' AND Path NOT LIKE '/config/%'"):
+                if not any(path.startswith(k) for k in known):
+                    lost.add(max((p for p in places if path.startswith(p)), key=len, default=os.path.dirname(path) + "/"))
+        except sqlite3.Error: sys.exit(126)
+        if lost:
+            print("not looked at, as media_path and media_elsewhere do not name it:", ", ".join(sorted(p.rstrip("/") or "/" for p in lost)[:5]))
+            sys.exit(126)
+      - "${media}"
+      - "${media_path}"
+      - "${media_elsewhere}"
   - type: exec
     name: No picture is cut off or scrambled
     service: tools

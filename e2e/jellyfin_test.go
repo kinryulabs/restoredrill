@@ -161,6 +161,13 @@ sed -i 's|</EncodingOptions>|<TranscodingTempPath>/mnt/live/transcodes</Transcod
 	}
 	run("healthy", model.Pass, "Every film", "All 3 files")
 	run("live", model.Pass, "Every film", "All 3 files")
+	folder := func(name, tag, path, elsewhere string, want model.Status, says ...string) {
+		l.drill(drill{name: name, tag: tag, recipe: "jellyfin", want: want, says: says, vars: map[string]string{
+			"config": "jellyfin", "media": "Bob's films", "media_path": path, "media_elsewhere": elsewhere}})
+	}
+	folder("one-film-lost-slash", "one-film-lost", media+"/", "", model.Fail, "Every film", "1 of 3 files", "missing")
+	folder("wrong-media-path", "healthy", "/films", "", model.Error, "not looked at", media)
+	folder("other-films-on-purpose", "healthy", "/films", "/tv, "+media, model.Pass, "Every film")
 	minimal("films-left-out", model.Pass, "Jellyfin shows its accounts")
 	run("stale", model.Fail, "in use shortly before", "60 days")
 	minimal("no-films", model.Fail, "libraries have films", "returned 0")

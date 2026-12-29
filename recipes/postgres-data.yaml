@@ -179,7 +179,25 @@ checks:
         fi
         exec $as postgres pg_ctl stop -D "\$2" -s -w -t 86400 -m fast >/dev/null 2>&1
         END
-        chmod 755 /tmp/server
+        cat > /tmp/language <<'END'
+        #!/bin/sh
+        # Makes a language setting of the live server, in the character set that its name says.
+        plain() { printf %s "$1" | tr -dc 'A-Za-z0-9' | tr A-Z a-z; }
+        case $1 in
+          *.*) set=$${1#*.}; set=$${set%@*};;
+          *) set=$(sed -n "s|^$1  *||p" /usr/share/i18n/SUPPORTED);;
+        esac
+        case $1 in *@*) variant=@$${1#*@};; *) variant=;; esac
+        base=$${1%%.*}
+        for map in $(ls /usr/share/i18n/charmaps | grep -i "$(printf %s "$set" | tail -c 1)\(\.gz\)*\$"); do
+          map=$${map%.gz}
+          [ "$(plain "$map")" = "$(plain "$set")" ] || continue
+          localedef -i "$${base%@*}$variant" -f "$map" "$1"
+          [ $? -le 1 ] && exit 0 # 1 is only a warning
+        done
+        exit 1
+        END
+        chmod 755 /tmp/server /tmp/language
 
         # The image and these settings must work by themselves, or a failure proves nothing.
         $as postgres initdb -D /tmp/empty -N --wal-segsize=$segment >/tmp/log 2>&1 && /tmp/server start /tmp/empty && /tmp/server stop /tmp/empty ||
@@ -202,7 +220,7 @@ checks:
             $as postgres postgres --single -c config_file=/tmp/drill.conf -c exit_on_error=on -D /restored template1 >/tmp/log 2>&1 && touch /tmp/recovered && exit 0
           name=$(sed -n 's/.*initialized with LC_[A-Z]* "\([^"]*\)".*/\1/p' /tmp/log)
           [ -n "$name" ] || fail "the server recovers, but its system tables cannot be read"
-          localedef -i "$${name%%.*}" -f UTF-8 "$name" >/dev/null 2>&1 || untested "the image lacks the language setting $name of the live server"
+          /tmp/language "$name" >/dev/null 2>&1 || untested "the image lacks the language setting $name of the live server"
         done
         exit 126
       - sh
@@ -235,7 +253,7 @@ checks:
         run() { PGDATABASE=$1 psql -X -q -w -A -t -v ON_ERROR_STOP=1 2>/tmp/log; }
         echo "SELECT datcollate FROM pg_database UNION SELECT datctype FROM pg_database" | run template1 |
           while read -r name; do
-            localedef -i "$${name%%.*}" -f UTF-8 "$name" >/dev/null 2>&1 # does nothing for one that is there
+            /tmp/language "$name" >/dev/null 2>&1 # does nothing for one that is there
           done
         # Those that let nobody in are looked at too, such as template0.
         echo "UPDATE pg_database SET datallowconn = true WHERE NOT datallowconn" | run template1
@@ -315,7 +333,10 @@ checks:
           AND h.block < (SELECT max(b) FROM generate_series(g.had / current_setting('block_size')::int, g.size / current_setting('block_size')::int - 1) b WHERE b NOT IN (SELECT block FROM hole WHERE tab = g.oid));
         -- Without an index there are only the statistics. Since PostgreSQL 18 these can come from another server.
         -- Recovery empties unlogged tables, which no backup holds.
-        SELECT name || ' is shorter than it was' FROM there WHERE relkind IN ('r', 'm') AND relpersistence = 'p' AND size / current_setting('block_size')::int < relpages
+        SELECT name || ' is shorter than it was' FROM there WHERE relkind IN ('r', 'm') AND relpersistence = 'p' AND size > 0 AND size / current_setting('block_size')::int < relpages
+          AND oid NOT IN (SELECT tab FROM pair) AND current_setting('server_version_num')::int < 180000;
+        -- Also after an import that analyses such a table and then empties it, all in one transaction.
+        SELECT '?' || name || ' is empty, and had rows when it was last analysed: it was emptied, or lost them' FROM there WHERE relkind IN ('r', 'm') AND relpersistence = 'p' AND size = 0 AND relpages > 0
           AND oid NOT IN (SELECT tab FROM pair) AND current_setting('server_version_num')::int < 180000;
         END
           sed '/^?/d' /tmp/out >> /tmp/bad

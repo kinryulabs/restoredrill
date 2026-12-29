@@ -88,8 +88,13 @@ services:
         function network($prefix) {
           if (file_exists("/multisite")) return true;
           $config = (string) @file_get_contents("/var/www/html/wp-config.php");
-          return strpos($config, "WORDPRESS_CONFIG_EXTRA") !== false && $GLOBALS["db"]->query("SELECT count(*) FROM information_schema.tables
-            WHERE table_schema = DATABASE() AND table_name IN ('$${prefix}sitemeta', '$${prefix}blogs')")->fetch_row()[0] == 2;
+          if (strpos($config, "WORDPRESS_CONFIG_EXTRA") === false || $GLOBALS["db"]->query("SELECT count(*) FROM information_schema.tables
+            WHERE table_schema = DATABASE() AND table_name IN ('$${prefix}sitemeta', '$${prefix}blogs')")->fetch_row()[0] < 2) return false;
+          # The tables stay when somebody makes it a single site again. But a network notes there when it last looked for updates.
+          $last = $GLOBALS["db"]->query("SELECT coalesce(max(CASE WHEN n THEN t END), 0) >= coalesce(max(CASE WHEN NOT n THEN t END), 0) FROM (
+            SELECT 1 AS n, CAST(substring_index(meta_value, '\"last_checked\";i:', -1) AS UNSIGNED) AS t FROM $${prefix}sitemeta WHERE meta_key LIKE '\\_site\\_transient\\_update\\_%' AND meta_value LIKE '%last_checked%'
+            UNION ALL SELECT 0, CAST(substring_index(option_value, '\"last_checked\";i:', -1) AS UNSIGNED) FROM $${prefix}options WHERE option_name LIKE '\\_site\\_transient\\_update\\_%' AND option_value LIKE '%last_checked%') u");
+          return (bool) $last->fetch_row()[0];
         }
         # Very old entries hold the full path on the live server.
         function upload($file) {

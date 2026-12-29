@@ -154,6 +154,7 @@ checks:
           $secret = bin2hex(random_bytes(16));
           $db->table("api_tokens")->insert(["name" => "undisaster", "token_id" => $id, "user_id" => $admin,
             "secret" => password_hash($secret, PASSWORD_BCRYPT), "expires_at" => "2100-01-01"]);
+          $db->table("users")->where("id", $admin)->update(["email_confirmed" => true]); // or it may have to be, first
           $list = ask("pages?count=1&sort=-updated_at");
           if ($list["total"] < $argv[1]) stop(1, "it shows $list[total] pages, and at least $argv[1] were expected");
           if ($list["total"] > 0 && !isset(ask("pages/" . $list["data"][0]["id"])["html"])) stop(1, "the newest page does not open");
