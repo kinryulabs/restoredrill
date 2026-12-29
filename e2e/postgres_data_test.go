@@ -93,6 +93,8 @@ func TestPostgresData(t *testing.T) {
 	orders, index, log, letters := db.file("'orders'"), db.file("'orders_pkey'"), db.file("'log'"),
 		db.file("(SELECT reltoastrelid FROM pg_class WHERE relname = 'letters')")
 	db.sql("shop", "CREATE EXTENSION pg_trgm")
+	db.sql("boss", "CREATE DATABASE archive TEMPLATE shop ALLOW_CONNECTIONS false")
+	archive := "base/" + db.sql("boss", "SELECT oid FROM pg_database WHERE datname = 'archive'")
 	db.base("data", "")
 
 	l.backup("healthy")
@@ -115,6 +117,8 @@ func TestPostgresData(t *testing.T) {
 	broken("control-emptied", ": > global/pg_control")
 	unlisted("unlisted", "true")
 	unlisted("unlisted-table-lost", "rm "+orders)
+	unlisted("unlisted-closed-database-table-lost", "rm "+archive+"/"+filepath.Base(orders))
+	unlisted("unlisted-closed-database-lost", "rm -r "+archive)
 	unlisted("unlisted-table-cut-off", "truncate -s 819200 "+orders)
 	unlisted("unlisted-table-emptied", ": > "+orders)
 	unlisted("unlisted-table-damaged", "head -c 8192 /dev/urandom | dd of="+orders+" bs=8192 seek=20 conv=notrunc 2>/dev/null")
@@ -126,6 +130,7 @@ func TestPostgresData(t *testing.T) {
 	unlisted("unlisted-wal-cut-off", "truncate -s 100 pg_wal/0*[0-9A-F]")
 	unlisted("unlisted-empty-folders-lost", "rmdir pg_notify pg_twophase")
 	unlisted("unlisted-system-table-lost", "rm global/1260")
+	unlisted("unlisted-system-index-lost", "rm global/1232")
 	unlisted("unlisted-version-damaged", "echo x7 > PG_VERSION")
 	l.asRoot("rm -r data")
 
@@ -154,10 +159,23 @@ END
 	l.asRoot(`cp -a "$1" data`, volume)
 	l.sh("", "podman", "unpause", db.name)
 	l.backup("copy-while-running")
-	l.asRoot("rm -r data")
+	l.asRoot("mv data ../earlier")
+	db.sql("shop", "INSERT INTO orders (note) SELECT 'next day' FROM generate_series(1, 3000)")
+	db.sql("shop", "ALTER SYSTEM SET autovacuum = off")
+	db.sql("shop", "SELECT pg_reload_conf()")
+	earlierWAL := db.sql("shop", "SELECT pg_walfile_name(pg_switch_wal())")
 	l.stop(db.name)
 	l.asRoot(`cp -a "$1" data`, volume)
 	l.backup("copy-while-stopped")
+	// A second copy into the same folder that broke off.
+	for _, folder := range []string{"pg_xact", "base"} {
+		broken("copy-while-stopped-older-"+folder, "rm -r "+folder+"; cp -a ../../earlier/"+folder+" .")
+	}
+	// The files after the last one hold earlier WAL too, until they are used again.
+	noWAL := `last=; for f in pg_wal/0*; do
+		if [ -z "$last" ] && [ "$f" \> pg_wal/` + earlierWAL + ` ]; then last=$f; else rm "$f"; fi; done; `
+	broken("copy-while-stopped-no-earlier-wal", noWAL)
+	broken("copy-while-stopped-no-earlier-wal-older-pg_xact", noWAL+"rm -r pg_xact; cp -a ../../earlier/pg_xact .")
 	broken("copy-while-stopped-table-zeroed-inside", "dd if=/dev/zero of="+orders+" bs=8192 seek=20 count=3 conv=notrunc 2>/dev/null")
 	// As a crash leaves them, while a table grows.
 	broken("copy-while-stopped-unused-pages", "truncate -s +40960 "+orders)
@@ -191,7 +209,13 @@ END
 	run("unlisted-table-emptied", "unlisted-table-emptied", model.Fail, nil, whole, "public.orders has lost rows")
 	run("unlisted-table-damaged", "unlisted-table-damaged", model.Fail, nil, whole, "public.orders")
 	run("unlisted-table-zeroed-inside", "unlisted-table-zeroed-inside", model.Fail, map[string]string{"min": "1"}, whole, "public.orders has lost rows")
+	run("copy-while-stopped-older-pg_xact", "copy-while-stopped-older-pg_xact", model.Fail, nil, recovers, "pg_xact is older than the rest")
+	run("copy-while-stopped-no-earlier-wal", "copy-while-stopped-no-earlier-wal", model.Pass, nil)
+	run("copy-while-stopped-no-earlier-wal-older-pg_xact", "copy-while-stopped-no-earlier-wal-older-pg_xact", model.Error, map[string]string{"min": "1"}, whole, "pg_xact has no result for the last transaction")
+	run("copy-while-stopped-older-base", "copy-while-stopped-older-base", model.Fail, nil, whole, "public.orders is older than the rest")
 	run("copy-while-stopped-table-zeroed-inside", "copy-while-stopped-table-zeroed-inside", model.Fail, map[string]string{"min": "1"}, whole, "public.orders has lost rows")
+	run("unlisted-closed-database-table-lost", "unlisted-closed-database-table-lost", model.Fail, nil, whole, "public.orders")
+	run("unlisted-closed-database-lost", "unlisted-closed-database-lost", model.Fail, nil, whole, "archive cannot be opened")
 	run("unlisted-index-lost", "unlisted-index-lost", model.Fail, nil, whole, "public.orders_pkey")
 	run("unlisted-index-cut-off", "unlisted-index-cut-off", model.Fail, nil, whole, "public.orders_pkey")
 	run("unlisted-long-text-cut-off", "unlisted-long-text-cut-off", model.Fail, nil, whole, "public.letters")
@@ -199,6 +223,7 @@ END
 	run("unlisted-wal-cut-off", "unlisted-wal-cut-off", model.Fail, nil, recovers, "WAL it needs is missing or damaged")
 	run("unlisted-empty-folders-lost", "unlisted-empty-folders-lost", model.Fail, nil, recovers, "pg_notify is missing")
 	run("unlisted-system-table-lost", "unlisted-system-table-lost", model.Fail, nil, recovers)
+	run("unlisted-system-index-lost", "unlisted-system-index-lost", model.Fail, nil, whole, "a system table of the database")
 	run("unlisted-version-damaged", "unlisted-version-damaged", model.Fail, nil, recovers, "PG_VERSION is damaged")
 	run("no-rows", "no-rows", model.Fail, nil, "Your query", "it returned 0")
 	run("copy-while-running", "copy-while-running", model.Error, nil, "copy of a running server")
@@ -283,11 +308,11 @@ func testPostgresDataHoles(t *testing.T, image string) {
 }
 
 // Some servers write down every CREATE and DROP. Until version 17 that cannot be turned off
-// by a setting.
+// by a setting. This one also has WAL files of another size than usual.
 func TestPostgresDataEventTrigger(t *testing.T) {
 	l := newLab(t)
 	const image = "docker.io/library/postgres:16.16"
-	db := l.cluster("data", image)
+	db := l.cluster("data", image, "sh", "-ec", "export POSTGRES_INITDB_ARGS=--wal-segsize=4; exec docker-entrypoint.sh postgres")
 	db.fill()
 	db.sql("shop", `CREATE TABLE changes (what text);
 		CREATE FUNCTION note_change() RETURNS event_trigger LANGUAGE plpgsql AS $$BEGIN INSERT INTO changes VALUES (tg_tag); END$$;

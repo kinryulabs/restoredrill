@@ -131,6 +131,7 @@ func testForgejoDatabase(t *testing.T, recipe, version, image string, env []stri
 	broken("one-object-lost", `cd git/repositories/boss/letters.git; f=$(find objects -type f -exec ls -S {} + | head -n 1); rm "$f"`)
 	broken("one-attachment-cut-off", `truncate -s 60000 "$(find gitea/attachments -type f -size +20k)"`)
 	broken("lfs-file-lost", "find git/lfs -type f -delete")
+	broken("avatars-lost", "rm -r gitea/avatars gitea/repo-avatars")
 	broken("package-lost", "find gitea/packages -type f -delete")
 
 	vars := func(dump, min string) map[string]string {
@@ -144,9 +145,9 @@ func testForgejoDatabase(t *testing.T, recipe, version, image string, env []stri
 		l.Helper()
 		l.drill(drill{name: name, tag: tag, recipe: recipe, want: want, says: says, vars: vars(dump, "2")})
 	}
-	run("healthy", "healthy", model.Pass, "good.sql", "All 4 files")
+	run("healthy", "healthy", model.Pass, "good.sql", "All 6 files")
 	if version != recipeDefault(t, recipe, "version") {
-		run("one-attachment-cut-off", "one-attachment-cut-off", model.Fail, "good.sql", "Every attachment", "1 of 4 files", "wrong size")
+		run("one-attachment-cut-off", "one-attachment-cut-off", model.Fail, "good.sql", "Every attachment", "1 of 6 files", "wrong size")
 		run("dump-older-than-repositories", "healthy", model.Fail, "older.sql", "the latest commit of every branch", "boss/letters branch main")
 		upgraded := vars("good.sql", "2")
 		delete(upgraded, "version")
@@ -161,14 +162,15 @@ func testForgejoDatabase(t *testing.T, recipe, version, image string, env []stri
 	l.drill(drill{name: "dump-from-before-a-repository", tag: "healthy", recipe: recipe, want: model.Fail, vars: vars("only-a-repository.sql", "1"),
 		says: []string{"The database knows every repository", "boss/letters is not in the database"}})
 	run("repositories-left-out", "repositories-left-out", model.Fail, "good.sql", "Every repository", "is not in the backup")
-	run("attachments-left-out", "attachments-left-out", model.Fail, "good.sql", "Every attachment", "2 of 4 files", "missing")
+	run("attachments-left-out", "attachments-left-out", model.Fail, "good.sql", "Every attachment", "2 of 6 files", "missing")
 	run("tags-lost", "tags-lost", model.Fail, "good.sql", "and every tag", "boss/letters tag v1")
 	run("secret-key-lost", "secret-key-lost", model.Fail, "good.sql", "encrypts secrets with", "app.ini has no SECRET_KEY")
 	run("one-repository-lost", "one-repository-lost", model.Fail, "good.sql", "Every repository", "boss/letters.git", "missing")
 	run("one-object-lost", "one-object-lost", model.Fail, "good.sql", "No repository or wiki is damaged", "boss/letters.git")
-	run("one-attachment-cut-off", "one-attachment-cut-off", model.Fail, "good.sql", "Every attachment", "1 of 4 files", "wrong size")
-	run("lfs-file-lost", "lfs-file-lost", model.Fail, "good.sql", "Every attachment", "1 of 4 files", "git/lfs/")
-	run("package-lost", "package-lost", model.Fail, "good.sql", "Every attachment", "1 of 4 files", "gitea/packages/")
+	run("one-attachment-cut-off", "one-attachment-cut-off", model.Fail, "good.sql", "Every attachment", "1 of 6 files", "wrong size")
+	run("lfs-file-lost", "lfs-file-lost", model.Fail, "good.sql", "Every attachment", "1 of 6 files", "git/lfs/")
+	run("avatars-lost", "avatars-lost", model.Fail, "good.sql", "Every attachment", "2 of 6 files", "missing", "gitea/avatars/", "gitea/repo-avatars/")
+	run("package-lost", "package-lost", model.Fail, "good.sql", "Every attachment", "1 of 6 files", "gitea/packages/")
 	run("dump-missing", "healthy", model.Fail, "gone.sql", "does not contain", "gone.sql")
 	run("dump-empty", "healthy", model.Fail, "empty.sql", "is empty")
 	run("dump-cut-off", "healthy", model.Fail, "cut.sql", "stops before its end")

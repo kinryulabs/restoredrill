@@ -61,6 +61,8 @@ services:
           'trusted_domains' => ['nextcloud'],
           'maintenance' => false,
           'appstoreenabled' => false, # up to version 31 it needs a folder for apps to write to
+          'log_type' => 'file', # the image cannot write to systemd
+          'log_type_audit' => 'file',
           'memcache.local' => '',
           'memcache.distributed' => '',
           'memcache.locking' => '',
@@ -159,6 +161,7 @@ checks:
     # which are listed too. A long user name is hidden in a checksum.
     # An LDAP server can name the users' folders; that is stored as a full path, and the
     # storage "local::" is the live server's data folder.
+    # Group folders come last: since version 20 of that app each is a storage of its own.
     query: >-
       SELECT coalesce(substr(h.configvalue, (SELECT max(length(r.id)) - 6 FROM ${table_prefix}storages r
         WHERE r.id LIKE 'local::%' AND left(h.configvalue, length(r.id) - 7) = substr(r.id, 8))), h.configvalue, a.uid, substr(s.id, 7)) || '/' || f.path,
@@ -171,14 +174,26 @@ checks:
         AND h.appid = 'user_ldap' AND h.configkey = 'homePath' AND h.configvalue <> ''
       WHERE (s.id LIKE 'home::%' OR a.uid IS NOT NULL) AND (f.path LIKE 'files/%' OR f.path LIKE 'files_encryption/%')
         AND m.mimetype <> 'httpd/unix-directory'
+      UNION ALL SELECT '__groupfolders/' || split_part(s.id, '/__groupfolders/', 2) || f.path, CASE WHEN f.size >= 0 THEN CASE WHEN f.encrypted = 0 THEN '' ELSE '>=' END || f.size END
+      FROM ${table_prefix}filecache f
+      JOIN ${table_prefix}storages s ON s.numeric_id = f.storage
+      JOIN ${table_prefix}mimetypes m ON m.id = f.mimetype
+      WHERE s.id LIKE 'local::%/__groupfolders/%' AND f.path LIKE 'files/%' AND m.mimetype <> 'httpd/unix-directory'
+      UNION ALL SELECT f.path, CASE WHEN f.size >= 0 THEN CASE WHEN f.encrypted = 0 THEN '' ELSE '>=' END || f.size END
+      FROM ${table_prefix}filecache f
+      JOIN ${table_prefix}storages s ON s.numeric_id = f.storage
+      JOIN ${table_prefix}mimetypes m ON m.id = f.mimetype
+      WHERE s.id LIKE 'local::%' AND f.path LIKE '__groupfolders/%' AND m.mimetype <> 'httpd/unix-directory'
+        AND f.path NOT LIKE '__groupfolders/trash/%' AND f.path NOT LIKE '__groupfolders/versions/%'
+        AND NOT EXISTS (SELECT 1 FROM ${table_prefix}storages n WHERE n.id = s.id || '__groupfolders/' || split_part(f.path, '/', 2) || '/')
     root: "${data}"
     min: "${min_files}"
     max_missing: "${max_missing}"
   - type: files_match
-    name: If the server encrypts files, its master key is there
+    name: If the server encrypts files, both parts of its master key are there
     service: database
     query: >-
-      SELECT 'files_encryption/OC_DEFAULT_MODULE/' || configvalue || '.privateKey' FROM ${table_prefix}appconfig
+      SELECT 'files_encryption/OC_DEFAULT_MODULE/' || configvalue || k.kind FROM ${table_prefix}appconfig, (SELECT '.privateKey' AS kind UNION SELECT '.publicKey') k
       WHERE appid = 'encryption' AND configkey = 'masterKeyId'
         AND EXISTS (SELECT 1 FROM ${table_prefix}filecache WHERE encrypted <> 0)
     root: "${data}"

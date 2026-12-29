@@ -143,6 +143,12 @@ checks:
     query: SELECT 'thumbnails/' || lpad(id::text, 7, '0') || '.webp' FROM documents_document WHERE coalesce(filename, '') NOT LIKE '%.gpg'
     root: "${media}/documents"
     min: 0
+  - type: files_match
+    name: The logo is there, if you gave Paperless one
+    service: database
+    query: SELECT app_logo FROM paperless_applicationconfiguration WHERE app_logo <> ''
+    root: "${media}"
+    min: 0
   - type: exec
     name: No document is damaged, by the checksums Paperless stored
     service: checksums

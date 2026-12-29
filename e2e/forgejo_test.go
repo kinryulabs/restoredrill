@@ -9,6 +9,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"image"
+	"image/png"
 	"mime/multipart"
 	"strings"
 	"testing"
@@ -57,8 +59,8 @@ func (f *forge) attach(repo string, size int) {
 	f.send("POST", "/api/v1/repos/"+f.user+"/"+repo+"/issues/1/assets", form.FormDataContentType(), body.Bytes())
 }
 
-// fill gives Boss a repository with a branch, a wiki, attachments and an LFS file, an
-// empty one, and a package.
+// fill gives Boss a picture, a repository with one, a branch, a wiki, attachments and an
+// LFS file, an empty one, and a package.
 func (f *forge) fill(git func(script string)) {
 	f.Helper()
 	f.user = "Boss"
@@ -75,6 +77,11 @@ func (f *forge) fill(git func(script string)) {
 		f.post("/repos/Boss/Letters/wiki/new", map[string]any{"title": "Home", "content_base64": base64.StdEncoding.EncodeToString([]byte("Welcome"))})
 	}
 	f.post("/repos/Boss/Letters/issues", map[string]any{"title": "Write more"})
+	var picture bytes.Buffer
+	f.must(png.Encode(&picture, image.NewGray(image.Rect(0, 0, 300, 300))))
+	for _, path := range []string{"/user/avatar", "/repos/Boss/Letters/avatar"} {
+		f.post(path, map[string]any{"image": base64.StdEncoding.EncodeToString(picture.Bytes())})
+	}
 	f.attach("Letters", 5000)
 	f.attach("Letters", 70000)
 	f.send("PUT", "/api/packages/Boss/generic/tool/1.0/tool.bin", "application/octet-stream", bytes.Repeat([]byte("p"), 9000))
@@ -95,7 +102,8 @@ const surroundings = `sed -i -e '/^RUN_USER/d' -e 's/^\[server\]/[server]\nUSE_P
 	-e 's/^MODE .*/MODE = file/' -e 's|^ROOT_PATH .*|ROOT_PATH = /var/log/forgejo|' forgejo/gitea/conf/app.ini
 	sed -i '1i RUN_USER = forgejo' forgejo/gitea/conf/app.ini
 	printf '\n[queue.push_update]\nTYPE = redis\nCONN_STR = redis://live-redis.example:6379/0\n' >> forgejo/gitea/conf/app.ini
-	printf '\n[indexer]\nISSUE_INDEXER_TYPE = elasticsearch\nISSUE_INDEXER_CONN_STR = http://live-search.example:9200\nREPO_INDEXER_ENABLED = true\nREPO_INDEXER_TYPE = elasticsearch\nREPO_INDEXER_CONN_STR = http://live-search.example:9200\n' >> forgejo/gitea/conf/app.ini`
+	printf '\n[indexer]\nISSUE_INDEXER_TYPE = elasticsearch\nISSUE_INDEXER_CONN_STR = http://live-search.example:9200\nREPO_INDEXER_ENABLED = true\nREPO_INDEXER_TYPE = elasticsearch\nREPO_INDEXER_CONN_STR = http://live-search.example:9200\n' >> forgejo/gitea/conf/app.ini
+	printf '\n[repository.upload]\nTEMP_PATH = /ssd/tmp\n[git]\nHOME_PATH = /ssd/home\n[storage.repo-archive]\nSTORAGE_TYPE = minio\nMINIO_ENDPOINT = live-s3.example:9000\n[mailer]\nENABLED = true\nSMTP_ADDR = live-mail.example\nPASSWD_URI = file:/run/secrets/mail\n' >> forgejo/gitea/conf/app.ini`
 
 func TestForgejo(t *testing.T) { testForgejo(t, recipeDefault(t, "forgejo", "version")) }
 
@@ -165,6 +173,7 @@ func testForgejo(t *testing.T, version string) {
 	broken("one-attachment-lost", `rm "$(find gitea/attachments -type f -size +20k)"`)
 	broken("one-attachment-cut-off", `truncate -s 60000 "$(find gitea/attachments -type f -size +20k)"`)
 	broken("lfs-file-lost", "find git/lfs -type f -delete")
+	broken("avatars-lost", "rm -r gitea/avatars gitea/repo-avatars")
 	broken("package-cut-off", "find gitea/packages -type f -exec truncate -s 100 {} +")
 	broken("database-overwritten", "dd if=/dev/zero of=gitea/gitea.db bs=4096 seek=12 count=8 conv=notrunc 2>/dev/null")
 	broken("database-emptied", ": > gitea/gitea.db")
@@ -174,14 +183,14 @@ func testForgejo(t *testing.T, version string) {
 		l.drill(drill{name: name, recipe: "forgejo", want: want, says: says,
 			vars: map[string]string{"data": "forgejo", "min_users": "2", "min_repos": "3", "version": version}})
 	}
-	run("healthy", model.Pass, "All 4 files")
+	run("healthy", model.Pass, "All 6 files")
 	if version != recipeDefault(t, "forgejo", "version") {
-		run("one-attachment-lost", model.Fail, "Every attachment", "1 of 4 files", "missing")
+		run("one-attachment-lost", model.Fail, "Every attachment", "1 of 6 files", "missing")
 		run("repositories-older-than-database", model.Fail, "the latest commit of every branch")
 		l.drill(drill{name: "healthy-upgraded", tag: "healthy", recipe: "forgejo", want: model.Pass, vars: map[string]string{"data": "forgejo", "min_users": "2", "min_repos": "3"}})
 		return
 	}
-	run("live", model.Pass, "All 4 files")
+	run("live", model.Pass, "All 6 files")
 	l.drill(drill{name: "only-a-repository", recipe: "forgejo", want: model.Pass, vars: map[string]string{"data": "forgejo"}})
 	// With the lowest expectations, only the repositories give it away.
 	l.drill(drill{name: "database-older-than-repositories", recipe: "forgejo", want: model.Fail, vars: map[string]string{"data": "forgejo"},
@@ -191,7 +200,7 @@ func testForgejo(t *testing.T, version string) {
 	run("no-repositories", model.Fail, "Every repository", "lists no files")
 	run("log-left-out", model.Fail, "the latest commit of every branch")
 	run("repositories-left-out", model.Fail, "Every repository", "is not in the backup")
-	run("attachments-left-out", model.Fail, "Every attachment", "2 of 4 files", "missing")
+	run("attachments-left-out", model.Fail, "Every attachment", "2 of 6 files", "missing")
 	run("database-left-out", model.Fail, "does not contain", "gitea.db")
 	run("settings-left-out", model.Fail, "does not contain", "app.ini")
 	run("secret-key-lost", model.Fail, "encrypts secrets with", "app.ini has no SECRET_KEY")
@@ -205,10 +214,11 @@ func testForgejo(t *testing.T, version string) {
 	run("tags-lost", model.Fail, "and every tag", "boss/letters tag v1")
 	run("branches-lost", model.Fail, "the latest commit of every branch")
 	run("repositories-older-than-database", model.Fail, "the latest commit of every branch")
-	run("one-attachment-lost", model.Fail, "Every attachment", "1 of 4 files", "missing")
-	run("one-attachment-cut-off", model.Fail, "Every attachment", "1 of 4 files", "wrong size")
-	run("lfs-file-lost", model.Fail, "Every attachment", "1 of 4 files", "missing")
-	run("package-cut-off", model.Fail, "Every attachment", "1 of 4 files", "wrong size")
+	run("one-attachment-lost", model.Fail, "Every attachment", "1 of 6 files", "missing")
+	run("one-attachment-cut-off", model.Fail, "Every attachment", "1 of 6 files", "wrong size")
+	run("lfs-file-lost", model.Fail, "Every attachment", "1 of 6 files", "missing")
+	run("avatars-lost", model.Fail, "Every attachment", "2 of 6 files", "missing", "gitea/avatars/", "gitea/repo-avatars/")
+	run("package-cut-off", model.Fail, "Every attachment", "1 of 6 files", "wrong size")
 	run("database-overwritten", model.Fail, "database is damaged")
 	run("database-emptied", model.Fail, "empty file")
 }

@@ -64,6 +64,19 @@ func (p *paper) add(name string, data []byte) {
 	p.request("POST", p.url+"/api/documents/post_document/", map[string]string{"Content-Type": form.FormDataContentType(), "Authorization": p.login}, &body)
 }
 
+// logo gives Paperless a logo of the user's own.
+func (l *lab) logo(url, login string) {
+	l.Helper()
+	var body bytes.Buffer
+	form := multipart.NewWriter(&body)
+	part, err := form.CreateFormFile("app_logo", "logo.jpg")
+	l.must(err)
+	_, err = part.Write(photo(l, 2))
+	l.must(err)
+	l.must(form.Close())
+	l.request("PATCH", url+"/api/config/1/", map[string]string{"Content-Type": form.FormDataContentType(), "Authorization": login}, &body)
+}
+
 // read waits until Paperless has stored so many documents, one of them with an archived PDF.
 func (p *paper) read(documents int) {
 	p.Helper()
@@ -118,6 +131,7 @@ func TestPaperlessSQLite(t *testing.T) {
 	p.add("Old.txt", []byte("Not needed any more"))
 	p.add("Receipt.jpg", photo(l, 1)) // gets an archived PDF as well
 	p.read(4)
+	p.logo(p.url, p.login)
 	// A document in the trash still has its files, and does not count.
 	l.request("DELETE", p.url+"/api/documents/"+p.query("SELECT id FROM documents_document WHERE title = 'Old'")+"/", map[string]string{"Authorization": p.login}, nil)
 	l.backup("live")
@@ -128,6 +142,7 @@ func TestPaperlessSQLite(t *testing.T) {
 	l.backup("stale", "--time="+time.Now().AddDate(0, 0, 60).Format(time.DateTime))
 	l.backup("documents-left-out", "--exclude=documents")
 	l.backup("thumbnails-left-out", "--exclude=thumbnails")
+	l.backup("logo-left-out", "--exclude=logo")
 	l.backup("database-left-out", "--exclude=db.sqlite3")
 	broken := func(tag, damage string) {
 		l.Helper()
@@ -155,6 +170,7 @@ func TestPaperlessSQLite(t *testing.T) {
 	run("stale", model.Fail, "Paperless was in use", "60 days")
 	run("documents-left-out", model.Fail, "Every document", "is not in the backup")
 	run("thumbnails-left-out", model.Fail, "has its thumbnail", "thumbnails/000000")
+	run("logo-left-out", model.Fail, "The logo is there", "logo/")
 	run("one-document-lost", model.Fail, "1 of 5 files", "Letter to gran")
 	run("one-document-cut-off", model.Fail, "No document is damaged", "document 1, ", "Letter to gran")
 	run("one-document-damaged", model.Fail, "No document is damaged", "document 1, ", "Letter to gran")

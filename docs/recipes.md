@@ -15,6 +15,8 @@ Paths are the ones inside the backup. A folder backed up as `/srv/cloud` is `srv
 
 **Versions must match your live server.** The defaults are only a starting point. An older database server may refuse a newer dump, and an app may refuse data from a newer version. Then the drill fails although the backup is fine. When you upgrade the live app, change the drill too.
 
+**Dump the whole database.** A dump that stops early fails. But if you left out the rows of a table, as with `--exclude-table-data` or `--ignore-table-data`, a recipe only notices when it counts that table or compares it with files.
+
 ### vaultwarden
 
 ```yaml
@@ -44,7 +46,7 @@ vars:
   postgres: "17.12"
 ```
 
-Checks that the dump loads, is recent and holds accounts; that every file the database lists for a user is on disk with the right size; that every app that is switched on is there; and that Nextcloud starts, is installed, and needs no upgrade.
+Checks that the dump loads, is recent and holds accounts; that every file the database lists for a user or a group folder is on disk with the right size; that every app that is switched on is there; and that Nextcloud starts, is installed, and needs no upgrade.
 
 - For PostgreSQL only. Make the dump with `pg_dump`, in plain SQL or with `--format=custom`. For one by `pg_dumpall`, set `database` to the name of the live database.
 - `version` must be the live server's. If Nextcloud does not work because it is another one, the drill is an `ERROR` that names the right one. Tested with Nextcloud 28 to 34.
@@ -56,7 +58,9 @@ Checks that the dump loads, is recent and holds accounts; that every file the da
 - With LDAP, folders named by a "home folder naming rule" are found if they are inside the data folder.
 - With a single sign-on, the login page is opened with `?direct=1`, which shows Nextcloud's own.
 - An app that is switched on and missing from `html` fails the drill. If it is missing on the live server too, switch it off there with `occ app:disable`, or raise `max_apps_missing`.
-- Not checked: files in the trash, old versions, group folders, external storage, and object storage as the main storage. With server-side encryption, the keys must be in the backup too: `data/files_encryption` and the folder of the same name in each user's folder.
+- What `config.php` names outside the backup does not matter: log files, temporary folders, caches, certificates, a proxy.
+- Of Nextcloud's own program files, only those that the login page needs are tested. The same version has them all.
+- Not checked: files in the trash, old versions, users' pictures and other files in `appdata_*`, a theme of your own, external storage, and group folders if the path of the live data folder is very long. With object storage as the main storage the drill fails. With server-side encryption, the keys must be in the backup too: `data/files_encryption` and the folder of the same name in each user's folder.
 
 ### nextcloud-mysql
 
@@ -107,7 +111,7 @@ vars:
   version: 17.0.5
 ```
 
-Checks that the database is undamaged, has users and was in use shortly before the backup; that the key for stored secrets is there; that every repository is there, undamaged by `git fsck`, and at the commits the database knows; that every tag is there; that the database knows every repository on disk; that attachments, LFS files and packages are there with the right size; and that Forgejo runs on the data.
+Checks that the database is undamaged, has users and was in use shortly before the backup; that the key for stored secrets is there; that every repository is there, undamaged by `git fsck`, and at the commits the database knows; that every tag is there; that the database knows every repository on disk; that attachments, LFS files and packages are there with the right size, and uploaded avatars at all; and that Forgejo runs on the data.
 
 - For the default SQLite database; for others see below. And for the normal image only, not the rootless one, whose folders are laid out differently.
 - Tested with Forgejo 7 to 17. A `version` newer than the live server is fine: Forgejo then brings the copy up to date.
@@ -116,7 +120,8 @@ Checks that the database is undamaged, has users and was in use shortly before t
 - `SECRET_KEY` must be in `app.ini`, or in the data folder if `SECRET_KEY_URI` names a file: without it, two-factor logins and stored passwords are lost. If you keep it elsewhere, make sure you have a copy and set `secret_key_elsewhere: "yes"`. An empty one is accepted: then the live server uses its built-in key too.
 - `git fsck` reads every object. With many large repositories, raise `timeout` in the drill.
 - Commits that `git fsck` finds oddly written are accepted, as old projects have them.
-- Not checked: whether a wiki that is gone was ever there, avatars, the files of Actions, and storage moved elsewhere in `app.ini`, such as S3. For attachments, LFS files or packages kept elsewhere the check fails.
+- Paths, key files, S3, Redis and search servers that `app.ini` names do not matter: the drill leaves those settings out of its copy. But repositories, attachments, LFS files, packages and avatars must be in the data folder, in the places the image gives them. If you keep some elsewhere, the drill fails.
+- Not checked: whether a wiki that is gone was ever there, whether the database lacks a branch or tag that a repository has, the logs and artifacts of Actions, and the keys that Forgejo makes anew if they are gone. Without the `ssh` folder, everyone who uses SSH gets a warning about a changed host key.
 
 ### forgejo-postgres, forgejo-mysql
 
@@ -165,7 +170,7 @@ vars:
   postgres: "18.7"
 ```
 
-Checks that the dump loads, is recent and holds accounts and documents; that the original and the archived PDF of every document are on disk; that every file matches the checksum Paperless stored for it, or is named; that the thumbnails are there; and that Paperless starts.
+Checks that the dump loads, is recent and holds accounts and documents; that the original and the archived PDF of every document are on disk; that every file matches the checksum Paperless stored for it, or is named; that the thumbnails are there, and the logo if you gave Paperless one; and that Paperless starts.
 
 - For PostgreSQL, the choice Paperless's installer suggests; for SQLite see below. Make the dump with `pg_dump`, in plain SQL or with `--format=custom`. For one by `pg_dumpall`, set `database` to the name of the live database.
 - A backup without the thumbnails fails, although Paperless can make them again.
@@ -341,14 +346,16 @@ Checks that the files match the list `pg_basebackup` made, if there is one; that
 - [Sources](sources.md#command) shows how to restore from pgBackRest and WAL-G. `pg_basebackup` must write a folder, its default, and not tar files.
 - **The WAL the backup needs must be in `pg_wal`.** `pg_basebackup` puts it there. The restored settings for fetching WAL are not used, as the drill has no way to your archive. Missing WAL is a `FAIL`.
 - `image` must have the same major version, or the drill is an `ERROR`. Use the variant the live server runs, such as `17.12-alpine`: another C library sorts text differently, and its indexes then look damaged. It also needs your extensions.
+- Do not copy over an older copy: if that breaks off, some files stay old. The drill notices this as far back as the WAL still in `pg_wal` goes. If that does not say how the last transaction ended, and `pg_xact` does not either, it is an `ERROR`. That also happens right after a crash, until the server has written something new.
 - A copy of a running server without `backup_label` is an `ERROR`. It can be damaged in ways nobody sees. If it is an atomic filesystem snapshot, set `snapshot: "yes"`.
 - For tablespaces, put each folder in the place of the link to it in `pg_tblspc`.
 - Without checksums (`SHOW data_checksums`), a changed letter inside a row goes unnoticed. PostgreSQL 18 uses them unless told not to.
 - If a table was cut short in a copy of a running server, and has no B-tree index, the drill may only be able to say that rows may be missing: an `ERROR`.
 - Empty pages inside a table, as after a power cut or a read error, are a `FAIL` if a B-tree index points to them. In a table without one they go unnoticed, even with checksums: a crash can leave such pages in a healthy table too.
 - Indexes other than B-trees are only covered by the checksums. A table without a B-tree index that lost its end is noticed up to PostgreSQL 17, and only if it was vacuumed or analysed since it grew.
-- The server runs with settings of its own. If the query needs a library loaded at the start, name it in `preload`.
+- The server runs with settings of its own, so files or servers that yours name do not matter. Whether `postgresql.conf` and `pg_hba.conf` are in the backup is not checked: on Debian they are in `/etc/postgresql`. Keep them too. If the query needs a library loaded at the start, name it in `preload`.
 - Everything is read several times. For a large database, raise `timeout` in the drill.
+- Not checked: `pg_commit_ts`, the times of commits, which few servers record.
 - For PostgreSQL 14 and newer.
 
 ### mysql

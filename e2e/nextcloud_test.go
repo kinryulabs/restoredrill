@@ -64,7 +64,10 @@ func testNextcloud(t *testing.T, version string) {
 	// Sends visitors from the login page to a server that a drill cannot reach.
 	web(`php occ app:install user_oidc
 		php occ user_oidc:provider sso --clientid=x --clientsecret=y --discoveryuri=https://sso.example.com/.well-known/openid-configuration
-		php occ config:app:set user_oidc allow_multiple_user_backends --value=0`)
+		php occ config:app:set user_oidc allow_multiple_user_backends --value=0
+		php occ app:install groupfolders
+		php occ groupfolders:group "$(php occ groupfolders:create Family | tail -n 1)" admin read write`)
+	l.request("PUT", "http://admin:"+fakePassword+"@"+strings.TrimPrefix(url, "http://")+"/remote.php/dav/files/admin/Family/tree.txt", nil, strings.NewReader("Gran, mum, me"))
 	l.sh("", "podman", "exec", db, "createdb", "--username=liveuser", "nothing")
 
 	// As the manual says: maintenance mode on, then dump, then copy the files.
@@ -74,6 +77,10 @@ func testNextcloud(t *testing.T, version string) {
 			$CONFIG["redis"] = ["host" => "live-redis.example", "port" => 6379, "password" => "not-a-real-password"];
 			$CONFIG["trusted_domains"] = ["cloud.example.com"];
 			$CONFIG["overwriteprotocol"] = "https";
+			$CONFIG += ["log_type" => "systemd", "log_type_audit" => "systemd", "logfile" => "/var/log/cloud/cloud.log", "logfile_audit" => "/var/log/cloud/audit.log",
+				"tempdirectory" => "/ssd/tmp", "cache_path" => "/ssd/cache/\$user", "updatedirectory" => "/ssd/update", "skeletondirectory" => "/srv/skeleton",
+				"default_certificates_bundle_path" => "/srv/ca.crt", "openssl" => ["config" => "/srv/openssl.cnf"], "proxy" => "live-proxy.example:3128",
+				"overwritehost" => "cloud.example.com", "overwritewebroot" => "/cloud", "mail_smtphost" => "live-mail.example", "theme" => "ours", "config_is_read_only" => true];
 			$CONFIG["apps_paths"] = [["path" => "/srv/cloud/apps", "url" => "/apps", "writable" => false], ["path" => "/srv/cloud/custom_apps", "url" => "/custom_apps", "writable" => true]];
 			file_put_contents("config/config.php", "<?php\n\$CONFIG = " . var_export($CONFIG, true) . ";\n");'
 		rm config/apps.config.php # only the image has it, and it would win`)
@@ -113,6 +120,7 @@ func testNextcloud(t *testing.T, version string) {
 	with := func(more string) []string { return append(small[:len(small):len(small)], "--exclude="+more) }
 	l.backup("small", small...)
 	l.backup("files-left-out", with(l.live+"/nextcloud/html/data/someone/files")...)
+	l.backup("group-folders-left-out", with("__groupfolders")...)
 	l.backup("app-left-out", with("user_oidc")...)
 	l.asRoot("mv nextcloud/html/custom_apps nextcloud/html/apps-extra")
 	l.backup("apps-in-another-folder", small...)
@@ -137,6 +145,7 @@ func testNextcloud(t *testing.T, version string) {
 	if version != recipeDefault(t, "nextcloud", "version") {
 		run("healthy-without-program-files", "small", model.Pass, "dump.sql")
 		run("app-left-out", "app-left-out", model.Fail, "dump.sql", "switched on is there", "user_oidc is missing")
+		run("group-folders-left-out", "group-folders-left-out", model.Fail, "dump.sql", "missing", "__groupfolders/1/tree.txt")
 		run("one-file-lost", "one-file-lost", model.Fail, "dump.sql", "missing", "someone/files/photo.jpg")
 		for _, tag := range []string{"healthy", "small"} {
 			l.drill(drill{name: "another-version-" + tag, tag: tag, recipe: "nextcloud", want: model.Error, says: []string{"Nextcloud runs", "set version to " + version},
@@ -159,6 +168,7 @@ func testNextcloud(t *testing.T, version string) {
 	run("ldap-folder-lost", "small", model.Fail, "ldap.sql", "Every file the users stored", "people/jdoe/files/")
 	run("app-left-out", "app-left-out", model.Fail, "dump.sql", "switched on is there", "user_oidc is missing")
 	run("files-left-out", "files-left-out", model.Fail, "dump.sql", "Every file the users stored", "missing")
+	run("group-folders-left-out", "group-folders-left-out", model.Fail, "dump.sql", "1 of ", "missing", "__groupfolders/1/files/tree.txt")
 	run("one-file-lost", "one-file-lost", model.Fail, "dump.sql", "missing", "someone/files/photo.jpg")
 	run("one-file-cut-off", "one-file-cut-off", model.Fail, "dump.sql", "wrong size", "someone/files/photo.jpg")
 	run("config-left-out", "config-left-out", model.Fail, "dump.sql", "does not contain", "config.php")

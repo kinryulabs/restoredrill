@@ -11,7 +11,7 @@ vars:
   used_within: {help: "someone logged in, pushed or commented at most this long before the backup; empty to skip", default: "30d"}
   max_branches_off: {help: "branches that may be at another commit than the database says, tags that may be missing, or repositories the database does not know, for backups made while people were working", default: "0"}
   secret_key_elsewhere: {help: "yes if you keep SECRET_KEY outside the data folder, and have a copy of it", default: "no"}
-  max_missing: {help: "attachments, LFS files and packages that may be missing or have the wrong size", default: "0"}
+  max_missing: {help: "attachments, LFS files, packages and uploaded pictures that may be missing or have the wrong size", default: "0"}
   dump_age: {help: "the dump was written at most this long before the backup; empty to skip", default: "2d"}
 services:
   - name: database
@@ -68,22 +68,26 @@ services:
     image: "codeberg.org/forgejo/forgejo:${version}"
     mounts:
       - {from: "${data}", to: /data}
-    # Keeps app.ini as it was in the backup, and takes out the settings of single queues,
-    # which may name a Redis server too. Then does what the image does.
+    # Keeps app.ini as it was in the backup, and takes out what can name something that only
+    # the live server has: paths, files with keys, S3, and the Redis server of a single
+    # queue. Without them, Forgejo uses its folders in /data. Then does what the image does.
     command:
       - sh
       - -c
       - |
         cp /data/gitea/conf/app.ini /tmp/restored.ini &&
-          awk '/^[ \t]*\[/ { skip = /^[ \t]*\[[ \t]*queue\./ } !skip' /tmp/restored.ini > /data/gitea/conf/app.ini
+          awk '/^[ \t]*\[/ { skip = /^[ \t]*\[[ \t]*(queue|storage|log)[]. \t]/ }
+            !skip && !/^[ \t]*(([A-Z0-9_]+_)?(PATH|FILE|URI)|STORAGE_TYPE|MINIO_[A-Z0-9_]+)[ \t]*=/' /tmp/restored.ini > /data/gitea/conf/app.ini
         exec s6-svscan /etc/s6 # in /bin or /usr/bin, by version
-    # The image writes these over the restored app.ini, which may name a certificate, a
-    # Redis or search server, files with keys, or another port.
+    # The image writes these over the restored app.ini, which may name a Redis or search
+    # server, or another port.
     env:
       FORGEJO____RUN_USER: git
       FORGEJO__server__PROTOCOL: http
       FORGEJO__server__USE_PROXY_PROTOCOL: "false"
       FORGEJO__server__START_SSH_SERVER: "false"
+      FORGEJO__server__APP_DATA_PATH: /data/gitea
+      FORGEJO__repository__ROOT: /data/git/repositories
       FORGEJO__log__MODE: console
       FORGEJO__log__ROOT_PATH: /data/gitea/log
       FORGEJO__server__HTTP_ADDR: ""
@@ -99,10 +103,6 @@ services:
       FORGEJO__queue__TYPE: channel
       FORGEJO__indexer__ISSUE_INDEXER_TYPE: db # reads no index from the backup
       FORGEJO__indexer__REPO_INDEXER_ENABLED: "false"
-      FORGEJO__security__SECRET_KEY_URI: ""
-      FORGEJO__security__INTERNAL_TOKEN_URI: ""
-      FORGEJO__server__LFS_JWT_SECRET_URI: ""
-      FORGEJO__oauth2__JWT_SECRET_URI: ""
     ready:
       http: {url: "http://forgejo:3000/api/healthz"}
       timeout: 10m # a newer version first brings the database up to date
@@ -140,7 +140,8 @@ checks:
     root: "${data}/git/repositories"
     min: "${min_repos}"
   - type: files_match
-    name: Every attachment, LFS file and package is there in full
+    name: Every attachment, LFS file, package and uploaded picture is there in full
+    # Pictures of users and repositories that Forgejo draws itself have shorter names.
     # Forgejo 7 has no column external_url yet; there, the name means the one of "older".
     service: database
     query: >-
@@ -151,6 +152,10 @@ checks:
       FROM lfs_meta_object
       UNION SELECT 'gitea/packages/' || substr(hash_sha256, 1, 2) || '/' || substr(hash_sha256, 3, 2) || '/' || hash_sha256, size
       FROM package_blob
+      UNION SELECT 'gitea/avatars/' || avatar, NULL
+      FROM "user" WHERE length(avatar) = 64
+      UNION SELECT 'gitea/repo-avatars/' || avatar, NULL
+      FROM repository WHERE length(avatar) = 64
     root: "${data}"
     min: 0 # a server without any is fine
     max_missing: "${max_missing}"
