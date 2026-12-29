@@ -22,6 +22,7 @@ done
 $run exec und-live psql --quiet --username=postgres --command='CREATE TABLE orders AS SELECT generate_series(1, 5000) AS id'
 $run exec und-live pg_dump --username=postgres postgres > "$dir/backup/good.sql"
 head -c 20000 "$dir/backup/good.sql" > "$dir/backup/cut.sql"
+touch -d "1 hour ago" "$dir/backup/cut.sql" # else it might still be being written
 
 # An app on restored files: mounts, the http probe and files owned by another user.
 mkdir -p "$dir/backup/site"
