@@ -131,8 +131,13 @@ func testImmich(t *testing.T, live release) {
 	dump := func(to string) {
 		l.Helper()
 		l.asRoot("rm -f immich/library/backups/*.sql.gz")
-		p.call("POST", "/jobs", map[string]string{"name": "backup-database"}, nil)
+		var asked time.Time
 		l.wait("immich writes a dump", func() error {
+			// Older versions now and then give up: "Gzip exited with code 0 but pgdump exited with null".
+			if time.Since(asked) > time.Minute {
+				p.call("POST", "/jobs", map[string]string{"name": "backup-database"}, nil)
+				asked = time.Now()
+			}
 			_, err := l.try("", "sh", "-ec", "ls immich/library/backups/immich-db-backup-*.sql.gz")
 			return err
 		})
