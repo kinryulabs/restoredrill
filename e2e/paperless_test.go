@@ -71,6 +71,7 @@ func testPaperless(t *testing.T, version string) {
 		}
 		return nil
 	})
+	l.logo(url, login)
 	// In the trash, but still on disk.
 	l.request("DELETE", url+"/api/documents/"+query("SELECT id FROM documents_document WHERE title = 'Recipe'")+"/", map[string]string{"Authorization": login}, nil)
 	dump("good.sql", "livepaper")
@@ -98,6 +99,7 @@ func testPaperless(t *testing.T, version string) {
 	l.backup("documents-left-out", "--exclude=documents")
 	l.backup("originals-left-out", "--exclude=originals")
 	l.backup("thumbnails-left-out", "--exclude=thumbnails")
+	l.backup("logo-left-out", "--exclude=logo")
 	broken := func(tag, damage string) {
 		l.asRoot("cp -a paperless good; cd paperless/media/documents; " + damage)
 		l.backup(tag, "--exclude="+l.live+"/good")
@@ -141,6 +143,7 @@ func testPaperless(t *testing.T, version string) {
 	run("archived-pdf-lost", "archived-pdf-lost", model.Fail, "good.sql", "1 of 4 files", "archive/")
 	run("archived-pdf-cut-off", "archived-pdf-cut-off", model.Fail, "good.sql", "No document is damaged", "archive/", "Receipt.pdf")
 	run("thumbnails-left-out", "thumbnails-left-out", model.Fail, "good.sql", "has its thumbnail", "thumbnails/000000")
+	run("logo-left-out", "logo-left-out", model.Fail, "good.sql", "The logo is there", "logo/")
 	run("dump-missing", "healthy", model.Fail, "gone.sql", "does not contain", "gone.sql")
 	run("dump-empty", "healthy", model.Fail, "empty.sql", "is empty")
 	run("dump-cut-off", "healthy", model.Fail, "cut.sql", "stops before its end")
