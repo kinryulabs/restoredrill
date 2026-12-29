@@ -190,7 +190,19 @@ END`)
 	// An integration added by hand, as after its set-up in the browser.
 	l.asRoot(`cd homeassistant/.storage
 		sed -i 's/^    "entries": \[/&\n      {"created_at":"2026-01-01T00:00:00+00:00","data":{},"disabled_by":null,"discovery_keys":{},"domain":"teapot","entry_id":"01J00000000000000000TEAP0T","minor_version":1,"modified_at":"2026-01-01T00:00:00+00:00","options":{},"pref_disable_new_entities":false,"pref_disable_polling":false,"source":"user","subentries":[],"title":"Teapot","unique_id":null,"version":1},/' core.config_entries
-		grep -q teapot core.config_entries`)
+		grep -q teapot core.config_entries
+		# One that a new version of Home Assistant no longer has. Its entry stays, and works no more.
+		python3 -I - <<'END'
+import copy, json
+def change(name, key, more):
+    with open(name) as f: d = json.load(f)
+    rows = d["data"][key]
+    rows.append(dict(copy.deepcopy(rows[0]), **more))
+    with open(name, "w") as f: json.dump(d, f, indent=2)
+change("core.config_entries", "entries", {"domain": "kiln", "entry_id": "01J000000000000000000K1LN0", "title": "Kiln"})
+change("core.entity_registry", "entities", {"entity_id": "sensor.kiln", "id": "0123456789abcdef0123456789abcd00", "unique_id": "kiln-1", "platform": "kiln",
+    "config_entry_id": "01J000000000000000000K1LN0", "device_id": None, "capabilities": None, "original_name": "Kiln"})
+END`)
 	serve("homeassistant-again")
 	l.wait("home assistant runs again", func() error {
 		form := url.Values{"grant_type": {"refresh_token"}, "refresh_token": {login.Refresh}, "client_id": {client}}
@@ -203,6 +215,9 @@ END`)
 		return running()
 	})
 	l.wait("the teapot is hot", func() error { _, err := call("GET", "/api/states/teapot.kitchen", "", ""); return err })
+	if out, err := call("GET", "/api/states/sensor.kiln", "", ""); err != nil || !strings.Contains(out, "unavailable") {
+		l.Fatal("the kiln: ", out, err)
+	}
 	time.Sleep(10 * time.Second)
 	l.backup("live")
 	l.stop(app)

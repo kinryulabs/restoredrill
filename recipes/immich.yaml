@@ -130,7 +130,7 @@ checks:
       WHERE NOT a."isExternal" AND NOT a."isOffline" AND a.status <> 'deleted') p
       CROSS JOIN (SELECT coalesce((SELECT rtrim(value->>'location', '/') FROM system_metadata
       WHERE key = 'MediaLocation'), '/data') || '/' AS folder) m
-      WHERE p.path <> ''
+      WHERE p.path <> '' AND p.path NOT LIKE '%/encoded-video/%'
     root: "${upload}"
     min: 0
     max_missing: "${max_missing}"

@@ -287,6 +287,7 @@ Checks that the history is undamaged and recent; that the files in `.storage` wi
 - The restored copy cannot reach your devices, so they show up as unavailable. That is expected and not a failure.
 - An automation counts as lost if it last worked according to the history, and is gone after the restore. If your history leaves out automations, this is not noticed.
 - A missing integration that is only set up in `configuration.yaml` is noticed if one of its entities still worked when the backup was made. If its entities have no unique ID, that takes `home-assistant.log` in the backup. Whether single files of an integration are missing is not checked.
+- An integration does not count as lost if nothing of it worked any more when the backup was made, such as one that Home Assistant has dropped. One that you added yourself still counts if `home-assistant.log` in the backup names it.
 - If it reports an integration that you deleted from `custom_components` long ago, remove its entry on the live server, or raise `max_missing`.
 - The live server's port, address and certificate, under `http`, are taken out of the throwaway copy, also in packages and included files.
 - Folders outside `/config` that the settings name, as in `allowlist_external_dirs` and `media_dirs`, are made for the drill, and stay empty. If the settings include a file from outside `/config`, or an `!env_var` without a default, Home Assistant cannot start normally, and the drill ends in an error that names it. Give the variable a default: `!env_var NAME something`.

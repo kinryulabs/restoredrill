@@ -16,6 +16,9 @@ import (
 // The smallest thing that starts and ends like a PDF file.
 var letterPDF = []byte("%PDF-1.4\n" + strings.Repeat("% Dear gran\n", 500) + "%%EOF\n")
 
+// scanPDF is as some printers write it: lines for the printer come first. Newer PDFs end in packed data.
+var scanPDF = append([]byte("\x1b%-12345X@PJL JOB\r\n@PJL ENTER LANGUAGE=PDF\r\n"), append(bytes.Repeat([]byte("%PDF-1.7\n\x01\x02\x03\n"), 300), "%%EOF\n"...)...)
+
 // uploadForm makes the body of an upload.
 func uploadForm(l *lab, fields map[string]string, field, name string, content []byte) (contentType string, body *bytes.Buffer) {
 	l.Helper()
@@ -100,6 +103,7 @@ func testBookStack(t *testing.T, live release) {
 	post("pages", map[string]string{"book_id": book, "name": "Soup", "markdown": "Water, *salt*"})
 	upload("image-gallery", "image", "bread.jpg", map[string]string{"type": "gallery", "uploaded_to": bread}, photo(l, 1))
 	upload("attachments", "file", "letter.pdf", map[string]string{"name": "Letter", "uploaded_to": bread}, letterPDF)
+	upload("attachments", "file", "scan.pdf", map[string]string{"name": "Scan", "uploaded_to": bread}, scanPDF)
 	upload("attachments", "file", "notes.txt", map[string]string{"name": "Notes", "uploaded_to": bread}, []byte("Dear gran"))
 	upload("attachments", "file", "empty.txt", map[string]string{"name": "Nothing", "uploaded_to": bread}, nil)
 	upload("attachments", "file", "song.mp3", map[string]string{"name": "Song", "uploaded_to": bread}, []byte("ID3 la la la"))
@@ -155,7 +159,7 @@ END
 		l.asRoot("rm -r bookstack; mv good bookstack")
 	}
 	const image = `f=$(find uploads/images/gallery -name '*.jpg' -not -path '*thumbs-*' -not -path '*scaled-*'); [ -f "$f" ]; `
-	const letter = `f=$(find files -name '*-pdf'); [ -f "$f" ]; `
+	const letter = `f=$(grep -rl gran files --include='*-pdf'); [ -f "$f" ]; `
 	broken("secure-images", "for d in uploads/images/*; do [ $d = uploads/images/system ] || mv $d images/; done")
 	broken("only-www", "cd ..; find . -mindepth 1 -maxdepth 1 -not -name www -exec rm -r {} +")
 	broken("settings-lost", "rm .env")
@@ -183,7 +187,7 @@ END
 		}
 		l.drill(drill{name: name, tag: tag, recipe: "bookstack", want: want, says: says, vars: vars})
 	}
-	run("healthy", "healthy", model.Pass, "good.sql", "Every attachment", "All 4 files")
+	run("healthy", "healthy", model.Pass, "good.sql", "Every attachment", "All 5 files")
 	run("healthy-all-databases", "healthy", model.Pass, "all.sql", "Every attachment")
 	run("secure-images", "secure-images", model.Pass, "good.sql", "Every uploaded image")
 	run("time-zone", "healthy", model.Pass, "time-zone.sql", "BookStack was in use")
@@ -198,7 +202,7 @@ END
 	run("one-image-lost", "one-image-lost", model.Fail, "good.sql", "Every uploaded image", "missing")
 	run("one-image-cut-off", "one-image-cut-off", model.Fail, "good.sql", "is cut off", ".jpg")
 	run("one-image-scrambled", "one-image-scrambled", model.Fail, "good.sql", "cut off or scrambled", ".jpg")
-	run("one-attachment-lost", "one-attachment-lost", model.Fail, "good.sql", "Every attachment", "1 of 4 files", "missing")
+	run("one-attachment-lost", "one-attachment-lost", model.Fail, "good.sql", "Every attachment", "1 of 5 files", "missing")
 	run("one-attachment-cut-off", "one-attachment-cut-off", model.Fail, "good.sql", "is cut off", "-pdf")
 	run("one-attachment-scrambled", "one-attachment-scrambled", model.Fail, "good.sql", "scrambled", "-pdf")
 	run("one-attachment-emptied", "one-attachment-emptied", model.Fail, "good.sql", "is cut off", "-mp3")

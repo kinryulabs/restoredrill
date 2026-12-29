@@ -219,6 +219,8 @@ checks:
             $last = preg_match_all('/\xff\xda\x00[\x08\x0a\x0c\x0e][\x01-\x04]/', $all, $m, PREG_OFFSET_CAPTURE) ? end($m[0])[1] : 0;
             return strpos($all, "\xff\xd9", $last) === false;
           }
+          // Some printers and old programs write a few lines of their own before the start of a PDF.
+          if (preg_match('/[-.]pdf$/i', $file) && strpos((string) file_get_contents($file, false, null, 0, 1024), "%PDF-")) return !str_contains($tail, "%%EOF");
           // Attachments are called something-pdf. Text and other known kinds are left alone: they were
           // called that on the live server too. An office file with a password starts like an old one.
           if (preg_match('/^(?:....ftyp|GIF8|BM|II\*|MM\x00|\xd0\xcf\x11\xe0|Rar!|7z|\x1f\x8b)/s', $head)) return false;
