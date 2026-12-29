@@ -97,6 +97,12 @@ func TestPostgres(t *testing.T) {
 	dump("good.custom", "pg_dump -U postgres -Fc shop")
 	dump("good.tar", "pg_dump -U postgres -Ft shop")
 	dump("creates-shop.sql", "pg_dump -U postgres --create shop")
+	// For such a view, pg_dump --clean first makes one without rows, of types that are gone.
+	sql("shop", `CREATE SCHEMA office; CREATE TYPE office.state AS ENUM ('open'); CREATE TABLE office.visits (id int PRIMARY KEY, name text, state office.state);
+		CREATE VIEW office.per_visit AS SELECT v.id, v.name, count(o.id), v.state FROM office.visits v LEFT JOIN orders o ON o.id = v.id GROUP BY v.id;
+		CREATE FUNCTION same(text, text) RETURNS boolean LANGUAGE sql AS 'SELECT $1 = $2'; CREATE OPERATOR === (LEFTARG = text, RIGHTARG = text, FUNCTION = same)`)
+	dump("clean.sql", "pg_dump -U postgres --clean shop")
+	dump("clean-if-exists.sql", "pg_dump -U postgres --clean --if-exists shop")
 	dump("all.sql", "pg_dumpall -U postgres")
 	// The drill's server has neither this folder nor this language.
 	l.sh("", "podman", "exec", db, "sh", "-ec", "mkdir /fast; chown postgres /fast; localedef --no-archive -i en_GB -f UTF-8 en_GB.UTF-8")
@@ -119,6 +125,8 @@ func TestPostgres(t *testing.T) {
 
 	l.commonDrills()
 	l.run("healthy-custom-format", model.Pass, "good.custom", nil, "returned 20,000")
+	l.run("healthy-clean", model.Pass, "clean.sql", nil, "returned 20,000")
+	l.run("healthy-clean-if-exists", model.Pass, "clean-if-exists.sql", nil, "returned 20,000")
 	l.run("healthy-pg_dumpall", model.Pass, "all.sql", nil, "returned 20,000")
 	l.run("healthy-created-in-a-tablespace", model.Pass, "creates-abroad.sql", map[string]string{"database": "abroad", "query": "SELECT count(*) FROM a", "min": "1"}, "returned 1")
 	l.run("healthy-tablespace-and-language", model.Pass, "all-abroad.sql", nil, "returned 20,000")
@@ -154,6 +162,7 @@ func testMySQL(t *testing.T, image string) {
 	dump("no-rows.sql", "shop")
 	l.must(try("USE shop; SET GLOBAL event_scheduler = OFF; CREATE EVENT tidy ON SCHEDULE EVERY 1 SECOND DO DELETE FROM orders LIMIT 100"))
 	l.must(try(`USE shop; INSERT INTO orders (note) SELECT md5(rand()) FROM digits a, digits b, digits c, digits d, digits e WHERE e.d < 2;`))
+	l.must(try("SET GLOBAL log_bin_trust_function_creators = 1; USE shop; CREATE FUNCTION many() RETURNS int RETURN (SELECT count(*) FROM orders)"))
 	dump("good.sql", "--routines --triggers --events shop")
 	dump("creates-shop.sql", "--databases shop")
 	// MySQL 8 protects an account that has defined something.
@@ -200,7 +209,7 @@ func TestPostgresExtensions(t *testing.T) {
 			l.sh(tc.tables, "podman", "exec", "--interactive", db, "psql", "--quiet", "--username=postgres", "--dbname=shop")
 			l.sh("", "mkdir", "dumps")
 			for file, command := range map[string]string{"plain": "pg_dump -U postgres shop", "custom": "pg_dump -U postgres -Fc shop", "all": "pg_dumpall -U postgres",
-				"clean": "pg_dump -U postgres --clean --if-exists shop", "all-clean": "pg_dumpall -U postgres --clean --if-exists"} {
+				"clean": "pg_dump -U postgres --clean shop", "all-clean": "pg_dumpall -U postgres --clean --if-exists"} {
 				l.sh("", "sh", "-ec", `podman exec "$1" sh -ec "$2" > "$3"`, "sh", db, command, "dumps/"+file)
 			}
 			l.asRoot(`cd dumps; t=$(printf '\t'); grep -v "^4999$t\|${t}4999\$" plain > row-lost; head -n $(($(wc -l < plain) / 2)) plain > cut`)

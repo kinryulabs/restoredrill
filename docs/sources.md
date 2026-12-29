@@ -50,7 +50,7 @@ source:
 
 ## archive
 
-Tar files, plain or compressed, such as those of docker-volume-backup. Needs GNU tar, and `zstd` or `xz` for archives made with them. The newest match is used: by the dates in the names if all of them have one, else by file time. If its name is much older than its file, the result is an `ERROR`: a copy job may go on after the backup job has died.
+Tar files, plain or compressed, such as those of docker-volume-backup. Needs GNU tar, and `zstd`, `xz` or `lz4` for archives made with them. The newest match is used: by the dates in the names if all of them have one, else by file time. If its name is much older than its file, the result is an `ERROR`: a copy job may go on after the backup job has died.
 
 ```yaml
 source:
@@ -60,7 +60,7 @@ source:
 
 ## command
 
-Everything else. `time_command` prints when the newest backup was made, and after a space its name. `command` restores it into the folder it is started in, and finds that name in `$UNDISASTER_SNAPSHOT`. Without a zone the time counts as local. Printing nothing means there is no backup, which is a `FAIL`. If the command does not keep the files' dates, as with `age -d … > app.sql`, set the recipe's `dump_age` to `""`.
+Everything else. `time_command` prints when the newest backup was made, and after a space its name. The time is written as `2026-01-31T04:00:00Z` or in seconds since 1970. `command` restores it into the folder it is started in, and finds that name in `$UNDISASTER_SNAPSHOT`. Without a zone the time counts as local. Printing nothing means there is no backup, which is a `FAIL`. If the command does not keep the files' dates, as with `age -d … > app.sql`, set the recipe's `dump_age` to `""`.
 
 What these commands do is up to you: have them read, and not write. They have no terminal, so nothing can ask for a password, and `sudo` needs a `NOPASSWD` rule. A command that stops with an error gives `ERROR`, never `FAIL`, as nobody but the backup program knows what it means. With a pipe, only the last program counts, so start it with `bash -o pipefail -c`: `[bash, -o, pipefail, -c, "age -d … | tar -x"]`. And see that the program reads the backup itself, not a cache of its own on this machine, which would hide that the backup is gone.
 

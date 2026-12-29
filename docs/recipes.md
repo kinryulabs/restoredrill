@@ -13,7 +13,7 @@ A recipe is one YAML file. It says which containers bring an app back, and which
 
 Paths are the ones inside the backup. A folder backed up as `/srv/cloud` is `srv/cloud` in a recipe.
 
-**Versions must match your live server.** The defaults are only a starting point. An older database server may refuse a newer dump, and an app may refuse data from a newer version. Then the drill fails although the backup is fine. When you upgrade the live app, change the drill too.
+**Versions must match your live server.** The defaults are only a starting point. An older database server may refuse a newer dump, and an app may refuse data from a newer version. Then the drill does not pass although the backup is fine. When you upgrade the live app, change the drill too.
 
 **Dump the whole database.** A dump that stops early fails. But if you left out the rows of a table, as with `--exclude-table-data` or `--ignore-table-data`, a recipe only notices when it counts that table or compares it with files.
 
@@ -28,11 +28,11 @@ vars:
 
 Checks that the database is undamaged, has users and saved items, and was in use shortly before the backup; that every attachment and every file in a Send is on disk with the right size; and that Vaultwarden runs on the data.
 
-- For the default SQLite database only.
+- For the default SQLite database only. The drill reads `db.sqlite3`, not the copies that `/vaultwarden backup` writes. To test one of those, have your backup job put it in a folder of its own, named `db.sqlite3`, next to `attachments`, `sends` and `config.json`.
 - If you copy the folder while Vaultwarden runs, include `db.sqlite3-wal`. The newest changes are in there. Stopping Vaultwarden during the backup is safer.
 - `used_within` looks at the last time any device logged in or synced. Raise it for a vault that is rarely opened.
 - An upload that was broken off can leave an attachment or a Send in the database without a file. If the drill reports one that is also missing on the live server, delete it there, or raise `max_missing`.
-- Not checked: whether `config.json` is there, which holds what you set in the admin panel, and `rsa_key.pem`. Without that key everybody has to log in again, but nothing is lost.
+- Not checked: whether `config.json` is there and whole, which holds what you set in the admin panel, and `rsa_key.pem`. Without that key everybody has to log in again, but nothing is lost.
 
 ### nextcloud
 
@@ -60,7 +60,7 @@ Checks that the dump loads, is recent and holds accounts; that every file the da
 - An app that is switched on and missing from `html` fails the drill. If it is missing on the live server too, switch it off there with `occ app:disable`, or raise `max_apps_missing`.
 - What `config.php` names outside the backup does not matter: log files, temporary folders, caches, certificates, a proxy.
 - Of Nextcloud's own program files, only those that the login page needs are tested. The same version has them all.
-- Not checked: files in the trash, old versions, users' pictures and other files in `appdata_*`, a theme of your own, external storage, and group folders if the path of the live data folder is very long. With object storage as the main storage the drill fails. With server-side encryption, the keys must be in the backup too: `data/files_encryption` and the folder of the same name in each user's folder.
+- Not checked: files in the trash, old versions, users' pictures and other files in `appdata_*`, a theme of your own, external storage, and group folders if the path of the live data folder is very long. With object storage as the main storage the drill fails. With server-side encryption, the keys must be in the backup too: `data/files_encryption` and the folder of the same name in each user's folder. Then it is not noticed if a file lost less than 8 KB at its end, or if the keys of encrypted group folders are gone.
 
 ### nextcloud-mysql
 
@@ -151,13 +151,13 @@ vars:
 
 Checks the same as `forgejo`, and also that uploaded avatars and the files and logs of Actions are there, and that Gitea lists the repositories for an administrator.
 
-- For the default SQLite database and the normal image only, not the rootless one, whose folders are laid out differently.
+- For Gitea 1.21 or newer with the default SQLite database, and the normal image only, not the rootless one, whose folders are laid out differently.
 - Stopping Gitea during the backup is safest. If you copy the folder while it runs, include `gitea.db-wal` or `gitea.db-journal` when there is one: changes are in there. For a backup made while people push, raise `max_branches_off` a little.
 - If the drill reports branches that disagree although nobody pushed, run "Sync missed branches from git data to databases" under *Site administration*. If it reports a repository that is not in the database, look for it there under "Unadopted Repositories", and adopt or delete it.
 - Without `SECRET_KEY`, nobody with a second factor can log in, and stored passwords of mirrors are lost. If you give it to Gitea in the environment or, with `SECRET_KEY_URI`, in a file outside the data folder, keep it safe yourself and set `secret_key_elsewhere` to `"yes"`. A line without a value is fine: that is how the image sets Gitea up without the web page.
 - `git fsck` reads every object. With many large repositories, raise `timeout` in the drill.
 - For attachments, LFS files, packages, avatars or files of Actions kept elsewhere, such as in S3, the check fails.
-- Not checked: whether a wiki that is gone was ever there; the `hooks` in the repositories and `git/.ssh/authorized_keys`, which Gitea writes anew when asked to under *Site administration*; and the SSH host keys in `ssh`. Without those keys, `git` warns that the server has changed, but nothing is lost.
+- Not checked: whether a wiki that is gone was ever there; the references to pull requests; the `hooks` in the repositories and `git/.ssh/authorized_keys`, which Gitea writes anew when asked to under *Site administration*; and the SSH host keys in `ssh`. Without those keys, `git` warns that the server has changed, but nothing is lost.
 
 ### paperless
 
@@ -179,6 +179,7 @@ Checks that the dump loads, is recent and holds accounts and documents; that the
 - Files that a very old version encrypted (`.gpg`) are only checked for being there.
 - The `data` folder is not needed: with PostgreSQL it holds the search index, which Paperless builds again, and logs.
 - Keep `PAPERLESS_SECRET_KEY` and your other settings too. They are in your compose files, not in these folders, and the drill cannot check them.
+- Not checked: files that the database does not know, as when the dump is a little older than they are, and shared links to several documents, which Paperless can make again.
 - Not for the folder that `document_exporter` writes.
 
 ### paperless-sqlite
@@ -281,7 +282,7 @@ Checks that the history is undamaged and recent; that the files in `.storage` wi
 - Stopping Home Assistant during the backup is safest. If you copy the folder while it runs, include `home-assistant_v2.db-wal`: the newest history is in there. Without it, the drill only fails if more than `used_within` is lost.
 - The restored copy cannot reach your devices, so they show up as unavailable. That is expected and not a failure.
 - An automation counts as lost if it last worked according to the history, and is gone after the restore. If your history leaves out automations, this is not noticed.
-- A missing integration that is only set up in `configuration.yaml` is noticed if one of its entities still worked when the backup was made. Whether single files of an integration are missing is not checked.
+- A missing integration that is only set up in `configuration.yaml` is noticed if one of its entities still worked when the backup was made. If its entities have no unique ID, that takes `home-assistant.log` in the backup. Whether single files of an integration are missing is not checked.
 - If it reports an integration that you deleted from `custom_components` long ago, remove its entry on the live server, or raise `max_missing`.
 - The live server's port, address and certificate, under `http`, are taken out of the throwaway copy, also in packages and included files.
 - Folders outside `/config` that the settings name, as in `allowlist_external_dirs` and `media_dirs`, are made for the drill, and stay empty. If the settings include a file from outside `/config`, or an `!env_var` without a default, Home Assistant cannot start normally, and the drill ends in an error that names it. Give the variable a default: `!env_var NAME something`.
@@ -321,11 +322,11 @@ vars:
 Checks that the dump is complete, recent and loads without errors, that the database has tables, and that your query returns at least `min`.
 
 - **The query decides how much is proven.** Count something that grows, and only the recent part of it, as above. `SELECT 1` proves next to nothing.
-- `--format=custom` is the better choice: a piece that went missing from the middle is always noticed. In plain SQL that is certain only for compressed files.
+- `--format=custom` is the better choice: a piece that went missing from the middle is noticed, as long as the archive is compressed, which is the default. In plain SQL that is certain only for compressed files.
 - Plain SQL from `pg_dump` or `pg_dumpall` and `pg_dump --format=custom` work; plain SQL may be compressed with gzip, bzip2, zstd or xz. The directory and tar formats do not work: `pg_restore` can load half of a cut-off tar file without complaint.
 - For a `pg_dumpall` or `pg_dump --create` dump, set `database` to the name of the database inside it.
 - For extensions such as PostGIS, pgvector or TimescaleDB, set `image` to one that has them. For TimescaleDB, the image must have the version of the extension that the database uses. Those that the server must load at its start, such as pg_cron, need an image that does so without extra options; else the drill is an `ERROR`.
-- Missing roles do not matter: ownership, grants and row security policies are not part of the claim.
+- Missing roles do not matter, unless the dump was made with `--use-set-session-authorization`: ownership, grants and row security policies are not part of the claim.
 - Use an image at least as new as the `pg_dump` that wrote the dump, down to the last number. Newer dumps can hold commands that an older `psql` does not know.
 
 ### postgres-data
@@ -374,6 +375,7 @@ vars:
 - The default image is MySQL. For MariaDB, set `image`: dumps of one are not made for the other.
 - For a dump made with `--databases` or `--all-databases`, set `database` to the name inside it.
 - Do not use `--skip-comments` or `--compact`. They leave out the last line of the dump, by which a cut-off one is recognised.
+- Leave out `--system=all` of `mariadb-dump`: such a dump does not load on a new server.
 
 ### files
 

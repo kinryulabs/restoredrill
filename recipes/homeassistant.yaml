@@ -25,7 +25,7 @@ services:
             with open(store + name, encoding="utf-8") as f: return json.load(f)
         def save(name, data):
             with open(store + name, "w", encoding="utf-8") as f: json.dump(data, f)
-        found = {"damaged": [], "users": 0, "locked_out": 0, "token": "", "states": {}, "ids": {}, "integrations": [], "loose": []}
+        found = {"damaged": [], "users": 0, "locked_out": 0, "token": "", "states": {}, "ids": {}, "integrations": [], "loaded": []}
 
         core = ["auth", "core.config_entries", "core.device_registry", "core.entity_registry", "onboarding"]
         for name in core:
@@ -89,17 +89,17 @@ services:
                 if kind in ("automation", "script") + helpers and e["platform"] == kind or kind == "scene" and e["platform"] == "homeassistant":
                     found["states"][e["entity_id"]] = row[0]
                     found["ids"][f"{e['platform']} {e['unique_id']}"] = row[0]
-            # What worked since the last start, and is not in the list of entities, as it has no unique ID.
-            listed = {e["entity_id"] for e in registry}
-            found["loose"] = [name for name, state in db.execute("SELECT m.entity_id, s.state FROM states s JOIN states_meta m ON m.metadata_id = s.metadata_id "
-                "WHERE s.state_id IN (SELECT max(state_id) FROM states GROUP BY metadata_id) AND s.last_updated_ts >= (SELECT CAST(strftime('%s', max(start)) AS INT) FROM recorder_runs)")
-                if name not in listed and state not in (None, "unavailable", "unknown")]
             db.close()
         except (OSError, ValueError, KeyError, TypeError, sqlite3.Error): pass
         # "ignore" stands for a device that was found, and that nobody wanted to add.
         try: busy |= {e["domain"] for e in load("core.config_entries")["data"]["entries"] if not e.get("disabled_by") and e.get("source") != "ignore"}
         except (OSError, ValueError, KeyError, TypeError): pass
         found["integrations"] = sorted(busy)
+        # At its start, Home Assistant warns about each one that was added by hand.
+        try:
+            with open("/config/home-assistant.log", encoding="utf-8", errors="replace") as f:
+                found["loaded"] = sorted({m[1] for m in (re.search(r"We found a custom integration (\w+) ", line) for line in f) if m})
+        except OSError: pass
 
         # The live server's port, address and certificate are of no use here. They can also
         # be in a file of their own, as a package. There is no YAML library in this image.
@@ -206,10 +206,8 @@ services:
                 return os.path.isfile(added + "/manifest.json") and any(n.endswith(".py") for n in os.listdir(added))
             lost = [d for d in found["integrations"] if not there(d)]
             # Those without unique IDs are only known from configuration.yaml. It can name one that
-            # was removed long ago, so something that worked must be gone as well.
-            gone = {e.split(".")[0] for e in found["loose"] if e not in states}
-            for kind, d in settings["platforms"]:
-                if (kind in gone if kind else gone) and d not in lost and not there(d): lost.append(d)
+            # was removed long ago, so the log must show that it was there at the last start.
+            lost += [d for d in found["loaded"] if d in settings["platforms"] and d not in lost and not there(d)]
             if len(lost) > most: stop(1, "\n".join(f"custom_components/{d}" for d in lost))
       # The third runs right before Home Assistant. A folder outside /config that the settings
       # name has to exist, or Home Assistant does not accept them.
@@ -253,9 +251,9 @@ services:
                 for key, value in (part or {}).items():
                     kind = str(key).split(" ")[0] # "automation kitchen" is allowed too
                     if kind in ("automation", "script", "template"): look(kind, None, value)
-                    platforms.append(("", kind))
+                    platforms.append(kind)
                     for item in value if isinstance(value, list) else [value]:
-                        if isinstance(item, dict) and isinstance(item.get("platform"), str): platforms.append((kind, item["platform"]))
+                        if isinstance(item, dict) and isinstance(item.get("platform"), str): platforms.append(item["platform"])
             # Files without which a dashboard is empty, or the Zigbee devices have to be paired again.
             boards = settings.get("lovelace") or {}
             files = [b["filename"] for b in (boards.get("dashboards") or {}).values() if b.get("filename")]

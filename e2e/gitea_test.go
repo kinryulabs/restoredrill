@@ -54,6 +54,7 @@ func testGitea(t *testing.T, live release) {
 	f.user = "Boss"
 	f.addRepo("Letters")
 	f.post("/user/repos", map[string]any{"name": "empty"})
+	f.addRepo(".dotfiles")
 	f.post("/repos/Boss/Letters/branches", map[string]any{"new_branch_name": "feature/draft"})
 	// Gitea 1.22 makes the page, and then says that it does not find it.
 	_, _ = request("POST", strings.Replace(f.url, "://", "://Boss:"+fakePassword+"@", 1)+"/api/v1/repos/Boss/Letters/wiki/new",
@@ -120,6 +121,7 @@ db.commit()'`)
 	broken("settings-of-one-line", "echo 'APP_NAME = Gitea' > gitea/conf/app.ini")
 	broken("one-repository-lost", "rm -r git/repositories/boss/letters.git")
 	broken("one-object-lost", largest+`rm "$f"`)
+	broken("dot-repository-emptied", "find git/repositories/boss/.dotfiles.git/objects -type f -delete")
 	broken("one-object-cut-off", largest+`truncate -s 20 "$f"`)
 	broken("one-object-damaged", largest+`printf XX | dd of="$f" bs=1 seek=20 conv=notrunc 2>/dev/null`)
 	broken("branches-lost", letters+"rm -r refs/heads/* packed-refs 2>/dev/null || true")
@@ -160,6 +162,7 @@ db.commit()'`)
 	l.drill(drill{name: "keys-in-files-elsewhere", tag: "keys-in-files", recipe: "gitea", want: model.Pass, vars: map[string]string{"data": "gitea", "secret_key_elsewhere": "yes"}})
 	l.drill(drill{name: "keys-elsewhere", tag: "keys-lost", recipe: "gitea", want: model.Pass, vars: map[string]string{"data": "gitea", "secret_key_elsewhere": "yes"}})
 	run("one-repository-lost", model.Fail, "Every repository", "boss/letters.git", "missing")
+	run("dot-repository-emptied", model.Fail, "No repository or wiki is damaged", "boss/.dotfiles.git")
 	run("one-object-lost", model.Fail, "No repository or wiki is damaged")
 	run("one-object-cut-off", model.Fail, "No repository or wiki is damaged")
 	run("one-object-damaged", model.Fail, "No repository or wiki is damaged")

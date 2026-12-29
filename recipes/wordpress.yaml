@@ -83,6 +83,14 @@ services:
         function option($prefix, $name) {
           return $GLOBALS["db"]->query("SELECT option_value FROM $${prefix}options WHERE option_name = '$name'")->fetch_row()[0] ?? "";
         }
+        # Whether this is a network of sites. The image can also take that from the environment
+        # of the live container, which is not in the backup.
+        function network($prefix) {
+          if (file_exists("/multisite")) return true;
+          $config = (string) @file_get_contents("/var/www/html/wp-config.php");
+          return strpos($config, "WORDPRESS_CONFIG_EXTRA") !== false && $GLOBALS["db"]->query("SELECT count(*) FROM information_schema.tables
+            WHERE table_schema = DATABASE() AND table_name IN ('$${prefix}sitemeta', '$${prefix}blogs')")->fetch_row()[0] == 2;
+        }
         # Very old entries hold the full path on the live server.
         function upload($file) {
           $at = strpos($file, '/${uploads}/');
@@ -186,13 +194,25 @@ checks:
     service: database
     query: SELECT count(*) FROM ${table_prefix}users
     min: "${min_users}"
-  - type: sql
+  - type: exec
     name: Somebody may administer the site
-    service: database
-    query: >-
-      SELECT count(*) FROM ${table_prefix}users u JOIN ${table_prefix}usermeta m ON m.user_id = u.ID
-      WHERE m.meta_key = '${table_prefix}capabilities' AND m.meta_value LIKE '%"administrator"%'
-    min: 1
+    service: wordpress
+    show: true
+    command:
+      - php
+      - -r
+      - |
+        require "/checks.php";
+        $admins = $db->query("SELECT count(*) FROM $argv[1]users u JOIN $argv[1]usermeta m ON m.user_id = u.ID
+          WHERE m.meta_key = '$argv[1]capabilities' AND m.meta_value LIKE '%\"administrator\"%'")->fetch_row()[0];
+        if (!$admins && network($argv[1])) { # super admins need no role on the first site
+          $row = $db->query("SELECT meta_value FROM $argv[1]sitemeta WHERE meta_key = 'site_admins'")->fetch_row();
+          foreach ((array) ($row ? unserialize($row[0], ["allowed_classes" => false]) : []) as $login) {
+            $admins += $db->query("SELECT count(*) FROM $argv[1]users WHERE user_login = '" . $db->real_escape_string($login) . "'")->fetch_row()[0];
+          }
+        }
+        if (!$admins) { echo "no account is an administrator\n"; exit(1); }
+      - "${table_prefix}"
   - type: sql
     name: The published posts and pages are there, not counting the examples of a new site
     service: database
@@ -250,6 +270,9 @@ checks:
           // WordPress does not let the last category go.
           elseif (in_array($table, ["terms", "term_taxonomy"]) && !$db->query("SELECT 1 FROM $argv[1]$table LIMIT 1")->num_rows) $lost[] = "$argv[1]$table is empty\n";
         }
+        // Those of a network of sites come together.
+        $gone = array_filter(["blogs", "site", "sitemeta"], function ($t) use ($have, $argv) { return !in_array(strtolower($argv[1] . $t), $have); });
+        if (count($gone) < 2) foreach ($gone as $table) $lost[] = "$argv[1]$table is missing\n";
         if ($lost) { echo implode($lost); exit(1); }
       - "${table_prefix}"
   - type: exec
@@ -274,7 +297,7 @@ checks:
         }
         $lost = [];
         $plugins = unserialize(option($argv[1], "active_plugins"), ["allowed_classes" => false]) ?: [];
-        if (file_exists("/multisite")) { # those that are active on all sites of the network
+        if (network($argv[1])) { # those that are active on all sites of the network
           $row = $db->query("SELECT meta_value FROM $argv[1]sitemeta WHERE meta_key = 'active_sitewide_plugins'")->fetch_row();
           if ($row) $plugins = array_merge($plugins, array_keys(unserialize($row[0], ["allowed_classes" => false]) ?: []));
         }

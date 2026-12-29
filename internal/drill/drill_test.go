@@ -488,7 +488,17 @@ func TestCleanDump(t *testing.T) {
 	if err := judgeLoad("psql:/tmp/x:5: ERROR:  large object 16611 does not exist\n\nexit=0\n", "", drops); err != nil {
 		t.Errorf("large object: %v", err)
 	}
-	for _, says := range []string{"cannot drop a template database", "cannot drop extension postgis because other objects depend on it"} {
+	view := filepath.Join(t.TempDir(), "view")
+	if err := os.WriteFile(view, []byte("CREATE OR REPLACE VIEW app.v AS\nSELECT\n    NULL::integer AS id,\n    NULL::app.status AS status;\nALTER TABLE ONLY _timescaledb_catalog.chunk DROP CONSTRAINT x;\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range []string{`4: ERROR:  schema "app" does not exist`, `5: ERROR:  relation "_timescaledb_catalog.chunk" does not exist`} {
+		if err := judgeLoad("psql:/tmp/x:"+line+"\n\nexit=0\n", "", func(l map[int]bool) (map[int]bool, error) { return dropLines(context.Background(), view, l) }); err != nil {
+			t.Errorf("%s: %v", line, err)
+		}
+	}
+	for _, says := range []string{"cannot drop a template database", "cannot drop extension postgis because other objects depend on it",
+		"operator does not exist: text public.=== text", `operator class "public.revint" does not exist for access method "btree"`} {
 		if err := judgeLoad("psql:/tmp/x:2: ERROR:  "+says+"\n\nexit=0\n", "", drops); err != nil {
 			t.Errorf("%s: %v", says, err)
 		}
@@ -508,6 +518,7 @@ func TestJudgeLoad(t *testing.T) {
 		{name: "library not loaded at the start", out: "server=18.1\nERROR:  unrecognized configuration parameter \"cron.database_name\"\nERROR:  extension \"pg_cron\" does not exist\n\nexit=0\n", want: model.Error, version: "18"},
 		{name: "library not loaded, and its comment", out: "server=18.1\nERROR:  pgaudit must be loaded via shared_preload_libraries\nERROR:  extension \"pgaudit\" does not exist\n\nexit=0\n", want: model.Error, version: "18"},
 		{name: "schema of the image", out: "server=18.1\nERROR:  schema \"tiger\" already exists\n\nexit=0\n", want: model.Pass, version: "18"},
+		{name: "a chunk of TimescaleDB is lost", out: "server=17.1\npsql:/x:9: ERROR:  relation \"_timescaledb_internal._hyper_1_9_chunk\" does not exist\n\nexit=0\n", want: model.Fail, version: "17"},
 		{name: "another TimescaleDB", out: "server=17.1\npsql:/x:9: ERROR:  column \"schema_name\" of relation \"chunk\" does not exist\n\nexit=0\n", want: model.Error, version: "17"},
 		{name: "older MySQL, a new rule", out: "server=8.4.7\nERROR 6125 (HY000) at line 40: Failed to add the foreign key constraint\n\nexit=1\n", want: model.Error, version: "MySQL 8.0"},
 		{name: "older MySQL, no SQL", out: "server=8.4.7\nERROR 1064 (42000) at line 40: You have an error in your SQL syntax\n\nexit=1\n", want: model.Fail, version: "MySQL 8.0"},

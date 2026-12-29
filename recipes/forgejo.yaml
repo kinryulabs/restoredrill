@@ -144,7 +144,7 @@ checks:
         done < /tmp/branches
         sqlite3 -readonly /data/gitea/gitea.db "SELECT lower(owner_name) || '/' || lower_name FROM repository" > /tmp/repos || exit 126
         cd /data/git/repositories
-        for repo in */*.git; do
+        for repo in */*.git */.[!.]*.git; do
           repo=$${repo%.git}
           [ ! -d "$repo.git" ] || grep -qxF -e "$repo" -e "$${repo%.wiki}" /tmp/repos ||
             { off=$((off + 1)); echo "$repo is not in the database"; }
@@ -166,8 +166,10 @@ checks:
       - -c
       - |
         bad=0 killed=0
-        for repo in /data/git/repositories/*/*.git; do
+        for repo in /data/git/repositories/*/*.git /data/git/repositories/*/.[!.]*.git; do
           [ -d "$repo" ] || continue
+          # Git can do without this file, but the login of a mirror is in there.
+          [ -s "$repo/config" ] || { bad=1; echo "$${repo#/data/git/repositories/} has no config"; }
           out=$(git -C "$repo" fsck --full --no-dangling --no-progress 2>&1) && continue
           [ $? -le 128 ] || { killed=1; continue; } # as when memory runs out
           echo "$out" | grep -qvE '^((error|warning) in |notice: |warning: )' && bad=1 && echo "$${repo#/data/git/repositories/}"

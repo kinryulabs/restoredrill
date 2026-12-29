@@ -160,7 +160,7 @@ checks:
            WHERE NOT b.is_deleted AND r.status <> 1
            UNION ALL SELECT lower(r.owner_name) || '/' || r.lower_name, '-', 'tags', t.tag_name
            FROM release t JOIN repository r ON r.id = t.repo_id
-           WHERE NOT t.is_draft AND r.status <> 1" || exit 126 # nothing was tested
+           WHERE NOT t.is_draft AND r.status <> 1" || { echo "the lists of branches and tags could not be read; before version 1.21, Gitea had none of branches"; exit 126; }
         off=0
         while read -r repo commit kind name; do
           at=$(git -C "/data/git/repositories/$repo.git" rev-parse --verify --quiet "refs/$kind/$name")
@@ -169,7 +169,7 @@ checks:
         done < /tmp/branches
         sqlite3 -readonly /data/gitea/gitea.db "SELECT lower(owner_name) || '/' || lower_name FROM repository" > /tmp/repos || exit 126
         cd /data/git/repositories
-        for repo in */*.git; do
+        for repo in */*.git */.[!.]*.git; do
           repo=$${repo%.git}
           [ ! -d "$repo.git" ] || grep -qxF -e "$repo" -e "$${repo%.wiki}" /tmp/repos ||
             { off=$((off + 1)); echo "$repo is not in the database"; }
@@ -190,7 +190,7 @@ checks:
       - -c
       - |
         bad=0
-        for repo in /data/git/repositories/*/*.git; do
+        for repo in /data/git/repositories/*/*.git /data/git/repositories/*/.[!.]*.git; do
           [ -d "$repo" ] || continue
           # Git can do without this file, but the login of a mirror is in there.
           [ -s "$repo/config" ] || { bad=1; echo "$${repo#/data/git/repositories/} has no config"; }

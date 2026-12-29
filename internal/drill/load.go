@@ -74,10 +74,12 @@ pg_restore --no-owner --no-acl -U "$1" -d "$2" ` + dumpInContainer + ` 2>&1 >/de
 	mysqlLoad = `read -r MYSQL_PWD; export MYSQL_PWD LC_ALL=C
 c=mariadb; command -v $c >/dev/null 2>&1 || c=mysql
 # Rows of many megabytes load on the live server, and have to here. Events, such
-# as one that deletes old rows, must not run here. The others save time: this copy is
+# as one that deletes old rows, must not run here. Functions and wide tables that the live
+# server took have to be taken here too. The others save time: this copy is
 # deleted in a moment, so nothing in it has to survive a power cut.
 for q in 'SET GLOBAL max_allowed_packet=1073741824' 'SET GLOBAL innodb_flush_log_at_trx_commit=0' \
-	'SET GLOBAL sync_binlog=0' 'SET GLOBAL event_scheduler=OFF' 'ALTER INSTANCE DISABLE INNODB REDO_LOG'; do
+	'SET GLOBAL sync_binlog=0' 'SET GLOBAL event_scheduler=OFF' 'SET GLOBAL log_bin_trust_function_creators=1' \
+	'SET GLOBAL innodb_strict_mode=OFF' 'ALTER INSTANCE DISABLE INNODB REDO_LOG'; do
 	$c --user="$1" -e "$q" >/dev/null 2>&1
 done
 # A dump of all databases brings the live server's users and passwords, and can make them
@@ -185,9 +187,10 @@ var (
 	archiveMade = regexp.MustCompile(`(?i)archive created at (\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)`)
 	elsewhere   = regexp.MustCompile(`(?m)^elsewhere=(.+)$`)
 	mysqlMade   = regexp.MustCompile(`(?m)^-- Dump completed on (\d{4}-\d\d-\d\d)`)
-	psqlLine    = regexp.MustCompile(`^psql:[^:]*:(\d+): ERROR: +(?:.* does not exist|cannot drop .* because other objects depend on it|cannot drop a template database)$`)
+	psqlLine    = regexp.MustCompile(`^psql:[^:]*:(\d+): ERROR: +(?:.* does not exist(?:: .*| for access method ".*")?|cannot drop .* because other objects depend on it|cannot drop a template database)$`)
 	// A dump made with --clean first drops what is not there yet in the drill's empty database.
-	dropping = regexp.MustCompile(`^(?:DROP |SELECT pg_catalog\.lo_unlink\(|ALTER TABLE .* DROP (?:CONSTRAINT|IDENTITY) |ALTER TABLE .* ALTER COLUMN .* DROP DEFAULT;)`)
+	// In place of some views it puts one without rows, and makes the real one later.
+	dropping = regexp.MustCompile(`^(?:DROP |SELECT pg_catalog\.lo_unlink\(|ALTER TABLE .* DROP (?:CONSTRAINT|IDENTITY) |ALTER TABLE .* ALTER COLUMN .* DROP DEFAULT;|    NULL::.+ AS .+;\s*$)`)
 )
 
 // dropLines picks from the numbered lines of a dump those that only remove something.
@@ -227,7 +230,7 @@ var (
 	// An extension that works only if the server loaded it at its start. More errors follow.
 	notLoaded = regexp.MustCompile(`(?:ERROR|FATAL):.*(?:shared_preload_libraries|must be preloaded|unrecognized configuration parameter "(?:cron|pgaudit|timescaledb|citus)\.)`)
 	// The tables in which TimescaleDB keeps its own list of chunks differ between versions.
-	otherTimescale = regexp.MustCompile(`ERROR:\s+(?:column "\w+" of relation "(?:chunk|hypertable|dimension|continuous_agg|compression|bgw)\w*"|relation "_timescaledb_\w+\.\w+") does not exist`)
+	otherTimescale = regexp.MustCompile(`ERROR:\s+(?:column "\w+" of relation "(?:chunk|hypertable|dimension|continuous_agg|compression|bgw)\w*"|relation "_timescaledb_(?:catalog|config)\.\w+") does not exist`)
 	// The drill's own database ran out of something.
 	noRoom     = regexp.MustCompile(`No space left on device|^ERROR (?:1021|1026|1041|1114)\b|Got error 28\b|errno:? 28\b|(?:ERROR|error):\s+(?:out of (?:shared )?memory|could not (?:resize shared memory|extend file))`)
 	serverLine = regexp.MustCompile(`(?m)^server=(\d+)\S*`)
@@ -268,7 +271,7 @@ func judgeLoad(out, dumpVersion string, drops func(map[int]bool) (map[int]bool, 
 		return unproven(claim, "The database client was interrupted.")
 	}
 	var bad, ignored, foreign int
-	extension := ""
+	extension, timescale := "", false
 	missing := map[int]bool{} // lines of the dump that name something that is not there
 	for _, line := range strings.Split(out[:cut], "\n") {
 		line = strings.TrimSpace(line)
@@ -276,8 +279,6 @@ func judgeLoad(out, dumpVersion string, drops func(map[int]bool) (map[int]bool, 
 		case strings.HasPrefix(line, "LINE "): // psql repeats what it could not read, which can be any text
 		case notLoaded.MatchString(line):
 			return unproven(claim, "The dump needs an extension that the database has to load when it starts (shared_preload_libraries), and the image in this drill does not do that. Set the image to one that does by itself.")
-		case otherTimescale.MatchString(line):
-			return unproven(claim, "The dump comes from another version of TimescaleDB than the one in the image. Set the image to that version. If the live server runs this image already, its databases were never updated: run ALTER EXTENSION timescaledb UPDATE in them.")
 		case noServer.MatchString(line):
 			return unproven(claim, "The database client could not work with the database server. Check the database and user in the recipe; run with --verbose to see the message.")
 		case tooNew.MatchString(line):
@@ -296,6 +297,7 @@ func judgeLoad(out, dumpVersion string, drops func(map[int]bool) (map[int]bool, 
 			if otherServer.MatchString(line) {
 				foreign++
 			}
+			timescale = timescale || otherTimescale.MatchString(line)
 			if m := psqlLine.FindStringSubmatch(line); m != nil {
 				n, _ := strconv.Atoi(m[1])
 				missing[n] = true
@@ -320,6 +322,8 @@ func judgeLoad(out, dumpVersion string, drops func(map[int]bool) (map[int]bool, 
 		return unproven(claim, "The database client was killed while loading, perhaps for lack of memory.")
 	case extension != "":
 		return unproven(claim, "The dump needs the database extension %s, which the image in this drill does not have. Set the image to the one the live server uses.", strconv.Quote(extension))
+	case bad > 0 && timescale:
+		return unproven(claim, "The dump comes from another version of TimescaleDB than the one in the image. Set the image to that version. If the live server runs this image already, its databases were never updated: run ALTER EXTENSION timescaledb UPDATE in them.")
 	case bad > 0 && strings.HasPrefix(dumpVersion, "M") && strings.Fields(dumpVersion)[0] != productOf(out):
 		return unproven(claim, "The dump was made by %s, the image in this drill is another product, and the dump did not load without errors. Set the image to the one the live server uses.", dumpVersion)
 	case bad > 0 && newer(dumpVersion, out):
@@ -336,7 +340,7 @@ func judgeLoad(out, dumpVersion string, drops func(map[int]bool) (map[int]bool, 
 	case code == 0, code == 1 && ignored > 0 && strings.Contains(out, "errors ignored on restore"):
 		return nil
 	}
-	return unproven(claim, "The database client stopped with status %d. Run with --verbose to see why.", code)
+	return unproven(claim, "The database client stopped with status %d, perhaps because the dump is damaged. Run with --verbose to see why.", code)
 }
 
 func inBrackets(s string) string {

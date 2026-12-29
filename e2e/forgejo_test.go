@@ -66,6 +66,7 @@ func (f *forge) fill(git func(script string)) {
 	f.user = "Boss"
 	f.addRepo("Letters")
 	f.post("/user/repos", map[string]any{"name": "empty"})
+	f.addRepo(".dotfiles")
 	f.post("/repos/Boss/Letters/branches", map[string]any{"new_branch_name": "feature/draft"})
 	f.post("/repos/Boss/Letters/branches", map[string]any{"new_branch_name": "größe"})
 	f.post("/repos/Boss/Letters/releases", map[string]any{"tag_name": "v1", "name": "One"})
@@ -164,6 +165,8 @@ func testForgejo(t *testing.T, version string) {
 	largest := letters + `f=$(find objects -type f -exec ls -S {} + | head -n 1); `
 	broken("one-repository-lost", "rm -r git/repositories/boss/letters.git")
 	broken("one-object-lost", largest+`rm "$f"`)
+	broken("dot-repository-emptied", "find git/repositories/boss/.dotfiles.git/objects -type f -delete")
+	broken("dot-repository-unknown", "cp -a git/repositories/boss/.dotfiles.git git/repositories/boss/.other.git")
 	broken("one-object-cut-off", largest+`truncate -s 20 "$f"`)
 	broken("one-object-damaged", largest+`printf XX | dd of="$f" bs=1 seek=20 conv=notrunc 2>/dev/null`)
 	broken("tags-lost", letters+"rm -r refs/tags; ! grep -s refs/tags packed-refs")
@@ -208,6 +211,8 @@ func testForgejo(t *testing.T, version string) {
 	l.drill(drill{name: "secret-key-elsewhere", tag: "secret-key-in-a-file", recipe: "forgejo", want: model.Pass,
 		vars: map[string]string{"data": "forgejo", "secret_key_elsewhere": "yes"}})
 	run("one-repository-lost", model.Fail, "Every repository", "boss/letters.git", "missing")
+	run("dot-repository-emptied", model.Fail, "No repository or wiki is damaged", "boss/.dotfiles.git")
+	run("dot-repository-unknown", model.Fail, "The database knows every repository", "boss/.other is not in the database")
 	run("one-object-lost", model.Fail, "No repository or wiki is damaged")
 	run("one-object-cut-off", model.Fail, "No repository or wiki is damaged")
 	run("one-object-damaged", model.Fail, "No repository or wiki is damaged")
