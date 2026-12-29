@@ -71,6 +71,10 @@ END
   alias: Evening
   triggers: [{trigger: time, at: "22:00:00"}]
   actions: [{action: input_boolean.turn_off, target: {entity_id: input_boolean.guests}}]
+- id: "1005"
+  alias: Tea
+  triggers: [{trigger: kettle}]
+  actions: [{action: input_boolean.turn_on, target: {entity_id: input_boolean.guests}}]
 - id: "1004"
   alias: Noon
   use_blueprint: {path: someone/noon.yaml, input: {switch: input_boolean.guests}}
@@ -85,8 +89,16 @@ triggers: [{trigger: time, at: "12:00:00"}]
 actions: [{action: input_boolean.turn_on, target: {entity_id: !input switch}}]
 END
 		: > custom_components/kettle/__init__.py
-		echo '{"domain": "kettle", "name": "Kettle", "version": "1.0.0", "documentation": "https://example.com", "codeowners": [], "requirements": [], "iot_class": "calculated"}' > custom_components/kettle/manifest.json
+		echo '{"domain": "kettle", "name": "Kettle", "version": "1.0.0", "documentation": "https://example.com", "codeowners": [], "requirements": ["cowsay==6.1", "pyfiglet==1.0.2"], "iot_class": "calculated"}' > custom_components/kettle/manifest.json
+		# An automation that waits for an integration whose packages the drill cannot fetch.
+		cat > custom_components/kettle/trigger.py <<'END'
+import voluptuous as vol
+TRIGGER_SCHEMA = vol.Schema({vol.Required("platform"): "kettle"}, extra=vol.ALLOW_EXTRA)
+async def async_attach_trigger(hass, config, action, trigger_info):
+    return lambda: None
+END
 		cat > custom_components/kettle/sensor.py <<'END'
+import cowsay
 from homeassistant.components.sensor import SensorEntity
 
 class Kettle(SensorEntity):

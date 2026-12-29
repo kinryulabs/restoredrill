@@ -497,6 +497,9 @@ func TestJudgeLoad(t *testing.T) {
 		version   string
 	}{
 		{name: "extension missing", out: "ERROR:  extension \"vector\" is not available\nERROR:  type \"vector\" does not exist\n\nexit=0\n", want: model.Error},
+		{name: "library not loaded at the start", out: "server=18.1\nERROR:  unrecognized configuration parameter \"cron.database_name\"\nERROR:  extension \"pg_cron\" does not exist\n\nexit=0\n", want: model.Error, version: "18"},
+		{name: "library not loaded, and its comment", out: "server=18.1\nERROR:  pgaudit must be loaded via shared_preload_libraries\nERROR:  extension \"pgaudit\" does not exist\n\nexit=0\n", want: model.Error, version: "18"},
+		{name: "schema of the image", out: "server=18.1\nERROR:  schema \"tiger\" already exists\n\nexit=0\n", want: model.Pass, version: "18"},
 		{name: "older image, errors", out: "server=16.4 (Debian)\nERROR:  syntax error at or near \"NEW\"\n\nexit=0\n", want: model.Error, version: "18"},
 		{name: "older image, clean", out: "server=16.4\n\nexit=0\n", want: model.Pass, version: "18"},
 		{name: "same image, errors", out: "server=18.1\nERROR:  syntax error at or near \"NEW\"\n\nexit=0\n", want: model.Fail, version: "18"},

@@ -35,6 +35,7 @@ const (
 printf '\nexit=%s\n' "$code"`
 	// Which databases hold tables, if the one meant to does not.
 	pgElsewhere = `
+case "$PGOPTIONS" in *timescaledb*) psql -X -q -U "$1" -d "$2" -c 'SELECT timescaledb_post_restore()';; esac >/dev/null 2>&1
 tables() { psql -X -tAq -U "$1" -d "$2" -c "SELECT count(*) FROM pg_catalog.pg_tables WHERE schemaname NOT IN ('pg_catalog', 'information_schema')" 2>/dev/null; }
 if [ "$(tables "$1" "$2")" = 0 ]; then
 	psql -X -tAq -U "$1" -d "$2" -c "SELECT datname FROM pg_database WHERE datallowconn AND NOT datistemplate AND datname <> current_database()" 2>/dev/null |
@@ -46,6 +47,8 @@ $c --user="$1" -N -e "SELECT CONCAT('server=', VERSION())" 2>/dev/null`
 	// Only a superuser may choose the language of messages.
 	postgresEnv = `export LC_ALL=C
 [ "$(psql -X -tAq -U "$1" -d "$2" -c 'show is_superuser' 2>/dev/null)" != on ] || export PGOPTIONS='-c lc_messages=C'
+# TimescaleDB refuses parts of its own dumps unless told that this is one.
+case "$(psql -X -tAq -U "$1" -d "$2" -c 'show shared_preload_libraries' 2>/dev/null)" in *timescaledb*) export PGOPTIONS="$PGOPTIONS -c timescaledb.restoring=on";; esac
 # This copy is deleted in a moment, so nothing in it has to survive a power cut.
 psql -X -q -U "$1" -d "$2" >/dev/null 2>&1 <<'END' || true
 ALTER SYSTEM SET fsync = off;
@@ -219,7 +222,9 @@ var (
 	tooNew   = regexp.MustCompile(`unsupported version \(.*\) in file header`)
 	// The dump needs something that this server was not built with.
 	noExtension = regexp.MustCompile(`(?:extension "([\w-]+)" is not available|could not open extension control file ".*/([\w-]+)\.control"|could not access file "(?:\$libdir/)?([\w./-]+)")`)
-	otherServer = regexp.MustCompile(`unrecognized (?:configuration )?parameter "|unrecognized privilege type|must be loaded via shared_preload_libraries`)
+	otherServer = regexp.MustCompile(`unrecognized (?:configuration )?parameter "|unrecognized privilege type`)
+	// An extension that works only if the server loaded it at its start. More errors follow.
+	notLoaded = regexp.MustCompile(`(?:ERROR|FATAL):.*(?:shared_preload_libraries|must be preloaded|unrecognized configuration parameter "(?:cron|pgaudit|timescaledb|citus)\.)`)
 	// The drill's own database ran out of something.
 	noRoom     = regexp.MustCompile(`No space left on device|^ERROR (?:1021|1026|1041|1114)\b|Got error 28\b|errno:? 28\b|(?:ERROR|error):\s+(?:out of (?:shared )?memory|could not (?:resize shared memory|extend file))`)
 	serverLine = regexp.MustCompile(`(?m)^server=(\d+)\S*`)
@@ -234,8 +239,9 @@ var (
 		`cannot drop the currently open database`,
 		// CREATE DATABASE fails then, but not what follows, if the image made it already.
 		`tablespace "[^"]*" does not exist`,
-		// pg_dump --schema=public creates what every new database has.
-		`schema "public" already exists`,
+		// pg_dump --schema=public creates what every new database has. Images can bring more,
+		// such as those of PostGIS. What lies in a schema has errors of its own.
+		`schema "[^"]*" already exists`,
 		`permission denied to grant privileges as role "[^"]*"`,
 		// Where the live server keeps its files, and how it sorts, when the image already
 		// made the database.
@@ -264,6 +270,8 @@ func judgeLoad(out, dumpVersion string, drops func(map[int]bool) (map[int]bool, 
 	for _, line := range strings.Split(out[:cut], "\n") {
 		line = strings.TrimSpace(line)
 		switch {
+		case notLoaded.MatchString(line):
+			return unproven(claim, "The dump needs an extension that the database has to load when it starts (shared_preload_libraries), and the image in this drill does not do that. Set the image to one that does by itself.")
 		case noServer.MatchString(line):
 			return unproven(claim, "The database client could not work with the database server. Check the database and user in the recipe; run with --verbose to see the message.")
 		case tooNew.MatchString(line):

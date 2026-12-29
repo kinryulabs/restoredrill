@@ -356,7 +356,12 @@ checks:
           untested "the query does not work in the database $1"
         fi
         case $n in ''|-|?*-*|*[!0-9-]*) untested "the query must return one whole number";; esac
-        [ "$n" -ge "$3" ] || { echo "it returned $n, and at least $3 was expected"; exit 1; }
+        [ "$n" -ge "$3" ] && exit
+        # Without its library, TimescaleDB leaves out compressed rows and says nothing.
+        case "$(psql -X -w -A -t -c "SELECT extname FROM pg_extension WHERE extname = 'timescaledb'") $(psql -X -w -A -t -c 'SHOW shared_preload_libraries')" in
+          "timescaledb "*timescaledb*) ;; "timescaledb "*) untested "it returned $n, but the database uses TimescaleDB: set preload to timescaledb";;
+        esac
+        echo "it returned $n, and at least $3 was expected"; exit 1
       - sh
       - "${database}"
       - "${query}"

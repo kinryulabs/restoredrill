@@ -323,7 +323,7 @@ Checks that the dump is complete, recent and loads without errors, that the data
 - **The query decides how much is proven.** Count something that grows, and only the recent part of it, as above. `SELECT 1` proves next to nothing.
 - Plain SQL from `pg_dump` or `pg_dumpall` and `pg_dump --format=custom` work; plain SQL may be compressed with gzip, bzip2, zstd or xz. The directory and tar formats do not work: `pg_restore` can load half of a cut-off tar file without complaint.
 - For a `pg_dumpall` or `pg_dump --create` dump, set `database` to the name of the database inside it.
-- For extensions such as PostGIS or pgvector, set `image` to one that has them.
+- For extensions such as PostGIS, pgvector or TimescaleDB, set `image` to one that has them. Those that the server must load at its start, such as pg_cron, need an image that does so without extra options; else the drill is an `ERROR`.
 - Missing roles do not matter: ownership, grants and row security policies are not part of the claim.
 - Use an image at least as new as the `pg_dump` that wrote the dump, down to the last number. Newer dumps can hold commands that an older `psql` does not know.
 
@@ -353,7 +353,7 @@ Checks that the files match the list `pg_basebackup` made, if there is one; that
 - If a table was cut short in a copy of a running server, and has no B-tree index, the drill may only be able to say that rows may be missing: an `ERROR`.
 - Empty pages inside a table, as after a power cut or a read error, are a `FAIL` if a B-tree index points to them. In a table without one they go unnoticed, even with checksums: a crash can leave such pages in a healthy table too.
 - Indexes other than B-trees are only covered by the checksums. A table without a B-tree index that lost its end is noticed up to PostgreSQL 17, and only if it was vacuumed or analysed since it grew.
-- The server runs with settings of its own, so files or servers that yours name do not matter. Whether `postgresql.conf` and `pg_hba.conf` are in the backup is not checked: on Debian they are in `/etc/postgresql`. Keep them too. If the query needs a library loaded at the start, name it in `preload`.
+- The server runs with settings of its own, so files or servers that yours name do not matter. Whether `postgresql.conf` and `pg_hba.conf` are in the backup is not checked: on Debian they are in `/etc/postgresql`. Keep them too. If the query needs a library loaded at the start, name it in `preload`. An index on a function of yours that finds others only through the `search_path`, such as `lower(unaccent(…))`, cannot be checked and is an `ERROR`; write `public.unaccent` in it.
 - Everything is read several times. For a large database, raise `timeout` in the drill.
 - Not checked: `pg_commit_ts`, the times of commits, which few servers record.
 - For PostgreSQL 14 and newer.

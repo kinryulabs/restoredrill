@@ -177,3 +177,41 @@ func testMySQL(t *testing.T, image string) {
 	l.run("healthy-all-databases-and-users", model.Pass, "all-with-users.sql", nil, "returned 20,000")
 	l.run("wrong-database-name-inside", model.Error, "connects-elsewhere.sql", nil, "could not work with the database")
 }
+
+// Images for extensions make some of what is in the dump themselves, or load it in a way
+// of their own.
+func TestPostgresExtensions(t *testing.T) {
+	for _, tc := range []struct{ name, image, tables string }{
+		{"postgis", "docker.io/postgis/postgis:17-3.5", `CREATE TABLE orders (id int, place geometry(Point, 4326));
+			INSERT INTO orders SELECT i, ST_SetSRID(ST_MakePoint(i % 180, i % 90), 4326) FROM generate_series(1, 5000) i;`},
+		{"timescaledb", "docker.io/timescale/timescaledb:2.32.3-pg17", `CREATE EXTENSION IF NOT EXISTS timescaledb;
+			CREATE TABLE orders (at timestamptz NOT NULL, kind int, price float); SELECT create_hypertable('orders', 'at');
+			INSERT INTO orders SELECT now() - i * interval '5 min', i % 5, i FROM generate_series(1, 5000) i;
+			CREATE MATERIALIZED VIEW daily WITH (timescaledb.continuous) AS SELECT time_bucket('1 day', at) AS day, kind, avg(price) FROM orders GROUP BY 1, 2;`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l := newLab(t)
+			db := l.start(tc.name, "--env=POSTGRES_PASSWORD="+fakePassword, "--env=POSTGRES_DB=shop", tc.image)
+			l.wait("postgres starts", func() error {
+				_, err := l.try("", "podman", "exec", db, "pg_isready", "--host=127.0.0.1")
+				return err
+			})
+			l.sh(tc.tables, "podman", "exec", "--interactive", db, "psql", "--quiet", "--username=postgres", "--dbname=shop")
+			l.sh("", "mkdir", "dumps")
+			for file, command := range map[string]string{"plain": "pg_dump -U postgres shop", "custom": "pg_dump -U postgres -Fc shop", "all": "pg_dumpall -U postgres"} {
+				l.sh("", "sh", "-ec", `podman exec "$1" sh -ec "$2" > "$3"`, "sh", db, command, "dumps/"+file)
+			}
+			l.asRoot(`cd dumps; t=$(printf '\t'); grep -v "^4999$t\|${t}4999\$" plain > row-lost; head -n $(($(wc -l < plain) / 2)) plain > cut`)
+			l.backup("dumps")
+			run := func(name, file string, want model.Status, says ...string) {
+				l.drill(drill{name: name, tag: "dumps", recipe: "postgres", want: want, says: says, vars: map[string]string{
+					"image": tc.image, "dump": "dumps/" + file, "database": "shop", "query": "SELECT count(*) FROM orders", "min": "5000"}})
+			}
+			run("healthy", "plain", model.Pass, "returned 5,000")
+			run("healthy-custom", "custom", model.Pass, "returned 5,000")
+			run("healthy-pg_dumpall", "all", model.Pass, "returned 5,000")
+			run("one-row-lost", "row-lost", model.Fail, "returned 4,999")
+			run("cut-off", "cut", model.Fail, "stops before its end")
+		})
+	}
+}
