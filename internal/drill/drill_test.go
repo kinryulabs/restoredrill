@@ -441,6 +441,8 @@ func TestDumpEnd(t *testing.T) {
 		{"statements around it", "SET autocommit=0;\n" + my + long + myEnd + "COMMIT;\n", true, false},
 		{"a grant after it", head + long + end + "GRANT SELECT ON t TO x;", true, false},
 		{"no line break at the end", my + long + "-- Dump completed", true, false},
+		{"a table that holds a dump", head + "INSERT INTO t VALUES ('" + head + "x\n" + end + "');\n" + end, true, false},
+		{"a psql command after it", head + long + end + "\\echo done\n", true, false},
 		{"zip", "PK\x03\x04abc" + head + end, false, true},
 		{"zeros", strings.Repeat("\x00", 9000), false, false},
 		{"two by mysqldump", my + long + myEnd + my + long + myEnd, true, false},
@@ -651,23 +653,64 @@ func TestDrillsDoNotCountOnTheSameSpace(t *testing.T) {
 
 // A dump that grows in the backup folder is not broken, only not finished.
 func TestDumpStillWritten(t *testing.T) {
-	src, copied := t.TempDir(), t.TempDir()
-	now := time.Now()
-	for _, dir := range []string{src, copied} {
-		if err := errors.Join(os.WriteFile(filepath.Join(dir, "a.sql"), []byte("x"), 0o600), os.Chtimes(filepath.Join(dir, "a.sql"), now, now)); err != nil {
-			t.Fatal(err)
+	for _, tc := range []struct {
+		name string
+		age  time.Duration // of the dump when it was copied
+		grew bool
+		want model.Status
+	}{
+		{"old", time.Hour, false, model.Fail},
+		{"old, and has grown since", time.Hour, true, model.Error},
+		{"changed a moment before", time.Minute, false, model.Error},
+	} {
+		src, copied := t.TempDir(), t.TempDir()
+		began := time.Now()
+		then := began.Add(-tc.age)
+		for _, dir := range []string{src, copied} {
+			file := filepath.Join(dir, "a.sql")
+			if err := errors.Join(os.WriteFile(file, []byte("x"), 0o600), os.Chtimes(file, then, then)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if tc.grew {
+			if err := os.WriteFile(filepath.Join(src, "a.sql"), []byte("xy"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		d := model.Drill{Source: model.SourceSpec{Type: "dir", Path: src}}
+		services := []model.Service{{Load: &model.Load{Dump: "*.sql"}}}
+		if got := statusOf(t, stillWritten(d, &tree{root: copied, began: began}, services, failed("c", "cut off"))); got != tc.want {
+			t.Errorf("%s: %s", tc.name, got)
 		}
 	}
-	d := model.Drill{Source: model.SourceSpec{Type: "dir", Path: src}}
-	services := []model.Service{{Load: &model.Load{Dump: "*.sql"}}}
-	status := func() model.Status { return statusOf(t, stillWritten(d, copied, services, failed("c", "cut off"))) }
-	if got := status(); got != model.Fail {
-		t.Errorf("unchanged: %s", got)
+}
+
+// Wherever the first of two dumps stops, the file must not count as complete.
+func TestTwoDumpsCutAnywhere(t *testing.T) {
+	read := func(name string) string {
+		b, err := os.ReadFile(filepath.Join("testdata", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
 	}
-	if err := os.WriteFile(filepath.Join(src, "a.sql"), []byte("xy"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if got := status(); got != model.Error {
-		t.Errorf("grown: %s", got)
+	for _, name := range []string{"two-tables.pg.sql", "two-tables.mysql.sql"} {
+		dump := read(name)
+		first := strings.Index(dump, "CREATE TABLE")
+		last := strings.LastIndex(dump, "omplete")
+		for at := first; at < last; at++ {
+			m := &markLines{}
+			_, _ = io.WriteString(m, dump[:at]+dump)
+			m.end()
+			if m.ended && m.open() == 0 {
+				t.Errorf("%s: cut at %d, after %q", name, at, dump[max(0, at-60):at])
+			}
+		}
+		m := &markLines{}
+		_, _ = io.WriteString(m, dump+dump)
+		m.end()
+		if !m.ended || m.open() != 0 {
+			t.Errorf("%s twice: %+v", name, m)
+		}
 	}
 }

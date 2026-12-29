@@ -97,7 +97,7 @@ func (c *command) Latest(ctx context.Context) (model.Snapshot, error) {
 // print it.
 func parseTime(s string) (time.Time, bool) {
 	if n, err := strconv.ParseInt(s, 10, 64); err == nil {
-		return time.Unix(n, 0), n > 0
+		return time.Unix(n, 0), n > 1e8 && n < 1e11 // 20260131 is a date, not seconds
 	}
 	for _, layout := range []string{time.RFC3339, "2006-01-02T15:04:05Z0700"} {
 		if t, err := time.Parse(layout, s); err == nil {

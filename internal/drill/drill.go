@@ -233,6 +233,9 @@ func (r *Runner) Run(parent context.Context, d model.Drill) (res model.Result) {
 				o.detail = fmt.Sprintf("The drill took longer than its limit of %s. restic said: %s", d.Timeout.Or(time.Hour), slow.Complaint)
 			} else if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 				o.detail = fmt.Sprintf("The drill took longer than its limit of %s. Raise timeout in this drill, or list just the folders the recipe needs under include in the source.", d.Timeout.Or(time.Hour))
+				if d.Source.Type == "command" {
+					o.detail = fmt.Sprintf("The drill took longer than its limit of %s. See whether the commands of the source end when you run them by hand, or raise timeout in this drill.", d.Timeout.Or(time.Hour))
+				}
 			}
 		}
 		add(&res, model.CheckResult{Name: o.claim, Type: "drill", Status: o.status, Detail: o.detail})
@@ -420,7 +423,31 @@ func (r *Runner) run(ctx context.Context, d model.Drill, runDir string, res *mod
 	}
 	add(res, c)
 
+	early := func(claim, detail string) error { // an error if a backup job is at work
+		var o *outcome
+		if err := stillWritten(d, t, rec.Services, failed(claim, "%s", detail)); errors.As(err, &o) && o.status == model.Error {
+			return err
+		}
+		return nil
+	}
+	for _, s := range rec.Services {
+		if s.Load == nil {
+			continue
+		}
+		if p, err := check.Resolve(root, s.Load.Dump); err == nil {
+			if info, err := os.Lstat(p); err == nil && info.Mode().IsRegular() && info.Size() == 0 {
+				if err := early("The database dump is complete", fmt.Sprintf("The dump %s is empty.", filepath.Base(p))); err != nil {
+					return err
+				}
+			}
+		}
+	}
 	if c, ok := shrunk(d, r.Before, res); ok {
+		if c.Status == model.Fail {
+			if err := early(c.Name, c.Detail); err != nil {
+				return err
+			}
+		}
 		add(res, c)
 	}
 
@@ -442,11 +469,11 @@ func (r *Runner) run(ctx context.Context, d model.Drill, runDir string, res *mod
 	}
 	plans, err := prepare(ctx, runDir, root, rec.Services)
 	if err != nil {
-		return stillWritten(d, root, rec.Services, err)
+		return stillWritten(d, t, rec.Services, err)
 	}
 	for i, svc := range rec.Services {
 		if err := r.startService(ctx, d.Name, env, svc, plans[i]); err != nil {
-			return stillWritten(d, root, rec.Services[i:i+1], err)
+			return stillWritten(d, t, rec.Services[i:i+1], err)
 		}
 		if err := r.checks(ctx, d, env, res, svc.Name); err != nil {
 			return err
@@ -459,9 +486,9 @@ func (r *Runner) run(ctx context.Context, d model.Drill, runDir string, res *mod
 	return r.stillUp(ctx, rec.Services, env, started)
 }
 
-// stillWritten turns a failure into an error if the dump in a backup folder has changed
-// since it was copied. A backup job is at work there, and the copy was only a part of it.
-func stillWritten(d model.Drill, root string, services []model.Service, err error) error {
+// stillWritten turns a failure into an error if the dump in a backup folder had changed
+// only a moment before it was copied, or has since. A backup job may be at work there.
+func stillWritten(d model.Drill, t *tree, services []model.Service, err error) error {
 	var o *outcome
 	if d.Source.Type != "dir" || !errors.As(err, &o) || o.status != model.Fail {
 		return err
@@ -470,16 +497,19 @@ func stillWritten(d model.Drill, root string, services []model.Service, err erro
 		if s.Load == nil {
 			continue
 		}
-		p, notHere := check.Resolve(root, s.Load.Dump)
+		p, notHere := check.Resolve(t.root, s.Load.Dump)
 		if notHere != nil {
 			continue
 		}
-		rel, _ := filepath.Rel(root, p)
+		rel, _ := filepath.Rel(t.root, p)
 		was, err1 := os.Lstat(p)
 		is, err2 := os.Stat(filepath.Join(d.Source.Path, rel))
 		// Not every disk keeps a file's time to the second.
 		if err1 == nil && err2 == nil && (is.Size() != was.Size() || is.ModTime().Sub(was.ModTime()) > 2*time.Second) {
 			return unproven(o.claim, "The dump %s was still being written while this drill ran. Run the drill after the backup job has ended.", filepath.Base(p))
+		}
+		if err1 == nil && was.ModTime().After(t.began.Add(-source.StillWritten)) {
+			return unproven(o.claim, "%s But the dump had changed only a moment before, so it may still be being written. If the backup job has ended, the dump is broken.", o.detail)
 		}
 	}
 	return err
@@ -488,6 +518,7 @@ func stillWritten(d model.Drill, root string, services []model.Service, err erro
 // tree is a restored backup.
 type tree struct {
 	root         string
+	began        time.Time // the restore
 	took         time.Duration
 	files, bytes int64
 	part         *sampling // nil when all of it was restored
@@ -528,12 +559,11 @@ func (r *Runner) restore(ctx context.Context, d model.Drill, snap model.Snapshot
 	if err := r.Budget.claim(runID, dir, size); err != nil {
 		return nil, unproven("There is room to restore", "The restore does not fit: %v. Set work_dir to a larger disk, or list just the folders the recipe needs under include in the source.", err)
 	}
-	t := &tree{root: filepath.Join(dir, "data"), part: part}
+	t := &tree{root: filepath.Join(dir, "data"), part: part, began: time.Now()}
 	if err := os.Mkdir(t.root, 0o755); err != nil {
 		return nil, err
 	}
 	r.stepf("%s: restoring %s", d.Name, disk.Text(size))
-	began := time.Now()
 	stop := r.watch(d.Name, t.root, size)
 	if part == nil {
 		err = r.Source.Restore(ctx, snap, t.root)
@@ -544,7 +574,7 @@ func (r *Runner) restore(ctx context.Context, d model.Drill, snap model.Snapshot
 	if err != nil {
 		return nil, sourceError("The backup restores", "The restore did not finish: ", err)
 	}
-	t.took = time.Since(began)
+	t.took = time.Since(t.began)
 	t.files, t.bytes = treeSize(t.root)
 	if part != nil {
 		if t.left, err = part.standIns(ctx, t.root); err != nil {

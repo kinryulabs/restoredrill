@@ -121,7 +121,36 @@ func (r *restic) stream(ctx context.Context, stdout io.Writer, sub string, args 
 	if err != nil {
 		return explainRestic(err, redact(stderr, env), before != "" && before == r.indexFiles())
 	}
+	if sub == "snapshots" {
+		return skipped(redact(stderr, env))
+	}
 	return nil
+}
+
+// skipped looks for snapshots that restic before 0.20 left out of its list with no more
+// than a remark. The newest backup could be one of them.
+func skipped(stderr string) error {
+	for _, line := range strings.Split(stderr, "\n") {
+		// One that is gone was forgotten just now.
+		if !strings.HasPrefix(line, `Ignoring "`) || strings.Contains(line, "no such file") || strings.Contains(line, "does not exist") {
+			continue
+		}
+		if err := damagedSnapshot(line); err != nil {
+			return err
+		}
+		return fmt.Errorf("restic could not read one of the snapshots, which may be the newest: %s", shorten(line))
+	}
+	return nil
+}
+
+var loadSnapshot = regexp.MustCompile(`failed to load snapshot ([0-9a-f]+)`)
+
+func damagedSnapshot(stderr string) error {
+	m := loadSnapshot.FindStringSubmatch(stderr)
+	if m == nil || !corrupt.MatchString(stderr) {
+		return nil
+	}
+	return explain(ErrDamaged, "the snapshot %s in the repository is damaged, and nobody can tell any more whether it was the newest. Others may still be fine. Run \"restic check\" to see more", m[1])
 }
 
 // indexFiles names a local repository's index files. A prune replaces them before it
@@ -218,6 +247,8 @@ func explainRestic(err error, stderr string, settled bool) error {
 		return errors.New("the password from password_file or password_command does not open this restic repository")
 	case code == 10 || strings.Contains(stderr, "Is there a repository at the following location"):
 		return errors.New("there is no restic repository at the address in repo. Check the address, and that the disk or share it is on is mounted")
+	case damagedSnapshot(stderr) != nil:
+		return damagedSnapshot(stderr)
 	case corrupt.MatchString(stderr), settled && unreadable.MatchString(stderr):
 		return explain(ErrDamaged, "part of the backup is damaged or missing: %s", short)
 	case unreadable.MatchString(stderr):

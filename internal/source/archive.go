@@ -87,8 +87,8 @@ func (a *archive) Latest(context.Context) (model.Snapshot, error) {
 // Size is that of the archive itself, which for a compressed one is less than needed.
 func (a *archive) Size(context.Context, model.Snapshot) (int64, error) { return a.info.Size(), nil }
 
-// A program that writes an archive can pause this long between two parts of it.
-const stillWritten = 5 * time.Minute
+// StillWritten is how long a program that writes a file can pause between two parts of it.
+const StillWritten = 5 * time.Minute
 
 var (
 	// tar and the programs it uses to decompress say it in these ways.
@@ -112,11 +112,11 @@ func (a *archive) Restore(ctx context.Context, _ model.Snapshot, dest string) er
 	// and creates links that lead outside only at the end. --force-local: a colon in
 	// the name does not mean another machine.
 	env := append(os.Environ(), "LC_ALL=C", "TAR_OPTIONS=")
-	args := []string{"--extract", "--force-local", "--file=" + file, "--directory=" + dest}
+	args := []string{"--extract", "--block-number", "--force-local", "--file=" + file, "--directory=" + dest}
 	if isZstd(file) { // else tar's own call refuses what was made with --long
 		args = append(args, "--use-compress-program=zstd --long=31")
 	}
-	_, stderr, err := runTool(ctx, "", env, bin, args...)
+	stdout, stderr, err := runTool(ctx, "", env, bin, args...)
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
@@ -124,8 +124,16 @@ func (a *archive) Restore(ctx context.Context, _ model.Snapshot, dest string) er
 	if statErr != nil || now.Size() != a.info.Size() || !now.ModTime().Equal(a.info.ModTime()) {
 		return errors.New("the archive changed while it was being read. Run the drill when no backup is being written")
 	}
-	if err == nil {
+	if err == nil && !bytes.Contains(stdout, []byte("** End of File **")) {
 		return nil
+	}
+	if err == nil {
+		// GNU tar says no more about an archive that stops between two files. A whole one
+		// ends with empty blocks.
+		if time.Since(a.info.ModTime()) < StillWritten {
+			return errors.New("the archive stops before its end, but it was changed only a moment ago, so it may still be being written")
+		}
+		return explain(ErrDamaged, "the archive %s stops before its end, so files may be missing from it", filepath.Base(a.file))
 	}
 	short := shorten(stderr)
 	switch {
@@ -137,7 +145,7 @@ func (a *archive) Restore(ctx context.Context, _ model.Snapshot, dest string) er
 		return fmt.Errorf("%s, which this archive is compressed with, is not installed", noUnpacker.FindStringSubmatch(stderr)[1])
 	case strings.Contains(stderr, "Cannot mknod"):
 		return errors.New("the archive holds device files, which only root can restore")
-	case time.Since(a.info.ModTime()) < stillWritten:
+	case time.Since(a.info.ModTime()) < StillWritten:
 		return fmt.Errorf("tar could not read the archive, but it was changed only a moment ago, so it may still be being written: %s", short)
 	case isPart(a.file):
 		return errors.New("the archive was split, and this is only one part of it. Put the parts together with a source of type command, such as: cat app.tar.gz.* | tar -xz")
