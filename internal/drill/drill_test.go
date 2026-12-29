@@ -506,6 +506,7 @@ func TestJudgeLoad(t *testing.T) {
 		{name: "older MySQL, a new rule", out: "server=8.4.7\nERROR 6125 (HY000) at line 40: Failed to add the foreign key constraint\n\nexit=1\n", want: model.Error, version: "MySQL 8.0"},
 		{name: "older MySQL, no SQL", out: "server=8.4.7\nERROR 1064 (42000) at line 40: You have an error in your SQL syntax\n\nexit=1\n", want: model.Fail, version: "MySQL 8.0"},
 		{name: "same MySQL", out: "server=8.4.7\nERROR 6125 (HY000) at line 40: Failed to add the foreign key constraint\n\nexit=1\n", want: model.Fail, version: "MySQL 8.4"},
+		{name: "pg_dump's error is all there is", out: "server=17.12\npsql:/dump:1: ERROR:  syntax error at or near \"pg_dump\"\nLINE 1: pg_dump: error: connection to server at \"db\" failed: FATAL:  role\n        ^\n\nexit=0\n", want: model.Fail},
 		{name: "older image, errors", out: "server=16.4 (Debian)\nERROR:  syntax error at or near \"NEW\"\n\nexit=0\n", want: model.Error, version: "18"},
 		{name: "older image, clean", out: "server=16.4\n\nexit=0\n", want: model.Pass, version: "18"},
 		{name: "same image, errors", out: "server=18.1\nERROR:  syntax error at or near \"NEW\"\n\nexit=0\n", want: model.Fail, version: "18"},

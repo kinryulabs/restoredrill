@@ -574,7 +574,13 @@ func (c *cli) Running(ctx context.Context, id string) (bool, error) {
 		return false, fmt.Errorf("bad container ID %q", id)
 	}
 	out, err := c.run(ctx, nil, nil, "container", "inspect", "--format={{.State.Running}}", id)
-	return strings.TrimSpace(out) == "true", err
+	switch out = strings.TrimSpace(out); {
+	case err != nil:
+		return false, err
+	case out != "true" && out != "false":
+		return false, fmt.Errorf("the container engine did not say whether the container runs: %q", out)
+	}
+	return out == "true", nil
 }
 
 // OutOfMemory reports whether a stopped container was killed at its memory limit.

@@ -62,7 +62,7 @@ type sampling struct {
 func sample(ctx context.Context, src source.Lister, snap model.Snapshot, rule *model.Sampling, limit, seed int64, roots []string, list string) (*sampling, error) {
 	s := &sampling{keep: map[string]bool{}, limit: limit, seed: seed, list: list}
 	for _, r := range roots {
-		s.roots = append(s.roots, strings.Trim(path.Clean(r), "/"))
+		s.roots = append(s.roots, path.Join("/", r))
 	}
 	for _, f := range rule.Paths {
 		s.folders = append(s.folders, path.Clean(strings.TrimLeft(f, "/")))
@@ -171,9 +171,13 @@ func (p *picks) Pop() any {
 // The folders that were given to the backup program can have other names every time.
 func (s *sampling) number(name string) uint64 {
 	for i, root := range s.roots {
-		if rest, ok := strings.CutPrefix(name, root+"/"); ok {
-			name = fmt.Sprintf("%d/%s", i, rest)
-			break
+		// Given a relative path, restic stores only its last folders.
+		for left := root[1:]; left != ""; _, left, _ = strings.Cut(left, "/") {
+			if rest, ok := strings.CutPrefix(name, left+"/"); ok {
+				h := sha256.New()
+				fmt.Fprintf(h, "%d %d %s", s.seed, i, rest)
+				return binary.BigEndian.Uint64(h.Sum(nil))
+			}
 		}
 	}
 	h := sha256.New()

@@ -321,6 +321,7 @@ vars:
 Checks that the dump is complete, recent and loads without errors, that the database has tables, and that your query returns at least `min`.
 
 - **The query decides how much is proven.** Count something that grows, and only the recent part of it, as above. `SELECT 1` proves next to nothing.
+- `--format=custom` is the better choice: a piece that went missing from the middle is always noticed. In plain SQL that is certain only for compressed files.
 - Plain SQL from `pg_dump` or `pg_dumpall` and `pg_dump --format=custom` work; plain SQL may be compressed with gzip, bzip2, zstd or xz. The directory and tar formats do not work: `pg_restore` can load half of a cut-off tar file without complaint.
 - For a `pg_dumpall` or `pg_dump --create` dump, set `database` to the name of the database inside it.
 - For extensions such as PostGIS, pgvector or TimescaleDB, set `image` to one that has them. Those that the server must load at its start, such as pg_cron, need an image that does so without extra options; else the drill is an `ERROR`.

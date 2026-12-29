@@ -277,9 +277,12 @@ func TestSampleKeepsItsSeedWhenTheRestoreFails(t *testing.T) {
 }
 
 func TestSampleNumbers(t *testing.T) {
-	a, b := sampling{seed: 7, roots: []string{"snap/1/photos"}}, sampling{seed: 7, roots: []string{"snap/2/photos"}}
+	a, b := sampling{seed: 7, roots: []string{"/snap/1/photos"}}, sampling{seed: 7, roots: []string{"/snap/2/photos"}}
 	if a.number("snap/1/photos/x.jpg") != b.number("snap/2/photos/x.jpg") {
 		t.Error("the folder that was backed up has another name")
+	}
+	if a.number("1/photos/x.jpg") != b.number("2/photos/x.jpg") {
+		t.Error("a relative path was backed up")
 	}
 	if a.number("daily.0/x.jpg") == a.number("daily.1/x.jpg") {
 		t.Error("two copies are picked together")

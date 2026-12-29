@@ -270,6 +270,7 @@ func judgeLoad(out, dumpVersion string, drops func(map[int]bool) (map[int]bool, 
 	for _, line := range strings.Split(out[:cut], "\n") {
 		line = strings.TrimSpace(line)
 		switch {
+		case strings.HasPrefix(line, "LINE "): // psql repeats what it could not read, which can be any text
 		case notLoaded.MatchString(line):
 			return unproven(claim, "The dump needs an extension that the database has to load when it starts (shared_preload_libraries), and the image in this drill does not do that. Set the image to one that does by itself.")
 		case noServer.MatchString(line):
@@ -317,7 +318,7 @@ func judgeLoad(out, dumpVersion string, drops func(map[int]bool) (map[int]bool, 
 	case bad > 0 && strings.HasPrefix(dumpVersion, "M") && strings.Fields(dumpVersion)[0] != productOf(out):
 		return unproven(claim, "The dump was made by %s, the image in this drill is another product, and the dump did not load without errors. Set the image to the one the live server uses.", dumpVersion)
 	case bad > 0 && newer(dumpVersion, out):
-		return unproven(claim, "The dump comes from database version %s, which is newer than the image in this drill, and it did not load without errors. Set the image to the version of the live server.", dumpVersion)
+		return unproven(claim, "The dump comes from a newer database version than the image in this drill%s, and it did not load without errors. Set the image to the version of the live server.", inBrackets(dumpVersion))
 	case bad > 0 && strings.HasPrefix(dumpVersion, "M") && otherMinor(dumpVersion, out) && !strings.Contains(out, "ERROR 1064"): // which is no SQL, so damage
 		return unproven(claim, "The dump comes from %s, the image in this drill is newer, and it did not load without errors. Set the image to the version of the live server.", dumpVersion)
 	case bad > 0 && bad == foreign:
@@ -331,6 +332,13 @@ func judgeLoad(out, dumpVersion string, drops func(map[int]bool) (map[int]bool, 
 		return nil
 	}
 	return unproven(claim, "The database client stopped with status %d. Run with --verbose to see why.", code)
+}
+
+func inBrackets(s string) string {
+	if s == "" {
+		return ""
+	}
+	return " (" + s + ")"
 }
 
 func productOf(out string) string {

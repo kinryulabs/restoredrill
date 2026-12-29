@@ -229,6 +229,9 @@ var checkFields = map[string][]string{
 	"files_match": {"service", "path", "query", "min", "root", "strip_prefix", "max_missing"},
 }
 
+// plainWord is what some people write behind a script, as its $0.
+var plainWord = regexp.MustCompile(`^[\w-]+$`)
+
 var shell, shellScript = regexp.MustCompile(`^(?:/.*/)?(?:sh|bash|dash|ash)$`), regexp.MustCompile(`^-[a-z]*c$`)
 
 func validateRecipe(p *problems, r *model.Recipe) {
@@ -395,7 +398,7 @@ func validateCheck(p *problems, where string, c *model.Check, services map[strin
 	case "exec":
 		service(p, where, c.Service, services)
 		command(p, where+": command", c.Command)
-		if a := c.Command; len(a) > 3 && shell.MatchString(a[0]) && shellScript.MatchString(a[1]) && !strings.Contains(a[2], "$") {
+		if a := c.Command; len(a) > 3 && (len(a) > 4 || !plainWord.MatchString(a[3])) && shell.MatchString(a[0]) && shellScript.MatchString(a[1]) && !strings.Contains(a[2], "$") {
 			p.add("%s: %s runs only %q and leaves out what follows. Write the whole command as one text", where, a[0], a[2])
 		}
 	case "files_match":

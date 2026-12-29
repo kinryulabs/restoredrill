@@ -338,6 +338,7 @@ func TestRecipeErrors(t *testing.T) {
 		"empty limit":         {check("type: files, path: x, newest: "), nil, []string{"newest is empty"}},
 		"nothing but types":   {check("type: file_types, path: x"), nil, []string{"empty folder"}},
 		"sh and more words":   {check("type: exec, service: a, command: [sh, -c, ls, /data]"), nil, []string{"runs only"}},
+		"a word as $0, more":  {check("type: exec, service: a, command: [sh, -c, ls, sh, /data]"), nil, []string{"runs only"}},
 		"another shell":       {check("type: exec, service: a, command: [/bin/sh, -ec, ls, /data]"), nil, []string{"runs only"}},
 		"empty contains":      {check("type: http, http: {url: 'http://a/', contains: }"), nil, []string{"contains is empty"}},
 		"negative":            {check("type: files, path: x, min_files: -1"), nil, []string{"negative"}},

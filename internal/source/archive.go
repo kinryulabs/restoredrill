@@ -114,8 +114,11 @@ func (a *archive) Restore(ctx context.Context, _ model.Snapshot, dest string) er
 	// the name does not mean another machine.
 	env := append(os.Environ(), "LC_ALL=C", "TAR_OPTIONS=")
 	args := []string{"--extract", "--block-number", "--force-local", "--file=" + file, "--directory=" + dest}
-	if isZstd(file) { // else tar's own call refuses what was made with --long
+	switch start(file) {
+	case "\x28\xb5\x2f\xfd": // else tar's own call refuses what was made with --long
 		args = append(args, "--use-compress-program=zstd --long=31")
+	case "\x04\x22\x4d\x18": // which tar does not recognise
+		args = append(args, "--use-compress-program=lz4")
 	}
 	stdout, stderr, err := runTool(ctx, "", env, bin, args...)
 	if ctx.Err() != nil {
@@ -138,6 +141,8 @@ func (a *archive) Restore(ctx context.Context, _ model.Snapshot, dest string) er
 	}
 	short := shorten(stderr)
 	switch {
+	case strings.Contains(stderr, "BusyBox v"), strings.Contains(stderr, "unrecognized option"):
+		return errors.New("the tar on this machine is not GNU tar, which this needs. On Alpine it is in the package tar")
 	case strings.Contains(stderr, "No space left on device"):
 		return errors.New("the disk is full")
 	case strings.Contains(stderr, "Input/output error"):
@@ -258,13 +263,14 @@ func startsArchive(file string) bool {
 	return n == 262 && bytes.HasSuffix(head, []byte("ustar"))
 }
 
-func isZstd(file string) bool {
+// start returns the first four bytes of a file.
+func start(file string) string {
 	f, err := os.Open(file)
 	if err != nil {
-		return false
+		return ""
 	}
 	defer f.Close()
 	head := make([]byte, 4)
-	_, err = io.ReadFull(f, head)
-	return err == nil && string(head) == "\x28\xb5\x2f\xfd"
+	n, _ := io.ReadFull(f, head)
+	return string(head[:n])
 }

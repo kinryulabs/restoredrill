@@ -45,7 +45,8 @@ checks:
         gzip=
         case $(head -c 4 "$file" | od -An -tx1 | tr -d ' ') in
           1f8b*) gzip=--gzip;;
-          28b52ffd|fd377a58|425a68*) echo "it is packed with zstd, xz or bzip2, and only gzip can be opened here"; exit 126;;
+          28b52ffd|fd377a58|425a68*|04224d18|504b0304) echo "it is packed with another program than gzip, and only gzip can be opened here"; exit 126;;
+          53616c74|6167652d|84*|85*|8c*) echo "it is encrypted, and cannot be opened here"; exit 126;;
         esac
         # Documents may be older than the rules for them, which the live server does not mind.
         mongorestore --host=mongo --bypassDocumentValidation --archive="$file" $gzip > /tmp/log 2>&1
