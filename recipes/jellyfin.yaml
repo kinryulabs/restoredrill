@@ -78,8 +78,11 @@ checks:
   - type: files_match
     name: Every collection and playlist is there
     path: "${config}/data/jellyfin.db"
+    # A collection gets its file with its first film. Once Jellyfin has read that file, the
+    # collection's date is in whole seconds; before, only the folder is sure to be there.
     query: >-
-      SELECT replace(Path, '%AppDataPath%', '/config/data') || iif(Type LIKE '%.BoxSet', '/collection.xml', '/playlist.xml') FROM BaseItems
+      SELECT replace(Path, '%AppDataPath%', '/config/data') || CASE WHEN Type LIKE '%.Playlist' THEN '/playlist.xml'
+      WHEN DateCreated LIKE '%.%' THEN '' ELSE '/collection.xml' END FROM BaseItems
       WHERE (Type LIKE '%.BoxSet' OR Type LIKE '%.Playlist') AND (Path LIKE '\%AppDataPath\%/%' ESCAPE '\' OR Path LIKE '/config/%')
     root: "${config}"
     strip_prefix: /config/

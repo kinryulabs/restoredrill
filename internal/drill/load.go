@@ -51,7 +51,8 @@ psql -X -q -U "$1" -d "$2" >/dev/null 2>&1 <<'END' || true
 ALTER SYSTEM SET fsync = off;
 ALTER SYSTEM SET synchronous_commit = off;
 ALTER SYSTEM SET full_page_writes = off;
-SELECT pg_reload_conf();
+-- The extension pgvecto.rs, in older images for Immich, does not survive this.
+SELECT pg_reload_conf() WHERE current_setting('shared_preload_libraries') NOT LIKE '%vectors%';
 END
 # What a dump of whole databases expects on the server: folders of tablespaces, and languages.
 if head -n 200 ` + dumpInContainer + ` | grep -aq 'database cluster dump\|^CREATE DATABASE'; then

@@ -263,6 +263,10 @@ func testImmich(t *testing.T, live release) {
 	run("table-lost", "healthy", model.Fail, "dumps/table-lost.sql", "all tables of Immich", "activity is missing")
 	run("faces-lost", "faces-lost", model.Fail, own, "Every profile picture", "1 of 2 files", "profile/")
 	run("healthy", "healthy", model.Pass, own, "All 5 files")
+	if l.vars != nil { // a newer Immich on the live server's database, whose indexes it builds again
+		l.verdict(drill{name: "healthy-upgraded-same-database", tag: "healthy", recipe: "immich", want: model.Pass, says: []string{"All 5 files"}, vars: map[string]string{
+			"upload": "immich/library", "dump": own, "min_users": "2", "min_files": "5", "database": "livephotos", "postgres": l.vars["postgres"]}})
+	}
 	sample := func(tag string, want model.Status, says ...string) {
 		l.drill(drill{name: "sample-" + tag, tag: tag, recipe: "immich", want: want, says: says, sample: "1m", vars: map[string]string{
 			"upload": "immich/library", "dump": own, "min_users": "2", "min_files": "5"}})

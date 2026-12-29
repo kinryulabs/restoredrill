@@ -93,6 +93,7 @@ func testJellyfin(t *testing.T, live release) {
 		return nil
 	})
 	call("POST", "/Collections?name=Favourites&ids="+films[0].ID+","+films[1].ID, nil, nil)
+	call("POST", "/Collections?name=Empty&isLocked=true", nil, nil)
 	call("POST", "/Playlists", map[string]any{"Name": "Evening", "Ids": []string{films[0].ID, films[1].ID}, "UserId": login.User.ID, "MediaType": "Video"}, nil)
 	call("POST", "/UserPlayedItems/"+films[0].ID+"?userId="+login.User.ID, nil, nil)
 	call("POST", "/Videos/"+films[0].ID+"/Subtitles", map[string]any{"Language": "eng", "Format": "srt", "IsForced": false, "IsHearingImpaired": false,
@@ -168,7 +169,7 @@ sed -i 's|</EncodingOptions>|<TranscodingTempPath>/mnt/live/transcodes</Transcod
 	run("settings-left-out", model.Fail, "does not contain", "system.xml")
 	run("libraries-left-out", model.Fail, "settings of every library", "missing")
 	run("pictures-left-out", model.Fail, "Every poster", "missing")
-	run("collections-lost", model.Fail, "Every collection and playlist", "2 of 2 files", "missing")
+	run("collections-lost", model.Fail, "Every collection and playlist", "3 of 3 files", "missing")
 	run("pictures-are-error-pages", model.Fail, "cut off or scrambled", "poster.jpg")
 	run("one-picture-lost", model.Fail, "Every poster", "missing", "poster.jpg")
 	run("one-picture-cut-off", model.Fail, "No picture is cut off", "poster.jpg")
