@@ -55,7 +55,7 @@ The backup is only read. To learn the database and version, dumps and SQLite dat
 | `recipe` | a [built-in one](recipes.md), or the path of your own, such as `./myapp.yaml` |
 | `vars` | settings of the recipe; `undisaster recipes NAME` lists them |
 | `every` | how often it should be proven; `7d` if left out. `run --due` follows it, and `status` calls a drill overdue by it |
-| `timeout` | for the whole drill, image downloads and restore included; `1h` if left out |
+| `timeout` | for the whole drill, image downloads and restore included; `1h` if left out. The systemd unit ends a whole run after 23 hours |
 | `max_shrink` | how many percent smaller than the last good one the backup may be; `50` if left out, `100` for no limit |
 | `sample` | how much to restore of very large folders, such as `20g`: see [below](#large-backups) |
 

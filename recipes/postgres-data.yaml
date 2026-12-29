@@ -254,7 +254,7 @@ checks:
           # Text sorted by another C library looks damaged to this one.
           echo "SELECT 1 FROM pg_collation WHERE collversion IS DISTINCT FROM pg_collation_actual_version(oid) AND collprovider <> 'd' LIMIT 1" | run "$db" >> /tmp/sorted
           [ "$(cat /restored/PG_VERSION)" -lt 15 ] ||
-            echo "SELECT 1 FROM pg_database WHERE datname = current_database() AND datcollversion IS DISTINCT FROM pg_database_collation_actual_version(oid)" | run "$db" >> /tmp/sorted
+            echo "SELECT 1 FROM pg_database WHERE datname = current_database() AND datname <> 'template0' AND datcollversion IS DISTINCT FROM pg_database_collation_actual_version(oid)" | run "$db" >> /tmp/sorted
           echo "DROP EXTENSION IF EXISTS pageinspect CASCADE; CREATE EXTENSION pageinspect" | run "$db" ||
             { if grep -q 'could not open file\|could not read \|invalid page\|is not a btree\|unexpected zero page' /tmp/log; then
                 echo "a system table of the database $db is damaged" >> /tmp/bad

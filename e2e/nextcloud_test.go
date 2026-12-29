@@ -84,12 +84,17 @@ func testNextcloud(t *testing.T, version string) {
 			$CONFIG["apps_paths"] = [["path" => "/srv/cloud/apps", "url" => "/apps", "writable" => false], ["path" => "/srv/cloud/custom_apps", "url" => "/custom_apps", "writable" => true]];
 			file_put_contents("config/config.php", "<?php\n\$CONFIG = " . var_export($CONFIG, true) . ";\n");'
 		rm config/apps.config.php # only the image has it, and it would win`)
-	dump("dump.sql", "livecloud")
-	dump("empty-database.sql", "nothing")
 	sql := func(text string) {
 		l.Helper()
 		l.sh(text, "podman", "exec", "--interactive", db, "psql", "--quiet", "--set=ON_ERROR_STOP=1", "--username=liveuser", "--dbname=livecloud")
 	}
+	// The data folder was moved once, and a file in a group folder was deleted since.
+	sql(`INSERT INTO oc_storages (numeric_id, id, available) VALUES (-1, 'local::/old/data/', 1);
+		INSERT INTO oc_filecache (storage, path, path_hash, parent, name, mimetype, mimepart, size, mtime, storage_mtime, encrypted, unencrypted_size, etag, permissions)
+		SELECT -1, p, md5(p), -1, 'x', (SELECT id FROM oc_mimetypes WHERE mimetype = m), 1, 4, 1, 1, 0, 0, 'x', 31 FROM (
+			SELECT '__groupfolders' AS p, 'httpd/unix-directory' AS m UNION SELECT '__groupfolders/1/gone.txt', 'text/plain') f`)
+	dump("dump.sql", "livecloud")
+	dump("empty-database.sql", "nothing")
 	// This one also holds the live server's own users and their passwords.
 	sql("CREATE ROLE postgres SUPERUSER LOGIN PASSWORD '" + fakePassword + "'")
 	l.sh("", "sh", "-ec", `podman exec "$1" pg_dumpall --username=liveuser > nextcloud/all.sql`, "sh", db)

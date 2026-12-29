@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/kinryulabs/undisaster/internal/dated"
+	"github.com/kinryulabs/undisaster/internal/disk"
 	"github.com/kinryulabs/undisaster/internal/model"
 )
 
@@ -74,6 +75,13 @@ func (r *restic) stream(ctx context.Context, stdout io.Writer, sub string, args 
 	bin := os.Getenv("RESTIC_BINARY")
 	if bin == "" {
 		bin = "restic"
+	}
+	for _, file := range []string{r.spec.Repo, r.spec.PasswordFile} {
+		if filepath.IsAbs(file) {
+			if err := disk.Answers(file); err != nil {
+				return err
+			}
+		}
 	}
 	bin, err := exec.LookPath(bin)
 	if err != nil {

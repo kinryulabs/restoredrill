@@ -318,11 +318,19 @@ func TestPostgresDataEventTrigger(t *testing.T) {
 		CREATE FUNCTION note_change() RETURNS event_trigger LANGUAGE plpgsql AS $$BEGIN INSERT INTO changes VALUES (tg_tag); END$$;
 		CREATE EVENT TRIGGER "Note it" ON ddl_command_end EXECUTE FUNCTION note_change();
 		CREATE EVENT TRIGGER always ON ddl_command_start EXECUTE FUNCTION note_change();
-		ALTER EVENT TRIGGER always ENABLE ALWAYS;`)
+		ALTER EVENT TRIGGER always ENABLE ALWAYS;
+		CREATE TABLE words (w text);
+		INSERT INTO words SELECT 'word' || lpad(i::text, 6, '0') FROM generate_series(1, 20000) i;
+		CREATE INDEX words_w ON words (w);`)
+	words := db.file("'words_w'")
 	db.base("data", "")
 	l.stop(db.name)
 	l.backup("healthy")
+	// Without checksums only the order of the words tells.
+	l.asRoot(`rm data/backup_manifest; at=$(grep -abo word005000 "$1" | head -n 1 | cut -d: -f1); printf x | dd of="$1" bs=1 seek="$at" conv=notrunc 2>/dev/null`, "data/"+words)
+	l.backup("index-damaged")
 	l.drill(drill{name: "healthy", recipe: "postgres-data", want: model.Pass, vars: shopVars(image, nil)})
+	l.drill(drill{name: "index-damaged", tag: "index-damaged", recipe: "postgres-data", want: model.Fail, vars: shopVars(image, nil), says: []string{"public.words_w"}})
 }
 
 // The newest major version checks every page itself. The server also has a tablespace and

@@ -94,11 +94,20 @@ func testNextcloudMySQL(t *testing.T, image, version string, encrypted bool) {
 			$CONFIG["apps_paths"] = [["path" => "/srv/cloud/apps", "url" => "/apps", "writable" => false], ["path" => "/srv/cloud/custom_apps", "url" => "/custom_apps", "writable" => true]];
 			file_put_contents("config/config.php", "<?php\n\$CONFIG = " . var_export($CONFIG, true) . ";\n");'
 			rm config/apps.config.php # only the image has it, and it would win`)
+	// The data folder was moved once, and a file in a group folder was deleted since.
+	l.must(sql(`INSERT INTO oc_storages (numeric_id, id, available) VALUES (-1, 'local::/old/data/', 1);
+		INSERT INTO oc_filecache (storage, path, path_hash, parent, name, mimetype, mimepart, size, mtime, storage_mtime, encrypted, unencrypted_size, etag, permissions)
+		SELECT -1, p, md5(p), -1, 'x', (SELECT id FROM oc_mimetypes WHERE mimetype = m), 1, 4, 1, 1, 0, 0, 'x', 31 FROM (
+			SELECT '__groupfolders' AS p, 'httpd/unix-directory' AS m UNION SELECT '__groupfolders/1/gone.txt', 'text/plain') f`))
 	dump("dump.sql", "livecloud")
 	dump("empty-database.sql", "nothing")
 	l.must(sql("INSERT INTO oc_preferences (userid, appid, configkey, configvalue) VALUES ('someone', 'user_ldap', 'homePath', '/var/www/html/data/people/jdoe')"))
 	dump("ldap.sql", "livecloud")
 	l.must(sql("DELETE FROM oc_preferences WHERE appid = 'user_ldap'"))
+	// Each user has a key instead of the master key, which Nextcloud names all the same.
+	l.must(sql("DELETE FROM oc_appconfig WHERE appid = 'encryption' AND configkey = 'useMasterKey'"))
+	l.must(sql("INSERT INTO oc_appconfig (appid, configkey, configvalue) VALUES ('encryption', 'useMasterKey', '0')"))
+	dump("user-keys.sql", "livecloud")
 	l.must(sql("UPDATE oc_jobs SET last_run = last_run - 30 * 86400 WHERE last_run > 0"))
 	dump("stale.sql", "livecloud")
 	l.must(sql("DELETE FROM oc_users"))
@@ -162,6 +171,7 @@ func testNextcloudMySQL(t *testing.T, image, version string, encrypted bool) {
 	if encrypted {
 		run("keys-left-out", "keys-left-out", model.Fail, "dump.sql", "Every file the users stored", "missing", "files_encryption")
 		run("master-key-left-out", "master-key-left-out", model.Fail, "dump.sql", "its master key are there", "2 of 2")
+		run("healthy-user-keys", "master-key-left-out", model.Pass, "user-keys.sql")
 		run("public-master-key-left-out", "public-master-key-left-out", model.Fail, "dump.sql", "its master key are there", "1 of 2", ".publicKey")
 		return
 	}

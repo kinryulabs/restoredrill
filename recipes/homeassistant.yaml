@@ -261,7 +261,8 @@ services:
                 here = {p for p in pictures if p.startswith(folder)}
                 pictures -= here
                 missing = sorted(p for p in here if not os.path.exists("/config/" + p) and not os.path.exists(f"/config/{p}.gz"))
-                if len(missing) * 2 > len(here): gone += missing # a few may have been deleted long ago
+                empty = not os.path.isdir("/config/" + folder) or not os.listdir("/config/" + folder)
+                if missing and (empty or len(missing) > max(1, len(here) / 2)): gone += missing # a few may have been deleted long ago
         except Exception as e: # Home Assistant will stumble over it too
             file = re.search(r"Unable to read file (.+?)\.?$", str(e))
             outside = [file[1]] if file and not inside(file[1]) else []

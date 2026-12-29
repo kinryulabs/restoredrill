@@ -31,7 +31,7 @@ Checks that the database is undamaged, has users and saved items, and was in use
 - For the default SQLite database only.
 - If you copy the folder while Vaultwarden runs, include `db.sqlite3-wal`. The newest changes are in there. Stopping Vaultwarden during the backup is safer.
 - `used_within` looks at the last time any device logged in or synced. Raise it for a vault that is rarely opened.
-- An upload that was broken off can leave an attachment in the database without a file. If the drill reports one that is also missing on the live server, delete it there, or raise `max_missing`.
+- An upload that was broken off can leave an attachment or a Send in the database without a file. If the drill reports one that is also missing on the live server, delete it there, or raise `max_missing`.
 - Not checked: whether `config.json` is there, which holds what you set in the admin panel, and `rsa_key.pem`. Without that key everybody has to log in again, but nothing is lost.
 
 ### nextcloud
@@ -285,7 +285,7 @@ Checks that the history is undamaged and recent; that the files in `.storage` wi
 - If it reports an integration that you deleted from `custom_components` long ago, remove its entry on the live server, or raise `max_missing`.
 - The live server's port, address and certificate, under `http`, are taken out of the throwaway copy, also in packages and included files.
 - Folders outside `/config` that the settings name, as in `allowlist_external_dirs` and `media_dirs`, are made for the drill, and stay empty. If the settings include a file from outside `/config`, or an `!env_var` without a default, Home Assistant cannot start normally, and the drill ends in an error that names it. Give the variable a default: `!env_var NAME something`.
-- Pictures and cards count as lost if more than half of those that the dashboards name are missing from `www`, or from `image`.
+- Pictures and cards count as lost if `www` or `image` is gone, or if at least two and more than half of those that the dashboards name are missing from it.
 - Not checked: folders outside `/config`, such as `/media` and `/ssl`; themes; single files in `.storage` that only hold settings, such as one dashboard; and add-ons, which only exist in Home Assistant OS.
 
 ### mongodb

@@ -162,6 +162,7 @@ checks:
     # An LDAP server can name the users' folders; that is stored as a full path, and the
     # storage "local::" is the live server's data folder.
     # Group folders come last: since version 20 of that app each is a storage of its own.
+    # Before, they are in that of the data folder; if it was moved, the old one is still listed.
     query: >-
       SELECT coalesce(substr(h.configvalue, (SELECT max(length(r.id)) - 6 FROM ${table_prefix}storages r
         WHERE r.id LIKE 'local::%' AND left(h.configvalue, length(r.id) - 7) = substr(r.id, 8))), h.configvalue, a.uid, substr(s.id, 7)) || '/' || f.path,
@@ -183,19 +184,23 @@ checks:
       FROM ${table_prefix}filecache f
       JOIN ${table_prefix}storages s ON s.numeric_id = f.storage
       JOIN ${table_prefix}mimetypes m ON m.id = f.mimetype
-      WHERE s.id LIKE 'local::%' AND f.path LIKE '__groupfolders/%' AND m.mimetype <> 'httpd/unix-directory'
+      WHERE s.numeric_id = (SELECT max(o.numeric_id) FROM ${table_prefix}storages o JOIN ${table_prefix}filecache g ON g.storage = o.numeric_id
+          WHERE o.id LIKE 'local::%' AND g.path = '__groupfolders')
+        AND f.path LIKE '__groupfolders/%' AND m.mimetype <> 'httpd/unix-directory'
         AND f.path NOT LIKE '__groupfolders/trash/%' AND f.path NOT LIKE '__groupfolders/versions/%'
-        AND NOT EXISTS (SELECT 1 FROM ${table_prefix}storages n WHERE n.id = s.id || '__groupfolders/' || split_part(f.path, '/', 2) || '/')
+        AND NOT EXISTS (SELECT 1 FROM ${table_prefix}storages n WHERE n.id LIKE 'local::%/__groupfolders/' || split_part(f.path, '/', 2) || '/')
     root: "${data}"
     min: "${min_files}"
     max_missing: "${max_missing}"
   - type: files_match
     name: If the server encrypts files, both parts of its master key are there
     service: database
+    # Nextcloud names one even if each user has a key instead; those are among the files above.
     query: >-
       SELECT 'files_encryption/OC_DEFAULT_MODULE/' || configvalue || k.kind FROM ${table_prefix}appconfig, (SELECT '.privateKey' AS kind UNION SELECT '.publicKey') k
       WHERE appid = 'encryption' AND configkey = 'masterKeyId'
         AND EXISTS (SELECT 1 FROM ${table_prefix}filecache WHERE encrypted <> 0)
+        AND NOT EXISTS (SELECT 1 FROM ${table_prefix}appconfig WHERE appid = 'encryption' AND configkey = 'useMasterKey' AND configvalue <> '1')
     root: "${data}"
     min: 0
   - type: exec
