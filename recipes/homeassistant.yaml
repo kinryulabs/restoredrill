@@ -295,6 +295,7 @@ services:
       - {from: "${config}", to: /config}
     env:
       S6_STAGE2_HOOK: python3 -I /config/.undisaster1.py # the image runs this first
+      S6_SERVICES_READYTIME: "5000" # milliseconds; the 50 of the image are too few for a busy machine, and it gives up
       UV_OFFLINE: "1" # else each package that an added integration needs is waited for, until automations are given up
     ready:
       # Any answer will do. The checks below judge it, and say what is wrong.
