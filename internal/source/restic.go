@@ -2,6 +2,7 @@ package source
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -13,6 +14,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -132,25 +134,26 @@ func (r *restic) stream(ctx context.Context, stdout io.Writer, sub string, args 
 func skipped(stderr string) error {
 	for _, line := range strings.Split(stderr, "\n") {
 		// One that is gone was forgotten just now.
-		if !strings.HasPrefix(line, `Ignoring "`) || strings.Contains(line, "no such file") || strings.Contains(line, "does not exist") {
+		if !strings.HasPrefix(line, `Ignoring "`) && !strings.HasPrefix(line, "could not load snapshot") || strings.Contains(line, "no such file") || strings.Contains(line, "does not exist") {
 			continue
 		}
 		if err := damagedSnapshot(line); err != nil {
 			return err
 		}
-		return fmt.Errorf("restic could not read one of the snapshots, which may be the newest: %s", shorten(line))
+		return fmt.Errorf("restic could not read all snapshots, so the newest may be missing: %s", shorten(line))
 	}
 	return nil
 }
 
-var loadSnapshot = regexp.MustCompile(`failed to load snapshot ([0-9a-f]+)`)
+// The wordings of 0.16 and later, of 0.15, and of those before.
+var loadSnapshot = regexp.MustCompile(`(?:failed to|could not) load snapshot ([0-9a-f]+)|<snapshot/([0-9a-f]+)>`)
 
 func damagedSnapshot(stderr string) error {
 	m := loadSnapshot.FindStringSubmatch(stderr)
 	if m == nil || !corrupt.MatchString(stderr) {
 		return nil
 	}
-	return explain(ErrDamaged, "the snapshot %s in the repository is damaged, and nobody can tell any more whether it was the newest. Others may still be fine. Run \"restic check\" to see more", m[1])
+	return explain(ErrDamaged, "the snapshot %s in the repository is damaged, and nobody can tell any more whether it was the newest. Others may still be fine. Run \"restic check\" to see more", m[1]+m[2])
 }
 
 // indexFiles names a local repository's index files. A prune replaces them before it
@@ -329,6 +332,23 @@ func noSnapshot(filters []string) error {
 	return explain(ErrNoSnapshot, "the repository opens, but there are no snapshots in it")
 }
 
+var resticVersion = regexp.MustCompile(`^restic 0\.(\d+)\.\d+ `)
+
+// tooOld refuses a restic that ends without an error after it could not read the data.
+func tooOld(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	out, _, err := runTool(ctx, "", nil, cmp.Or(os.Getenv("RESTIC_BINARY"), "restic"), "version")
+	m := resticVersion.FindSubmatch(out)
+	if err != nil || m == nil {
+		return nil
+	}
+	if minor, _ := strconv.Atoi(string(m[1])); minor < 12 {
+		return fmt.Errorf("restic 0.%s does not report all damage. Install restic 0.12 or newer, or set RESTIC_BINARY to one", m[1])
+	}
+	return nil
+}
+
 func (r *restic) Latest(ctx context.Context) (model.Snapshot, error) {
 	args, filters := r.filters()
 	// restic tries a storage that refuses it again and again, for a quarter of an hour.
@@ -344,6 +364,9 @@ func (r *restic) Latest(ctx context.Context) (model.Snapshot, error) {
 		return model.Snapshot{}, fmt.Errorf("the repository gave no answer within %s%s", limit.Round(time.Second), stopped.said())
 	}
 	if err != nil {
+		return model.Snapshot{}, err
+	}
+	if err := tooOld(ctx); err != nil {
 		return model.Snapshot{}, err
 	}
 	var all []listed

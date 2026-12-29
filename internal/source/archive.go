@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -125,7 +126,7 @@ func (a *archive) Restore(ctx context.Context, _ model.Snapshot, dest string) er
 		return errors.New("the archive changed while it was being read. Run the drill when no backup is being written")
 	}
 	if err == nil && !bytes.Contains(stdout, []byte("** End of File **")) {
-		return nil
+		return a.rest(ctx, stdout)
 	}
 	if err == nil {
 		// GNU tar says no more about an archive that stops between two files. A whole one
@@ -153,6 +154,49 @@ func (a *archive) Restore(ctx context.Context, _ model.Snapshot, dest string) er
 		return explain(ErrDamaged, "the archive %s is damaged or cut off: %s", filepath.Base(a.file), short)
 	}
 	return fmt.Errorf("tar could not unpack the archive: %s", short)
+}
+
+var endBlock = regexp.MustCompile(`block (\d+): \*\* Block of NULs \*\*`)
+
+// rest looks at what lies behind the end of a plain archive, where tar stops reading. An
+// archive whose last part was lost in a power cut seems to end where its zeros begin.
+func (a *archive) rest(ctx context.Context, stdout []byte) error {
+	const padding = 1 << 20 // tar fills up its last record, which is seldom larger
+	m := endBlock.FindSubmatch(stdout)
+	if m == nil {
+		return nil
+	}
+	f, err := os.Open(a.file)
+	if err != nil {
+		return nil // tar has just read it
+	}
+	defer f.Close()
+	head := make([]byte, 262)
+	if _, err := io.ReadFull(f, head); err != nil || string(head[257:262]) != "ustar" {
+		return nil // compressed, so the block says nothing about the file
+	}
+	block, _ := strconv.ParseInt(string(m[1]), 10, 64)
+	end := block * 512
+	if a.info.Size()-end <= padding {
+		return nil
+	}
+	if _, err := f.Seek(end, io.SeekStart); err != nil {
+		return nil
+	}
+	buf := make([]byte, 1<<20)
+	for ctx.Err() == nil {
+		n, err := f.Read(buf)
+		if len(bytes.Trim(buf[:n], "\x00")) > 0 {
+			return fmt.Errorf("something follows after the end of the archive %s, perhaps a second one, and tar does not read it. Write each archive into a file of its own", filepath.Base(a.file))
+		}
+		if err == io.EOF {
+			return explain(ErrDamaged, "the last %s of the archive %s are only zeros, as after a power cut, so files may be missing from it", disk.Text(a.info.Size()-end), filepath.Base(a.file))
+		}
+		if err != nil {
+			return errors.New("the disk with the archive has read errors")
+		}
+	}
+	return ctx.Err()
 }
 
 var partName = regexp.MustCompile(`^(.*\.)([a-z]{2,3}|\d{2,3})$`)

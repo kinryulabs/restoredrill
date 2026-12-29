@@ -16,6 +16,8 @@ source:
   include: [/srv/app/data]          # restore only this
 ```
 
+Needs restic 0.12 or newer; older ones do not report all damage. `RESTIC_BINARY` names another restic than the one in the `PATH`.
+
 Snapshots of more than one job are refused, because the newest could hide that another job has stopped. If yours are of one job whose host name or folders change, as with snapper or `mktemp`, pick them by `host` or `tags` and set `one_job: true`. In `include` and in the recipe's paths, write `*` for what changes: `/.snapshots/*/snapshot`.
 
 Without `include` the whole snapshot is restored, however little the recipe looks at. Name every folder the recipe needs.
@@ -60,7 +62,7 @@ source:
 
 Everything else. `time_command` prints when the newest backup was made, and after a space its name. `command` restores it into the folder it is started in, and finds that name in `$UNDISASTER_SNAPSHOT`. Without a zone the time counts as local. Printing nothing means there is no backup, which is a `FAIL`. If the command does not keep the files' dates, as with `age -d … > app.sql`, set the recipe's `dump_age` to `""`.
 
-What these commands do is up to you: have them read, and not write. They have no terminal, so nothing can ask for a password, and `sudo` needs a `NOPASSWD` rule. A command that stops with an error gives `ERROR`, never `FAIL`, as nobody but the backup program knows what it means.
+What these commands do is up to you: have them read, and not write. They have no terminal, so nothing can ask for a password, and `sudo` needs a `NOPASSWD` rule. A command that stops with an error gives `ERROR`, never `FAIL`, as nobody but the backup program knows what it means. With a pipe, only the last program counts, so start it with `bash -o pipefail -c`: `[bash, -o, pipefail, -c, "age -d … | tar -x"]`. And see that the program reads the backup itself, not a cache of its own on this machine, which would hide that the backup is gone.
 
 **Borg** (tested with 1.4). `borg.env` holds `BORG_REPO=` and `BORG_PASSPHRASE=`:
 
@@ -74,7 +76,14 @@ source:
 
 `app-*` stands for the names of this backup job's archives: without it, the newest archive of any job is taken. For a repository without encryption add `BORG_UNKNOWN_UNENCRYPTED_REPO_ACCESS_IS_OK=yes` to `borg.env`, and for one that was moved `BORG_RELOCATED_REPO_ACCESS_IS_OK=yes`; Borg would ask otherwise.
 
-**Kopia** (tested with 0.23; needs `jq`). `kopia.env` holds `KOPIA_PASSWORD=` and, if it is not in the usual place, `KOPIA_CONFIG_PATH=`:
+**Kopia** (tested with 0.23; needs `jq`). Kopia keeps a cache, from which it would restore even if the repository were empty. So connect once more for the drills, without one:
+
+```sh
+kopia --config-file=/etc/undisaster/kopia.config repository connect filesystem --path=/mnt/backup/kopia \
+  --readonly --content-cache-size-mb=0 --metadata-cache-size-mb=0
+```
+
+`kopia.env` holds `KOPIA_CONFIG_PATH=/etc/undisaster/kopia.config` and `KOPIA_PASSWORD=`:
 
 ```yaml
 source:

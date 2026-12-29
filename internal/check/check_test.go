@@ -266,6 +266,7 @@ func TestSQLite(t *testing.T) {
 		"CREATE TABLE f(id INTEGER PRIMARY KEY, at DATETIME, zat TEXT, n REAL)",
 		"INSERT INTO f(at, zat, n) VALUES('2026-03-10 09:00:00', '2026-03-10T09:00:00Z', 2.5)",
 		"CREATE TABLE none(x)")
+	makeDB(t, env, "rule.db", "CREATE TABLE r(a INT CHECK (a > 5), b INT)", "PRAGMA ignore_check_constraints = 1", "INSERT INTO r VALUES (1, 2)")
 	makeDB(t, env, "blank.db", "CREATE TABLE x(y)", "DROP TABLE x")
 	put(t, env, "zero.db", "", snapTime)
 	put(t, env, "text.db", strings.Repeat("this is not a database ", 100), snapTime)
@@ -294,6 +295,7 @@ func TestSQLite(t *testing.T) {
 		detail string
 	}{
 		{"intact", model.Check{Path: "app.db"}, model.Pass, "intact"},
+		{"a rule that came after the row", model.Check{Path: "rule.db"}, model.Pass, "intact"},
 		{"through a link", model.Check{Path: "link.db"}, model.Pass, "intact"},
 		{"glob", model.Check{Path: "ap*.db"}, model.Pass, "intact"},
 		{"count", model.Check{Path: "app.db", Query: "SELECT count(*) FROM f;  ", Min: ptr(1)}, model.Pass, "returned 1"},
@@ -802,5 +804,23 @@ func TestOpenRefusesSwappedFiles(t *testing.T) {
 	case <-done:
 	case <-time.After(10 * time.Second):
 		t.Fatal("opening a named pipe blocks")
+	}
+}
+
+func TestFilesMatchEmptyFiles(t *testing.T) {
+	env := newEnv(t)
+	put(t, env, "f/a", "", snapTime)
+	put(t, env, "f/b", "", snapTime)
+	put(t, env, "f/c", "x", snapTime)
+	makeDB(t, env, "e.db", "CREATE TABLE f(p)", "INSERT INTO f VALUES ('a'), ('b'), ('c')")
+	for query, w := range map[string]struct {
+		status model.Status
+		detail string
+	}{
+		"SELECT p FROM f":                   {model.Pass, "2 are empty"},
+		"SELECT p FROM f WHERE p <> 'c'":    {model.Fail, "all of them are empty"},
+		"SELECT p, 0 FROM f WHERE p <> 'c'": {model.Pass, "All 2 files"},
+	} {
+		want(t, run(env, model.Check{Type: "files_match", Path: "e.db", Query: query, Root: "f"}), w.status, w.detail)
 	}
 }

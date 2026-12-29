@@ -20,13 +20,18 @@ import (
 // that undisaster does not know itself.
 type command struct {
 	spec model.SourceSpec
+	said string
 }
+
+// Remark is the last thing that command wrote on its error output although it ended well.
+// It can be a warning about files that were left out.
+func (c *command) Remark() string { return c.said }
 
 func newCommand(spec model.SourceSpec) (*command, error) {
 	if len(spec.Command) == 0 || len(spec.TimeCommand) == 0 {
 		return nil, errors.New("a command source needs command and time_command")
 	}
-	return &command{spec}, nil
+	return &command{spec: spec}, nil
 }
 
 func (c *command) run(ctx context.Context, what, dir string, argv []string, extra ...string) ([]byte, error) {
@@ -43,11 +48,12 @@ func (c *command) run(ctx context.Context, what, dir string, argv []string, extr
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
+	c.said = lastWords(redact(stderr, env))
 	if err != nil {
 		// What the exit status means is up to the program, so it is never held
 		// against the backup.
-		if short := lastWords(redact(stderr, env)); short != "" {
-			return nil, fmt.Errorf("%s did not work (%v): %s", what, err, short)
+		if c.said != "" {
+			return nil, fmt.Errorf("%s did not work (%v): %s", what, err, c.said)
 		}
 		return nil, fmt.Errorf("%s did not work: %w", what, err)
 	}

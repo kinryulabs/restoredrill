@@ -225,14 +225,23 @@ func sqliteCheck(ctx context.Context, env *model.Env, c model.Check) verdict {
 	defer done()
 
 	var problems []string
+	rules := 0
 	err = eachRow(ctx, db, "PRAGMA integrity_check(100)", false, func(v value) bool {
-		problems = append(problems, v.text)
+		// The live database has a row like this too: the app changed the rule afterwards.
+		if !strings.HasPrefix(v.text, "CHECK constraint failed in ") && !strings.HasPrefix(v.text, "NULL value in ") {
+			problems = append(problems, v.text)
+		} else {
+			rules++
+		}
 		return true
 	})
 	if err != nil {
 		return sqliteFailed(ctx, env, err)
 	}
-	if len(problems) != 1 || problems[0] != "ok" {
+	if len(problems) == 0 && rules >= 100 {
+		return unproven("SQLite's integrity check stopped at 100 rows that break a rule of their table, so damage could go unseen.")
+	}
+	if len(problems) > 0 && problems[0] != "ok" {
 		n := plural(int64(len(problems)), "problem", "problems")
 		if len(problems) >= 100 {
 			n = "at least " + n

@@ -443,6 +443,7 @@ func TestDumpEnd(t *testing.T) {
 		{"no line break at the end", my + long + "-- Dump completed", true, false},
 		{"a table that holds a dump", head + "INSERT INTO t VALUES ('" + head + "x\n" + end + "');\n" + end, true, false},
 		{"a psql command after it", head + long + end + "\\echo done\n", true, false},
+		{"a row that ends with the start of another dump", head + "COPY t FROM stdin;\n1\tbroken: -- MySQL dump 10.13  Distrib 8.0.36, for Linux (x86_64)\n\\.\n" + end, true, false},
 		{"zip", "PK\x03\x04abc" + head + end, false, true},
 		{"zeros", strings.Repeat("\x00", 9000), false, false},
 		{"two by mysqldump", my + long + myEnd + my + long + myEnd, true, false},
@@ -702,14 +703,14 @@ func TestTwoDumpsCutAnywhere(t *testing.T) {
 			m := &markLines{}
 			_, _ = io.WriteString(m, dump[:at]+dump)
 			m.end()
-			if m.ended && m.open() == 0 {
+			if m.ended() && !m.open() {
 				t.Errorf("%s: cut at %d, after %q", name, at, dump[max(0, at-60):at])
 			}
 		}
 		m := &markLines{}
 		_, _ = io.WriteString(m, dump+dump)
 		m.end()
-		if !m.ended || m.open() != 0 {
+		if !m.ended() || m.open() {
 			t.Errorf("%s twice: %+v", name, m)
 		}
 	}

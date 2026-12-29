@@ -67,6 +67,10 @@ func TestSkippedSnapshots(t *testing.T) {
 	}{
 		{"", true, false},
 		{line + "LoadRaw(<snapshot/22d5fc5a6d>): invalid data returned\n", false, true},
+		{"could not load snapshot 22d5fc5a: load <snapshot/22d5fc5a6d>: invalid data returned\n", false, true}, // 0.14
+		{`Ignoring "` + id + `": load(<snapshot/22d5fc5a6d>): invalid data returned` + "\n", false, true},      // 0.15
+		{"could not load snapshots: open /srv/repo/snapshots: permission denied\n", false, false},              // 0.18
+		{"Load(<snapshot/22d5fc5a6d>, 0, 0) returned error, retrying after 1s: invalid data returned\n", true, false},
 		{line + "open /srv/repo/snapshots/" + id + ": permission denied\n", false, false},
 		{line + "open /srv/repo/snapshots/" + id + ": no such file or directory\n", true, false}, // forgotten meanwhile
 	} {
@@ -77,5 +81,56 @@ func TestSkippedSnapshots(t *testing.T) {
 		if tc.bad && !strings.Contains(err.Error(), "22d5fc5a") {
 			t.Error(err)
 		}
+	}
+}
+
+// tar stops reading at the first empty blocks, whatever follows.
+func TestArchiveBehindItsEnd(t *testing.T) {
+	var b bytes.Buffer
+	w := tar.NewWriter(&b)
+	must(t, w.WriteHeader(&tar.Header{Name: "a", Mode: 0o600, Size: 512}))
+	_, err := w.Write(bytes.Repeat([]byte("x"), 512))
+	must(t, err)
+	must(t, w.Close())
+	big := make([]byte, 3<<20)
+	for _, tc := range []struct {
+		name    string
+		behind  []byte
+		ok, bad bool
+	}{
+		{"padding", big[:1<<19], true, false},
+		{"zeros where files were", big, false, true},
+		{"a second archive", append(b.Bytes()[:b.Len():b.Len()], bytes.Repeat([]byte("x"), 3<<20)...), false, false},
+	} {
+		file := filepath.Join(t.TempDir(), "x.tar")
+		must(t, os.WriteFile(file, append(b.Bytes()[:b.Len():b.Len()], tc.behind...), 0o600))
+		src := newSource(t, model.SourceSpec{Type: "archive", Path: file})
+		snap, err := src.Latest(t.Context())
+		must(t, err)
+		err = src.Restore(t.Context(), snap, filepath.Join(t.TempDir(), "out"))
+		if (err == nil) != tc.ok || errors.Is(err, ErrDamaged) != tc.bad {
+			t.Errorf("%s: %v", tc.name, err)
+		}
+	}
+}
+
+func TestOldRestic(t *testing.T) {
+	for version, ok := range map[string]bool{"0.11.0": false, "0.9.6": false, "0.12.1": true, "0.18.0": true, "1.0.0": true} {
+		bin := filepath.Join(t.TempDir(), "restic")
+		must(t, os.WriteFile(bin, []byte("#!/bin/sh\necho 'restic "+version+" compiled with go1.16.6 on linux/amd64'\n"), 0o700))
+		t.Setenv("RESTIC_BINARY", bin)
+		if err := tooOld(t.Context()); (err == nil) != ok {
+			t.Errorf("%s: %v", version, err)
+		}
+	}
+}
+
+func TestCommandRemark(t *testing.T) {
+	src := newSource(t, model.SourceSpec{Type: "command", TimeCommand: []string{"date", "+%s"}, Command: []string{"sh", "-c", "echo x > a; echo 'b was left out' >&2"}})
+	snap, err := src.Latest(t.Context())
+	must(t, err)
+	must(t, src.Restore(t.Context(), snap, filepath.Join(t.TempDir(), "out")))
+	if said := src.(*command).Remark(); said != "b was left out" {
+		t.Errorf("%q", said)
 	}
 }

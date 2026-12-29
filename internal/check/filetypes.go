@@ -48,6 +48,8 @@ var marks = []mark{
 	{4, "ftyp"}, {4, "moov"}, {4, "mdat"}, {4, "wide"}, {4, "free"}, {4, "skip"}, {4, "pnot"},
 	// Nextcloud encrypts files itself when told to, under their own names.
 	{0, "HBEGIN:"},
+	{4, "styp"}, {257, "ustar"}, // a plain archive called .tgz
+	{0, "\x00\x00\x00\x0cjP"},
 	{0, "RF64"}, {0, "RCLONE\x00\x00"},
 }
 
@@ -63,6 +65,9 @@ func sound(head []byte) bool {
 		}
 	}
 	if bytes.Contains(head, []byte("%PDF-")) {
+		return true
+	}
+	if len(head) > 376 && head[0] == 0x47 && head[188] == 0x47 && head[376] == 0x47 { // video as sent by cameras and TV
 		return true
 	}
 	if len(head) > 1 && head[0] == 0xff && head[1]&0xe0 == 0xe0 { // MP3 without a tag
@@ -115,7 +120,7 @@ func laterPart(p string) bool {
 func kind(name string) bool {
 	parts := strings.Split(strings.ToLower(name), ".")
 	n := len(parts)
-	if n < 2 || strings.HasPrefix(name, "._") { // macOS puts notes in files called ._photo.jpg
+	if n < 2 || strings.HasPrefix(name, "._") || strings.HasPrefix(name, "~$") { // notes of macOS, ._photo.jpg, and of Office, ~$letter.docx
 		return false
 	}
 	if typed[parts[n-1]] {
@@ -194,5 +199,5 @@ func fileTypes(ctx context.Context, env *model.Env, c model.Check) verdict {
 	case damaged > 0:
 		return pass("%s of %s %s not hold what the name says, within the %d%% the recipe allows.", count(damaged), files, verb(damaged, "does", "do"), c.MaxDamaged)
 	}
-	return pass("Looked into %s of known types; all hold what their names say.", plural(known, "file", "files"))
+	return pass("Looked into %s of known types; all begin as their names say.", plural(known, "file", "files"))
 }

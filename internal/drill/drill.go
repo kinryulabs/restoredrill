@@ -408,6 +408,9 @@ func (r *Runner) run(ctx context.Context, d model.Drill, runDir string, res *mod
 	res.RestoreSeconds, res.RestoredFiles, res.RestoredBytes = t.took.Seconds(), t.files, t.bytes
 	c := model.CheckResult{Name: "The backup restores", Type: "restore", Status: model.Pass, Seconds: res.RestoreSeconds,
 		Detail: fmt.Sprintf("Restored %s in %s.", disk.Text(t.bytes), t.took.Round(100*time.Millisecond))}
+	if t.remark != "" {
+		c.Detail += " Its command said: " + t.remark
+	}
 	if again {
 		c.Detail += " Another drill on the same backup had already done it."
 	}
@@ -443,10 +446,8 @@ func (r *Runner) run(ctx context.Context, d model.Drill, runDir string, res *mod
 		}
 	}
 	if c, ok := shrunk(d, r.Before, res); ok {
-		if c.Status == model.Fail {
-			if err := early(c.Name, c.Detail); err != nil {
-				return err
-			}
+		if p := growing(d, t, rec.Services); c.Status == model.Fail && p != "" {
+			return stillGrowing(c.Name, p)
 		}
 		add(res, c)
 	}
@@ -486,19 +487,18 @@ func (r *Runner) run(ctx context.Context, d model.Drill, runDir string, res *mod
 	return r.stillUp(ctx, rec.Services, env, started)
 }
 
-// stillWritten turns a failure into an error if the dump in a backup folder had changed
-// only a moment before it was copied, or has since. A backup job may be at work there.
-func stillWritten(d model.Drill, t *tree, services []model.Service, err error) error {
-	var o *outcome
-	if d.Source.Type != "dir" || !errors.As(err, &o) || o.status != model.Fail {
-		return err
+// growing returns the dump in a backup folder that has changed since it was copied, if one
+// has. A backup job is at work there.
+func growing(d model.Drill, t *tree, services []model.Service) string {
+	if d.Source.Type != "dir" {
+		return ""
 	}
 	for _, s := range services {
 		if s.Load == nil {
 			continue
 		}
-		p, notHere := check.Resolve(t.root, s.Load.Dump)
-		if notHere != nil {
+		p, err := check.Resolve(t.root, s.Load.Dump)
+		if err != nil {
 			continue
 		}
 		rel, _ := filepath.Rel(t.root, p)
@@ -506,9 +506,35 @@ func stillWritten(d model.Drill, t *tree, services []model.Service, err error) e
 		is, err2 := os.Stat(filepath.Join(d.Source.Path, rel))
 		// Not every disk keeps a file's time to the second.
 		if err1 == nil && err2 == nil && (is.Size() != was.Size() || is.ModTime().Sub(was.ModTime()) > 2*time.Second) {
-			return unproven(o.claim, "The dump %s was still being written while this drill ran. Run the drill after the backup job has ended.", filepath.Base(p))
+			return p
 		}
-		if err1 == nil && was.ModTime().After(t.began.Add(-source.StillWritten)) {
+	}
+	return ""
+}
+
+func stillGrowing(claim, dump string) error {
+	return unproven(claim, "The dump %s was still being written while this drill ran. Run the drill after the backup job has ended.", filepath.Base(dump))
+}
+
+// stillWritten turns a failure to load a dump into an error if the dump in a backup folder
+// has changed since it was copied, or had only a moment before.
+func stillWritten(d model.Drill, t *tree, services []model.Service, err error) error {
+	var o *outcome
+	if d.Source.Type != "dir" || !errors.As(err, &o) || o.status != model.Fail {
+		return err
+	}
+	if p := growing(d, t, services); p != "" {
+		return stillGrowing(o.claim, p)
+	}
+	for _, s := range services {
+		if s.Load == nil {
+			continue
+		}
+		p, err := check.Resolve(t.root, s.Load.Dump)
+		if err != nil {
+			continue
+		}
+		if info, err := os.Lstat(p); err == nil && info.ModTime().After(t.began.Add(-source.StillWritten)) {
 			return unproven(o.claim, "%s But the dump had changed only a moment before, so it may still be being written. If the backup job has ended, the dump is broken.", o.detail)
 		}
 	}
@@ -521,6 +547,7 @@ type tree struct {
 	began        time.Time // the restore
 	took         time.Duration
 	files, bytes int64
+	remark       string    // what the program that restored it had to say
 	part         *sampling // nil when all of it was restored
 	left         *unopened
 }
@@ -575,6 +602,9 @@ func (r *Runner) restore(ctx context.Context, d model.Drill, snap model.Snapshot
 		return nil, sourceError("The backup restores", "The restore did not finish: ", err)
 	}
 	t.took = time.Since(t.began)
+	if s, ok := r.Source.(interface{ Remark() string }); ok {
+		t.remark = s.Remark()
+	}
 	t.files, t.bytes = treeSize(t.root)
 	if part != nil {
 		if t.left, err = part.standIns(ctx, t.root); err != nil {
