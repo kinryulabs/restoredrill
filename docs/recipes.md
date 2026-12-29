@@ -144,14 +144,15 @@ vars:
   version: 28.5.0
 ```
 
-Checks the same as `forgejo`, and also that Gitea lists the repositories for an administrator.
+Checks the same as `forgejo`, and also that uploaded avatars and the files and logs of Actions are there, and that Gitea lists the repositories for an administrator.
 
 - For the default SQLite database and the normal image only, not the rootless one, whose folders are laid out differently.
 - Stopping Gitea during the backup is safest. If you copy the folder while it runs, include `gitea.db-wal` or `gitea.db-journal` when there is one: changes are in there. For a backup made while people push, raise `max_branches_off` a little.
 - If the drill reports branches that disagree although nobody pushed, run "Sync missed branches from git data to databases" under *Site administration*. If it reports a repository that is not in the database, look for it there under "Unadopted Repositories", and adopt or delete it.
 - Without `SECRET_KEY`, nobody with a second factor can log in, and stored passwords of mirrors are lost. If you give it to Gitea in the environment or, with `SECRET_KEY_URI`, in a file outside the data folder, keep it safe yourself and set `secret_key_elsewhere` to `"yes"`. A line without a value is fine: that is how the image sets Gitea up without the web page.
 - `git fsck` reads every object. With many large repositories, raise `timeout` in the drill.
-- Not checked: avatars, the files and logs of Actions, and storage moved elsewhere in `app.ini`, such as S3. For attachments, LFS files or packages kept elsewhere the check fails.
+- For attachments, LFS files, packages, avatars or files of Actions kept elsewhere, such as in S3, the check fails.
+- Not checked: whether a wiki that is gone was ever there; the `hooks` in the repositories and `git/.ssh/authorized_keys`, which Gitea writes anew when asked to under *Site administration*; and the SSH host keys in `ssh`. Without those keys, `git` warns that the server has changed, but nothing is lost.
 
 ### paperless
 
