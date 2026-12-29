@@ -24,13 +24,13 @@ vars:
   version: 1.38.0
 ```
 
-Checks that the database is undamaged, has users and saved items, and was in use shortly before the backup; that every attachment in the database is on disk with the right size; and that Vaultwarden runs on the data.
+Checks that the database is undamaged, has users and saved items, and was in use shortly before the backup; that every attachment and every file in a Send is on disk with the right size; and that Vaultwarden runs on the data.
 
 - For the default SQLite database only.
 - If you copy the folder while Vaultwarden runs, include `db.sqlite3-wal`. The newest changes are in there. Stopping Vaultwarden during the backup is safer.
 - `used_within` looks at the last time any device logged in or synced. Raise it for a vault that is rarely opened.
 - An upload that was broken off can leave an attachment in the database without a file. If the drill reports one that is also missing on the live server, delete it there, or raise `max_missing`.
-- Not checked: files sent with Bitwarden Send, and `rsa_key.pem`. Without that key everybody has to log in again, but nothing is lost.
+- Not checked: whether `config.json` is there, which holds what you set in the admin panel, and `rsa_key.pem`. Without that key everybody has to log in again, but nothing is lost.
 
 ### nextcloud
 

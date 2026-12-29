@@ -6,7 +6,7 @@ vars:
   min_users: {help: "fewest user accounts you would expect", default: "1"}
   min_items: {help: "fewest saved logins, notes and cards you would expect, all users together", default: "1"}
   used_within: {help: "someone used the vault at most this long before the backup; empty to skip", default: "30d"}
-  max_missing: {help: "attachments that may be missing or have the wrong size", default: "0"}
+  max_missing: {help: "attachments and files in Sends that may be missing or have the wrong size", default: "0"}
   web_path: {help: "no longer needed: any address works", default: ""}
 services:
   - name: vaultwarden
@@ -22,6 +22,10 @@ services:
       - -c
       - |
         [ ! -f /data/config.json ] || sed -i -E 's|("domain"[[:space:]]*:[[:space:]]*)"[^"]*"|\1"'"$DOMAIN"'"|' /data/config.json
+        # Vaultwarden does not start if it is set to use a mail program that is not there.
+        mail=$(sed -nE 's/.*"sendmail_command"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' /data/config.json 2>/dev/null)
+        case $${mail:=sendmail} in /*) ;; *) mail=/usr/local/bin/$mail;; esac
+        [ -e "$mail" ] || install -D /bin/true "$mail"
         exec /start.sh
     ready:
       http: {url: "http://vaultwarden${web_path}/alive"}
@@ -43,10 +47,13 @@ checks:
     query: SELECT max(updated_at) || 'Z' FROM devices # stored in UTC without saying so
     newest: "${used_within}"
   - type: files_match
-    name: Every attachment is there in full
+    name: Every attachment, and every file in a Send, is there in full
     path: "${data}/db.sqlite3"
-    query: SELECT cipher_uuid || '/' || id, file_size FROM attachments
-    root: "${data}/attachments"
+    query: >-
+      SELECT 'attachments/' || cipher_uuid || '/' || id, file_size FROM attachments
+      UNION ALL SELECT 'sends/' || uuid || '/' || coalesce(data ->> '$.id', data ->> '$.Id'),
+      CAST(coalesce(data ->> '$.size', data ->> '$.Size') AS INTEGER) FROM sends WHERE atype = 1
+    root: "${data}"
     min: 0 # a vault without attachments is fine
     max_missing: "${max_missing}"
   - type: http
